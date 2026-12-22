@@ -1,5 +1,6 @@
 mod draw;
 mod editor;
+mod review;
 #[cfg(test)]
 mod tests;
 use self::draw::Areas;
@@ -9,7 +10,7 @@ use crossterm::event::{
 };
 use forkrock::{
     ai, bisect, history, ops,
-    profile::{Profile, Review, hash},
+    profile::Profile,
     projects,
     repository::{Change, Layer, Repo, Status, Worktree, clean},
     terminal::Screen,
@@ -205,6 +206,7 @@ struct App {
     count: usize,
     quit: bool,
     draft_key: String,
+    review_cursor: Option<String>,
     suggestion: Option<Suggestion>,
     stamp: Option<FileStamp>,
     dirty: bool,
@@ -284,6 +286,7 @@ impl App {
             count: 0,
             quit: false,
             draft_key,
+            review_cursor: None,
             suggestion: None,
             stamp: None,
             dirty: true,
@@ -702,6 +705,14 @@ impl App {
         if self.busy.as_ref().is_some_and(|j| j.write) {
             return Ok(());
         }
+        // Keep the selected path and range pinned while a contextual command is typed.
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| matches!(e.mode, Mode::Note | Mode::Command))
+        {
+            return Ok(());
+        }
         let updates = self.monitor.updates().collect::<Vec<_>>();
         for update in updates {
             match update {
@@ -1002,7 +1013,12 @@ impl App {
             "review" => self.review(tail.into(), "reviewed")?,
             "reject" => self.review(tail.into(), "rejected")?,
             "note" => self.open_editor(Mode::Note, tail.into()),
-            "notes" => self.notes(),
+            "notes" => self.notes(tail)?,
+            "export-notes" => self.export_notes(tail)?,
+            "since" => self.since_review()?,
+            "jump-note" => self.jump_note(tail)?,
+            "next-review" => self.next_review(false)?,
+            "prev-review" => self.next_review(true)?,
             "alias" | "pin" => {
                 let Some(Target::Tree(t)) = self.target() else {
                     bail!("Select a worktree")
@@ -1047,56 +1063,6 @@ impl App {
             }
         }
         Ok(())
-    }
-    fn review(&mut self, note: String, decision: &str) -> Result<()> {
-        let Some(Target::File(change)) = self.target() else {
-            bail!("Select a file first")
-        };
-        let path = change
-            .path
-            .to_str()
-            .context("Path is not UTF-8")?
-            .to_owned();
-        let lines = &self.preview.lines;
-        ensure!(!lines.is_empty(), "Waiting for preview");
-        let (first, last) = self.selection();
-        let excerpt = if self.place.focus {
-            lines[first..=last].join("\n")
-        } else {
-            lines.join("\n")
-        };
-        let version = hash(excerpt.as_bytes());
-        let side = format!("{:?}", self.place.layer);
-        let id = format!("{:?}/{side}/{path}/{version}", self.ws.repo.admin);
-        let entry = Review {
-            path,
-            version,
-            side,
-            oid: self.ws.status.oid.clone(),
-            note,
-            decision: decision.into(),
-            excerpt,
-        };
-        self.save(|p| {
-            p.reviewed.insert(id, entry);
-        })?;
-        self.notice = "Saved · :notes to view · index unchanged".into();
-        Ok(())
-    }
-    fn notes(&mut self) {
-        let mut data = String::new();
-        for r in self.profile.reviewed.values() {
-            data += &format!(
-                "## {} · {} · {} · {}\n{}\n\n    {}\n\n",
-                r.path,
-                r.side,
-                r.decision,
-                short_id(&r.oid),
-                r.note,
-                r.excerpt.replace('\n', "\n    ")
-            );
-        }
-        self.page("Review notes · Markdown", &data)
     }
     fn selection(&self) -> (usize, usize) {
         let end = self
@@ -1572,6 +1538,7 @@ impl App {
                 }
                 ('g', Char('g')) => self.step(-isize::MAX),
                 ('[' | ']', Char('c')) => self.hunk(prefix == '['),
+                ('[' | ']', Char('r')) => self.next_review(prefix == '[')?,
                 _ => self.notice = "Unknown combination · ? help".into(),
             }
             return Ok(());

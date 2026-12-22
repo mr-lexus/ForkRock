@@ -21,10 +21,12 @@ pub struct Profile {
     pub draft: BTreeMap<String, String>,
     pub conflicts: BTreeMap<String, Vec<String>>,
     pub reviewed: BTreeMap<String, Review>,
+    pub review_tip: BTreeMap<String, String>,
     pub light: bool,
     pub keys: BTreeMap<String, String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Review {
     pub path: String,
     pub oid: String,
@@ -33,6 +35,14 @@ pub struct Review {
     pub note: String,
     pub decision: String,
     pub excerpt: String,
+    pub worktree: String,
+    pub checkout: String,
+    pub scope: String,
+    /// One-based line number in the original unified diff.
+    pub first: usize,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub ambiguous: bool,
 }
 pub fn hash(s: &[u8]) -> String {
     format!("{:x}", Sha256::digest(s))
