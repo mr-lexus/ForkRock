@@ -51,7 +51,7 @@ def exercise(home, repo, env, multiplex):
                   "--bracketed-paste=disable", data=keys.encode(), check=False)
         require(out.returncode == 0, out.stderr.decode(errors="replace"))
 
-    def pixels():
+    def pixels(diagnostic=False):
         # Use the private X server explicitly. XWD depth and row packing vary
         # across servers and cannot be inferred from the requested screen mode.
         from PIL import ImageGrab
@@ -59,6 +59,10 @@ def exercise(home, repo, env, multiplex):
             require(screen.size == (1600, 1000), f"Unexpected Xvfb screen: {screen.size}")
             colors = screen.getcolors(65536)
             require(colors is not None, "Unexpected number of colours on isolated display")
+            if diagnostic:
+                print("Screen colour counts", sorted(colors, reverse=True)[:12], flush=True)
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    screen.save("target/kitty-failure.png")
             return sum(count for count, rgb in colors if rgb[:3] == (255, 0, 255))
 
     def wait(*markers):
@@ -83,6 +87,7 @@ def exercise(home, repo, env, multiplex):
                 print("OK", mode, "magenta pixels", count, flush=True)
                 return
             time.sleep(0.15)
+        pixels(diagnostic=True)
         result = run("kitten", "@", "--to", address, "get-text", check=False)
         raise RuntimeError(f"{mode}: unexpected magenta pixel count {count}: {result.stdout[:600]!r}")
 
