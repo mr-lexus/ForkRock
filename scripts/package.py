@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import struct
 import subprocess
 import tarfile
@@ -129,6 +130,8 @@ def pack(target, version, revision):
         require(actual == f"forkrock {version}", f"Version mismatch: {actual}")
         require(run(program, "--help", cwd=folder), "No help output")
         print(run(program, "--diagnose", cwd=folder))
+        install_test = runpy.run_path(str(Path(__file__).with_name("installed_test.py")))
+        install_test["verify_install"](program, version)
     print(path, info)
 
 
