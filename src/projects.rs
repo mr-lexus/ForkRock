@@ -325,7 +325,7 @@ fn program(repo: &Repo, name: &str) -> Result<PathBuf> {
     bail!("Tool not found outside the worktree. Check project tools or set an absolute path.")
 }
 
-fn command(repo: &Repo, name: &str) -> Result<Command> {
+pub(crate) fn command(repo: &Repo, name: &str) -> Result<Command> {
     let mut cmd = Command::new(program(repo, name)?);
     cmd.current_dir(&repo.root);
     for key in [

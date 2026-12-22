@@ -890,6 +890,7 @@ impl App {
                 self.inspect(vec!["show".into(), format!("{oid}^{number}")], 0);
             }
             "changes" => self.tab(Tab::Changes),
+            "link" if tail.is_empty() => self.page("Browser links", forkrock::links::help()),
             "projects" => self.page("Projects · :open NUMBER", &projects::list()?),
             "open" => {
                 let key = tail.trim_matches(['\'', '"']);
@@ -1187,7 +1188,10 @@ impl App {
             "State changed. Review again."
         );
         let repo = self.ws.repo.clone();
-        if args[0] == "open" {
+        if args[0] == "link" {
+            let report = forkrock::links::execute(&repo, &args[1..], &confirmation.preview)?;
+            self.page("Browser", &report);
+        } else if args[0] == "open" {
             let target = projects::resolve(&args[1])?;
             ensure!(
                 crate::open_preview(&target) == confirmation.preview,
