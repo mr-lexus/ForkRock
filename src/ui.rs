@@ -1,0 +1,1723 @@
+mod draw;
+mod editor;
+#[cfg(test)]
+mod tests;
+use self::draw::Areas;
+use anyhow::{Context, Result, bail, ensure};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use forkrock::{
+    bisect, history, ops,
+    profile::{Profile, Review, hash},
+    repository::{Change, Layer, Repo, Status, Worktree, clean},
+    terminal::Screen,
+    workspace::{Monitor, Update, Workspace},
+};
+use ratatui::layout::Position;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const TABS: [&str; 4] = ["Changes", "History", "Worktrees", "Bisect"];
+const BISECT_ACTIONS: [&str; 11] = [
+    "status", "start", "good", "bad", "skip", "run", "test", "log", "resume", "reset", "cleanup",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    Changes,
+    History,
+    Worktrees,
+    Bisect,
+    Page,
+}
+impl Tab {
+    fn index(self) -> usize {
+        self as usize
+    }
+    fn from_index(index: usize) -> Self {
+        [Self::Changes, Self::History, Self::Worktrees, Self::Bisect][index.min(3)]
+    }
+}
+#[derive(Clone, Default)]
+struct Place {
+    history_limit: usize,
+    tab: Tab,
+    item: usize,
+    focus: bool,
+    cursor: usize,
+    top: usize,
+    horizontal: u16,
+    query: String,
+    filter: String,
+    graph: bool,
+    layer: Layer,
+    zoom: bool,
+    anchor: Option<usize>,
+    cmd: Vec<String>,
+}
+impl Place {
+    fn caption(&self) -> String {
+        let name = match self.tab {
+            Tab::Changes => format!("{:?}", self.layer),
+            Tab::History => {
+                if self.query.is_empty() {
+                    "Commits".into()
+                } else {
+                    self.query.clone()
+                }
+            }
+            Tab::Worktrees => "Checkouts".to_string(),
+            Tab::Bisect => "Bisect".into(),
+            Tab::Page => "Details".into(),
+        };
+        if self.filter.is_empty() {
+            name
+        } else {
+            format!("{name} / {}", plain_text(&self.filter))
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Target {
+    File(Change),
+    Commit(history::Entry),
+    Tree(Worktree),
+    Bisect(&'static str),
+}
+#[derive(Clone)]
+struct Row {
+    key: String,
+    title: String,
+    hint: String,
+    target: Target,
+}
+#[derive(Default, Clone)]
+struct Preview {
+    title: String,
+    lines: Vec<String>,
+}
+impl Preview {
+    fn from(title: &str, text: &str) -> Self {
+        Self {
+            title: clean(title),
+            lines: clean(text).lines().map(str::to_string).collect(),
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Command,
+    Search,
+    Filter,
+    Draft,
+    File,
+    Note,
+    Test,
+    Once,
+    Find,
+}
+impl Mode {
+    fn title(self) -> &'static str {
+        match self {
+            Mode::Command => "Command",
+            Mode::Search => "Search history",
+            Mode::Filter => "Filter list",
+            Mode::Draft => "Commit message",
+            Mode::File => "File · repository-relative path",
+            Mode::Note => "Review note",
+            Mode::Test => "Run series · PROGRAM [ARG...]",
+            Mode::Once => "Test once · PROGRAM [ARG...]",
+            Mode::Find => "Find in view",
+        }
+    }
+}
+struct Editor {
+    mode: Mode,
+    text: String,
+    cursor: usize,
+}
+struct Confirmation {
+    message: String,
+    scroll: u16,
+    args: Vec<String>,
+    preview: String,
+}
+type JobResult = Result<Response>;
+enum Response {
+    Log(Vec<history::Entry>),
+    Preview(Preview),
+    Report(String),
+}
+struct Task {
+    rx: mpsc::Receiver<JobResult>,
+    cancel: Arc<AtomicBool>,
+    write: bool,
+}
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release)
+    }
+}
+
+struct App {
+    ws: Workspace,
+    monitor: Monitor,
+    profile: Profile,
+    place: Place,
+    rows: Vec<Row>,
+    log: Vec<history::Entry>,
+    preview: Preview,
+    back: Vec<(Repo, Place, Preview)>,
+    forward: Vec<(Repo, Place, Preview)>,
+    previous: Option<Repo>,
+    editor: Option<Editor>,
+    confirm: Option<Confirmation>,
+    areas: Areas,
+    drag: Option<u16>,
+    last_click: Option<(Instant, u16, u16)>,
+    notice: String,
+    prefix: Option<char>,
+    busy: Option<Task>,
+    deferred: Option<Instant>,
+    good: String,
+    bad: String,
+    find: String,
+    count: usize,
+    quit: bool,
+    draft_key: String,
+    stamp: Option<FileStamp>,
+    dirty: bool,
+}
+type FileStamp = [Option<(std::time::SystemTime, u64)>; 2];
+fn file_stamp(repo: &Repo, c: &Change) -> FileStamp {
+    [repo.root.join(&c.path), repo.admin.join("index")].map(|p| {
+        let m = p.symlink_metadata().ok()?;
+        Some((m.modified().ok()?, m.len()))
+    })
+}
+fn short_id(s: &str) -> &str {
+    s.get(..8).unwrap_or(s)
+}
+fn plain_text(s: &str) -> String {
+    clean(s).replace(['\n', '\t'], " ")
+}
+fn draft_key(ws: &Workspace) -> String {
+    format!(
+        "{:?}@{}",
+        ws.repo.admin,
+        if ws.status.branch == "(detached)" {
+            &ws.status.oid
+        } else {
+            &ws.status.branch
+        }
+    )
+}
+fn append_history(
+    stack: &mut Vec<(Repo, Place, Preview)>,
+    ws: &Workspace,
+    p: &Place,
+    preview: &Preview,
+) {
+    if stack.len() >= 32 {
+        stack.remove(0);
+    }
+    stack.push((
+        ws.repo.clone(),
+        p.clone(),
+        if p.tab == Tab::Page {
+            preview.clone()
+        } else {
+            Preview::default()
+        },
+    ))
+}
+
+impl App {
+    fn open(ws: Workspace) -> Result<Self> {
+        let profile = Profile::load(&ws.repo)?;
+        let monitor = Monitor::start(&ws);
+        let draft_key = draft_key(&ws);
+        let mut app = Self {
+            ws,
+            profile,
+            monitor,
+            place: Place::default(),
+            rows: vec![],
+            log: vec![],
+            preview: Preview::default(),
+            back: vec![],
+            forward: vec![],
+            previous: None,
+            editor: None,
+            confirm: None,
+            areas: Areas::default(),
+            drag: None,
+            last_click: None,
+            notice: String::new(),
+            prefix: None,
+            busy: None,
+            deferred: None,
+            good: String::new(),
+            bad: String::new(),
+            find: String::new(),
+            count: 0,
+            quit: false,
+            draft_key,
+            stamp: None,
+            dirty: true,
+        };
+        if app.ws.repo.bare {
+            app.place.tab = Tab::Worktrees;
+        }
+        app.populate();
+        Ok(app)
+    }
+    fn save(&mut self, f: impl FnOnce(&mut Profile)) -> Result<()> {
+        self.profile = Profile::update(&Profile::path(&self.ws.repo)?, f)?;
+        Ok(())
+    }
+    fn width(&self) -> u16 {
+        *self
+            .profile
+            .widths
+            .get(&format!("{:?}", self.place.tab))
+            .unwrap_or(&38)
+    }
+    fn set_width(&mut self, n: u16) {
+        self.profile
+            .widths
+            .insert(format!("{:?}", self.place.tab), n.clamp(20, 75));
+    }
+    fn store_width(&mut self) -> Result<()> {
+        let key = format!("{:?}", self.place.tab);
+        let val = self.width();
+        self.save(|p| {
+            p.widths.insert(key, val);
+        })
+    }
+    fn hints(&self) -> &'static str {
+        match self.place.tab {
+            Tab::Changes => {
+                "  s stage   u unstage   d layer   v lines   ]c hunk   r reviewed   c commit"
+            }
+            Tab::History => {
+                "  / filter   Space / search   g graph   G good   B bad   Enter inspect"
+            }
+            Tab::Worktrees => "  Enter switch   Space W previous   :wt-add   :alias NAME   :pin",
+            Tab::Bisect => "  Enter select   g good   b bad   s skip   R run   t test   o result",
+            Tab::Page => "  j/k scroll   / find   n next   Space b blame   Ctrl+O back",
+        }
+    }
+    fn record(&mut self) {
+        append_history(&mut self.back, &self.ws, &self.place, &self.preview);
+        self.forward.clear();
+    }
+    fn restore(&mut self, back: bool) -> Result<()> {
+        let found = if back {
+            self.back.pop()
+        } else {
+            self.forward.pop()
+        };
+        if let Some((repo, place, preview)) = found {
+            let next = if self.ws.repo != repo {
+                Some(Workspace::open(repo)?)
+            } else {
+                None
+            };
+            append_history(
+                if back {
+                    &mut self.forward
+                } else {
+                    &mut self.back
+                },
+                &self.ws,
+                &self.place,
+                &self.preview,
+            );
+            if let Some(ws) = next {
+                self.install(ws)?
+            }
+            self.place = place;
+            self.preview = preview;
+            self.populate();
+        }
+        Ok(())
+    }
+    fn install(&mut self, ws: Workspace) -> Result<()> {
+        let profile = Profile::load(&ws.repo)?;
+        if ws.repo.common != self.ws.repo.common {
+            self.good.clear();
+            self.bad.clear();
+        }
+        self.previous = Some(self.ws.repo.clone());
+        self.draft_key = draft_key(&ws);
+        self.monitor = Monitor::start(&ws);
+        self.ws = ws;
+        self.profile = profile;
+        self.log.clear();
+        Ok(())
+    }
+    fn switch(&mut self, repo: Repo) -> Result<()> {
+        if repo == self.ws.repo {
+            return Ok(());
+        }
+        let ws = Workspace::open(repo)?;
+        self.record();
+        self.install(ws)?;
+        self.place = Place::default();
+        if self.ws.repo.bare {
+            self.place.tab = Tab::Worktrees;
+        }
+        self.populate();
+        Ok(())
+    }
+    fn tab(&mut self, tab: Tab) {
+        self.record();
+        self.place = Place {
+            tab,
+            ..Default::default()
+        };
+        self.populate()
+    }
+    fn page(&mut self, title: &str, text: &str) {
+        self.record();
+        self.busy = None;
+        self.deferred = None;
+        self.place = Place {
+            tab: Tab::Page,
+            focus: true,
+            ..Default::default()
+        };
+        self.preview = Preview::from(title, text);
+    }
+    fn target(&self) -> Option<Target> {
+        if self.place.tab == Tab::Page {
+            return None;
+        }
+        self.rows.get(self.place.item).map(|r| r.target.clone())
+    }
+    fn rows(&mut self) {
+        let rows: Vec<Row> = match self.place.tab {
+            Tab::Changes => self
+                .ws
+                .status
+                .changes
+                .iter()
+                .map(|c| Row {
+                    key: c.xy.clone(),
+                    title: c.path.to_string_lossy().into_owned(),
+                    hint: c
+                        .old
+                        .as_ref()
+                        .map(|s| format!("← {}", s.display()))
+                        .unwrap_or_default(),
+                    target: Target::File(c.clone()),
+                })
+                .collect(),
+            Tab::History => self
+                .log
+                .iter()
+                .map(|e| Row {
+                    key: format!("{}{}", e.graph, short_id(&e.oid)),
+                    title: e.title.clone(),
+                    hint: e.detail.clone(),
+                    target: Target::Commit(e.clone()),
+                })
+                .collect(),
+            Tab::Worktrees => {
+                let mut trees: Vec<_> = self.ws.members.iter().collect();
+                trees.sort_by_key(|t| !self.profile.pinned.contains(&t.path));
+                trees
+                    .into_iter()
+                    .map(|t| {
+                        let name = self.profile.known.get(&t.path).cloned().unwrap_or_else(|| {
+                            t.path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        });
+                        let label = if t.bare { "bare" } else { t.branch.as_str() };
+                        let counts = if t.path == self.ws.repo.root {
+                            Some(self.ws.status.counts())
+                        } else {
+                            self.ws
+                                .summaries
+                                .get(&t.path)
+                                .and_then(|s| s.state.as_ref().ok())
+                                .map(Status::counts)
+                        };
+                        Row {
+                            key: if t.stale {
+                                "!"
+                            } else if t.path == self.ws.repo.root {
+                                "*"
+                            } else if t.lock.is_some() {
+                                "L"
+                            } else {
+                                " "
+                            }
+                            .into(),
+                            title: format!("{name}  {label}"),
+                            hint: counts
+                                .map(|(i, d, n)| format!("{i}/{d}/{n}"))
+                                .unwrap_or_else(|| "…".into()),
+                            target: Target::Tree(t.clone()),
+                        }
+                    })
+                    .collect()
+            }
+            Tab::Bisect => BISECT_ACTIONS
+                .iter()
+                .map(|&name| Row {
+                    key: "·".into(),
+                    title: name.to_string(),
+                    hint: String::new(),
+                    target: Target::Bisect(name),
+                })
+                .collect(),
+            Tab::Page => vec![],
+        };
+        let f = self.place.filter.to_lowercase();
+        self.rows = rows
+            .into_iter()
+            .filter(|r| {
+                f.is_empty()
+                    || format!(
+                        "{} {} {} {}",
+                        r.key,
+                        r.title,
+                        r.hint,
+                        match &r.target {
+                            Target::Tree(t) => t.path.to_string_lossy(),
+                            _ => "".into(),
+                        }
+                    )
+                    .to_lowercase()
+                    .contains(&f)
+            })
+            .collect();
+        self.place.item = self.place.item.min(self.rows.len().saturating_sub(1));
+    }
+    fn populate(&mut self) {
+        self.busy = None;
+        self.deferred = None;
+        if self.place.tab == Tab::Page {
+            return;
+        }
+        self.preview = Preview::default();
+        if self.place.tab == Tab::History {
+            self.log.clear();
+            self.rows.clear();
+            let query = self.place.query.clone();
+            let limit = self.place.history_limit.max(1000);
+            let graph = self.place.graph;
+            let root = self.ws.repo.root.clone();
+            self.job(false, move |cancel| {
+                Ok(Response::Log(history::log(
+                    &root,
+                    &query,
+                    graph,
+                    if query.is_empty() { limit } else { usize::MAX },
+                    cancel,
+                )?))
+            });
+        } else {
+            self.rows();
+            self.preview_now();
+        }
+    }
+    fn job(&mut self, write: bool, action: impl FnOnce(&AtomicBool) -> JobResult + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        thread::spawn(move || {
+            let _ = tx.send(action(&c));
+        });
+        self.busy = Some(Task { rx, cancel, write });
+        self.dirty = true;
+    }
+    fn preview_now(&mut self) {
+        self.deferred = None;
+        let repo = self.ws.repo.clone();
+        let layer = self.place.layer;
+        match self.target() {
+            Some(Target::File(change)) => {
+                self.stamp = Some(file_stamp(&repo, &change));
+                self.job(false, move |_| {
+                    let text = repo.diff(&change, layer)?;
+                    let title = format!("{layer:?} · {}", change.path.display());
+                    let message = if text.is_empty() {
+                        "No changes on this side · d switches Disk / Index / Total"
+                    } else {
+                        &text
+                    };
+                    Ok(Response::Preview(Preview::from(&title, message)))
+                });
+            }
+            Some(Target::Tree(t)) => {
+                let mut text = format!(
+                    "{}\n{}\n{}  {}\n",
+                    t.path.display(),
+                    t.oid,
+                    t.branch,
+                    t.lock.as_deref().unwrap_or("")
+                );
+                let stat = if t.path == repo.root {
+                    Some(&self.ws.status)
+                } else if let Some(summary) = self.ws.summaries.get(&t.path) {
+                    text += &format!(
+                        "Checked {}s ago · {}\n",
+                        summary.observed.elapsed().as_secs(),
+                        summary.operation.as_deref().unwrap_or("idle")
+                    );
+                    match &summary.state {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            text += e;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(s) = stat {
+                    let (i, d, n) = s.counts();
+                    text += &format!(
+                        "Index {i}  Disk {d}  New {n}    {}  {}\n\n",
+                        s.upstream, s.delta
+                    );
+                    for c in &s.changes {
+                        text += &format!("{}   {}\n", c.xy, c.path.display())
+                    }
+                } else if t.stale {
+                    text += "Unavailable · inspect repair options"
+                }
+                self.preview = Preview::from("Worktree", &text);
+            }
+            Some(Target::Commit(e)) => self.job(false, move |cancel| {
+                let root = e.worktree.as_deref().unwrap_or(&repo.root);
+                let args = if e.oid.is_empty() {
+                    vec![
+                        "file".into(),
+                        e.path.clone().context("No path")?,
+                        e.source.unwrap_or_else(|| ":disk".to_string()),
+                    ]
+                } else {
+                    vec!["show".into(), e.oid.clone()]
+                };
+                let text = history::execute(root, &args, cancel)?;
+                Ok(Response::Preview(Preview::from(&e.title, &text)))
+            }),
+            Some(Target::Bisect(cmd)) => {
+                let good = self.good.clone();
+                let bad = self.bad.clone();
+                self.job(false,move|cancel|{
+                    let report=bisect::execute(&repo.root,&[if cmd=="log"{"log"}else{"status"}.into()],cancel).unwrap_or_else(|e|e.to_string());
+                    let text=format!("Good  {good}\nBad   {bad}\n\n{report}\n\nMark endpoints in History with G and B, then choose start.\nRun: 0 good · 1 bad · 125 skip · other exits pause.\nReset keeps the checkout. Cleanup removes a verified clean checkout.");
+                    Ok(Response::Preview(Preview::from("Regression finder",&text)))
+                });
+            }
+            None => {
+                self.preview = Preview::from(
+                    "ForkRock",
+                    if self.place.tab == Tab::Changes {
+                        "No matching changes.\n\n2  Inspect history\n3  Open worktrees\n4  Find a regression"
+                    } else {
+                        "No matches"
+                    },
+                )
+            }
+        }
+    }
+    fn soon(&mut self) {
+        self.busy = None;
+        self.preview = Preview::default();
+        self.deferred = Some(Instant::now() + Duration::from_millis(75));
+    }
+    fn tick(&mut self) -> Result<()> {
+        if let Some(job) = &self.busy {
+            let result = job.rx.try_recv();
+            if !matches!(result, Err(mpsc::TryRecvError::Empty)) {
+                self.busy = None;
+                self.dirty = true;
+                match result.context("Worker stopped unexpectedly")?? {
+                    Response::Log(entries) => {
+                        self.log = entries;
+                        self.rows();
+                        self.preview_now();
+                    }
+                    Response::Preview(p) => {
+                        self.preview = p;
+                        self.place.cursor = self
+                            .place
+                            .cursor
+                            .min(self.preview.lines.len().saturating_sub(1));
+                    }
+                    Response::Report(text) => {
+                        self.monitor.refresh();
+                        self.page("Result", &text);
+                    }
+                }
+            }
+        }
+        if self.deferred.is_some_and(|t| Instant::now() >= t) {
+            self.preview_now()
+        }
+        if self.busy.as_ref().is_some_and(|j| j.write) {
+            return Ok(());
+        }
+        let updates = self.monitor.updates().collect::<Vec<_>>();
+        for update in updates {
+            match update {
+                Update::Active(Err(e)) => {
+                    self.ws.unavailable = Some(e);
+                    self.dirty = true;
+                }
+                Update::Active(Ok((status, trees))) => {
+                    let head = self.ws.status.oid != status.oid;
+                    let changed = self.ws.status != status;
+                    let list = self.ws.members != trees;
+                    let modified = self.place.tab == Tab::Changes
+                        && self.deferred.is_none()
+                        && matches!(self.target(),Some(Target::File(ref c)) if self.stamp!=Some(file_stamp(&self.ws.repo,c)));
+                    if self.ws.unavailable.take().is_some() || changed || list || modified {
+                        let selected = self.target();
+                        self.ws.status = status;
+                        self.ws.members = trees;
+                        if self.editor.is_none() {
+                            self.draft_key = draft_key(&self.ws);
+                        }
+                        if self.place.tab == Tab::Changes || self.place.tab == Tab::Worktrees {
+                            self.rows();
+                            let current =
+                                self.rows.iter().position(|r| match (&r.target, &selected) {
+                                    (Target::File(a), Some(Target::File(b))) => a.path == b.path,
+                                    (Target::Tree(a), Some(Target::Tree(b))) => a.path == b.path,
+                                    _ => false,
+                                });
+                            if let Some(i) = current {
+                                self.place.item = i
+                            }
+                            self.place.anchor = None;
+                            self.soon();
+                        } else if head && self.place.tab == Tab::History {
+                            self.populate()
+                        }
+                        self.dirty = true;
+                    }
+                }
+                Update::Other(path, summary) => {
+                    self.ws.summaries.insert(path.clone(), summary);
+                    if self.place.tab == Tab::Worktrees {
+                        self.rows();
+                        if matches!(self.target(),Some(Target::Tree(t)) if t.path==path) {
+                            self.preview_now()
+                        }
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_editor(&mut self, mode: Mode, text: String) {
+        self.editor = Some(Editor {
+            mode,
+            cursor: text.len(),
+            text,
+        });
+    }
+    fn begin_commit(&mut self) {
+        self.draft_key = draft_key(&self.ws);
+        self.open_editor(
+            Mode::Draft,
+            self.profile
+                .draft
+                .get(&self.draft_key)
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    fn save_editor(&mut self, submit: bool) -> Result<()> {
+        let Editor { mode, text, .. } = self.editor.take().context("No active editor")?;
+        if mode == Mode::Draft {
+            if !self.profile.save_draft(
+                &Profile::path(&self.ws.repo)?,
+                &self.draft_key,
+                text.clone(),
+            )? {
+                self.notice = "Draft conflict · both texts saved, :drafts to compare".into();
+                return Ok(());
+            }
+            if !submit {
+                self.notice = "Draft saved".into();
+                return Ok(());
+            }
+            ensure!(
+                self.draft_key == draft_key(&self.ws),
+                "Changed branch. Draft saved in original checkout."
+            );
+            ensure!(!text.trim().is_empty(), "Empty commit message");
+            self.request(vec!["commit".into(), text])?;
+            return Ok(());
+        }
+        if !submit {
+            return Ok(());
+        }
+        match mode {
+            Mode::Command => self.command(text.trim())?,
+            Mode::Filter => {
+                self.place.filter = text;
+                self.place.item = 0;
+                self.rows();
+                self.soon();
+            }
+            Mode::Find => {
+                self.find = text;
+                self.find_next(false);
+            }
+            Mode::File => self.inspect(vec!["file".into(), text, ":disk".into()], 0),
+            Mode::Note => self.review(text, "note")?,
+            Mode::Search => {
+                self.save(|p| p.remember(text.clone()))?;
+                self.record();
+                self.place = Place {
+                    tab: Tab::History,
+                    query: text,
+                    ..Default::default()
+                };
+                self.populate()
+            }
+            Mode::Test | Mode::Once => {
+                let mut args = vec![
+                    "bisect".into(),
+                    if mode == Mode::Test { "run" } else { "test" }.into(),
+                ];
+                args.extend(shell_words::split(&text)?);
+                ensure!(args.len() > 2, "Choose a test program first");
+                self.request(args)?
+            }
+            Mode::Draft => unreachable!(),
+        }
+        Ok(())
+    }
+    fn command(&mut self, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let (verb, tail) = text.split_once(' ').unwrap_or((text, ""));
+        match verb {
+            "changes" => self.tab(Tab::Changes),
+            "history" => self.tab(Tab::History),
+            "worktrees" => self.tab(self::Tab::Worktrees),
+            "graph" => self.graph(),
+            "bisect" if tail.is_empty() => self.tab(Tab::Bisect),
+            "help" => self.help(),
+            "commit" if tail.is_empty() => self.begin_commit(),
+            "search" => {
+                self.open_editor(Mode::Search, tail.to_owned());
+                if !tail.is_empty() {
+                    self.save_editor(true)?
+                }
+            }
+            "save" => {
+                ensure!(!tail.is_empty(), "Use :save NAME");
+                let q = self.place.query.clone();
+                self.save(|p| {
+                    p.queries.insert(tail.into(), q);
+                })?;
+            }
+            "load" => {
+                let q = self
+                    .profile
+                    .queries
+                    .get(tail)
+                    .context("Unknown search name")?
+                    .clone();
+                self.open_editor(Mode::Search, q);
+                self.save_editor(true)?
+            }
+            "queries" => self.page(
+                "Named and recent queries",
+                &format!(
+                    "{:#?}\n{}",
+                    self.profile.queries,
+                    self.profile.recent.join("\n")
+                ),
+            ),
+            "clear-searches" => self.save(|p| {
+                p.queries.clear();
+                p.recent.clear();
+            })?,
+            "privacy" => self.save(|p| {
+                p.no_history = !p.no_history;
+                if p.no_history {
+                    p.recent.clear();
+                }
+            })?,
+            "theme" => self.save(|p| p.light = !p.light)?,
+            "map" | "unmap" => {
+                let mut keys = tail.split_whitespace();
+                let key = keys
+                    .next()
+                    .context("Use :map KEY ACTION-KEY or :unmap KEY")?;
+                ensure!(
+                    key.chars().count() == 1 && !":?q".contains(key),
+                    "Choose one key. Keep :, ? and q available."
+                );
+                let to = if verb == "map" {
+                    Some(
+                        keys.next()
+                            .filter(|s| s.chars().count() == 1)
+                            .context("Choose one action key")?,
+                    )
+                } else {
+                    None
+                };
+                ensure!(keys.next().is_none(), "Expected a single key");
+                self.save(|p| {
+                    if let Some(action) = to {
+                        p.keys.insert(key.into(), action.into());
+                    } else {
+                        p.keys.remove(key);
+                    }
+                })?;
+            }
+            "keys" => self.page(
+                "Normal mode · :map KEY ACTION-KEY · :unmap KEY",
+                &format!("{:#?}", self.profile.keys),
+            ),
+            "more" => {
+                ensure!(
+                    self.place.tab == Tab::History && self.place.query.is_empty(),
+                    "Use :more in History"
+                );
+                self.place.history_limit = self.place.history_limit.max(1000).saturating_add(1000);
+                self.populate();
+            }
+            "layout" if tail == "reset" => {
+                self.set_width(38);
+                self.store_width()?;
+            }
+            "refresh" => {
+                self.monitor.refresh();
+                self.populate()
+            }
+            "drafts" => self.page(
+                "Drafts · recovery",
+                &format!("{:#?}\n{:#?}", self.profile.draft, self.profile.conflicts),
+            ),
+            "review" => self.review(tail.into(), "reviewed")?,
+            "reject" => self.review(tail.into(), "rejected")?,
+            "note" => self.open_editor(Mode::Note, tail.into()),
+            "notes" => self.notes(),
+            "alias" | "pin" => {
+                let Some(Target::Tree(t)) = self.target() else {
+                    bail!("Select a worktree")
+                };
+                self.save(|p| {
+                    if verb == "alias" {
+                        if tail.is_empty() {
+                            p.known.remove(&t.path);
+                        } else {
+                            p.known.insert(t.path, tail.into());
+                        }
+                    } else if !p.pinned.remove(&t.path) {
+                        p.pinned.insert(t.path);
+                    }
+                })?;
+                self.rows();
+            }
+            "bisect" if tail == "result" => self.result()?,
+            "quit" | "q" => self.quit = true,
+            _ => {
+                let mut args = if verb == "groups" {
+                    vec!["groups".into(), tail.into()]
+                } else {
+                    shell_words::split(text)?
+                };
+                if verb == "op" {
+                    args.remove(0);
+                }
+                ensure!(!args.is_empty(), "Empty action");
+                if (verb != "op" && crate::history_command(&args))
+                    || (verb == "bisect" && matches!(tail, "status" | "log"))
+                {
+                    self.inspect(args, 0)
+                } else if crate::read_op(&args[0]) {
+                    let root = self.ws.repo.root.clone();
+                    self.job(false, move |_| {
+                        Ok(Response::Report(ops::execute(&root, &args)?))
+                    })
+                } else {
+                    self.request(args)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn review(&mut self, note: String, decision: &str) -> Result<()> {
+        let Some(Target::File(change)) = self.target() else {
+            bail!("Select a file first")
+        };
+        let path = change
+            .path
+            .to_str()
+            .context("Path is not UTF-8")?
+            .to_owned();
+        let lines = &self.preview.lines;
+        ensure!(!lines.is_empty(), "Waiting for preview");
+        let (first, last) = self.selection();
+        let excerpt = if self.place.focus {
+            lines[first..=last].join("\n")
+        } else {
+            lines.join("\n")
+        };
+        let version = hash(excerpt.as_bytes());
+        let side = format!("{:?}", self.place.layer);
+        let id = format!("{:?}/{side}/{path}/{version}", self.ws.repo.admin);
+        let entry = Review {
+            path,
+            version,
+            side,
+            oid: self.ws.status.oid.clone(),
+            note,
+            decision: decision.into(),
+            excerpt,
+        };
+        self.save(|p| {
+            p.reviewed.insert(id, entry);
+        })?;
+        self.notice = "Saved · :notes to view · index unchanged".into();
+        Ok(())
+    }
+    fn notes(&mut self) {
+        let mut data = String::new();
+        for r in self.profile.reviewed.values() {
+            data += &format!(
+                "## {} · {} · {} · {}\n{}\n\n    {}\n\n",
+                r.path,
+                r.side,
+                r.decision,
+                short_id(&r.oid),
+                r.note,
+                r.excerpt.replace('\n', "\n    ")
+            );
+        }
+        self.page("Review notes · Markdown", &data)
+    }
+    fn selection(&self) -> (usize, usize) {
+        let end = self
+            .place
+            .cursor
+            .min(self.preview.lines.len().saturating_sub(1));
+        let start = self
+            .place
+            .anchor
+            .unwrap_or(end)
+            .min(self.preview.lines.len().saturating_sub(1));
+        (start.min(end), start.max(end))
+    }
+    fn selected_action(&mut self, verb: &str) -> Result<()> {
+        let Some(Target::File(c)) = self.target() else {
+            bail!("Select a change")
+        };
+        let path = c
+            .path
+            .to_str()
+            .context("Non-UTF-8 path · use Git for this action")?
+            .to_string();
+        let mut args = vec![verb.into(), path];
+        if self.place.focus {
+            ensure!(c.old.is_none(), "Use a full file operation for a rename");
+            ensure!(
+                matches!(
+                    (verb, self.place.layer),
+                    ("stage" | "discard", Layer::Disk) | ("unstage", Layer::Index)
+                ),
+                "Choose the correct side with d first"
+            );
+            ensure!(
+                self.preview.lines
+                    == Preview::from("", &self.ws.repo.diff(&c, self.place.layer)?).lines,
+                "Stale diff. Refresh first."
+            );
+            let (start, end) = self.selection();
+            let headers = self
+                .preview
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| l.starts_with("@@ ").then_some(i))
+                .collect::<Vec<_>>();
+            let index = headers
+                .iter()
+                .rposition(|i| *i <= start)
+                .context("Select a hunk")?;
+            args.push(index.to_string());
+            if self.place.anchor.is_some() {
+                ensure!(
+                    verb != "discard"
+                        && start > headers[index]
+                        && end < headers.get(index + 1).copied().unwrap_or(usize::MAX),
+                    "Select lines within a single hunk"
+                );
+                args[0] = format!("{verb}-lines");
+                let offset = headers[index] + 1;
+                args.push((start - offset).to_string());
+                args.push((end - offset).to_string());
+            } else {
+                args[0] = format!("{verb}-hunk")
+            }
+        }
+        self.request(args)
+    }
+    fn request(&mut self, args: Vec<String>) -> Result<()> {
+        self.ws.validate()?;
+        let preview = crate::preview(&self.ws.repo, &args)?;
+        self.confirm = Some(Confirmation {
+            message: clean(&format!(
+                "{}\n\n{preview}\n\nConfirm with Y. Esc returns without writing.",
+                args[0]
+            )),
+            args,
+            preview,
+            scroll: 0,
+        });
+        Ok(())
+    }
+    fn confirmed(&mut self, screen: &mut Screen) -> Result<()> {
+        let confirmation = self.confirm.take().context("No action")?;
+        self.ws.validate()?;
+        let args = confirmation.args;
+        ensure!(
+            crate::preview(&self.ws.repo, &args)? == confirmation.preview,
+            "State changed. Review again."
+        );
+        let repo = self.ws.repo.clone();
+        if args[0] == "bisect" {
+            self.job(true, move |cancel| {
+                Ok(Response::Report(bisect::execute(
+                    &repo.root,
+                    &args[1..],
+                    cancel,
+                )?))
+            })
+        } else {
+            let report = screen.suspend(|| ops::execute(&repo.root, &args));
+            self.monitor.refresh();
+            if report.is_ok() && args[0] == "commit" {
+                let key = self.draft_key.clone();
+                self.save(|p| {
+                    if p.draft.get(&key) == args.get(1) {
+                        p.draft.remove(&key);
+                    }
+                })?;
+            }
+            self.place.anchor = None;
+            self.page("Operation", &report?);
+        }
+        Ok(())
+    }
+    fn inspect(&mut self, args: Vec<String>, cursor: usize) {
+        let title = shell_words::join(&args);
+        self.page(&title, "Loading…");
+        self.place.cmd = args.clone();
+        self.place.cursor = cursor;
+        let repo = self.ws.repo.clone();
+        self.job(false, move |cancel| {
+            let text = if args[0] == "bisect" {
+                bisect::execute(&repo.root, &args[1..], cancel)?
+            } else {
+                history::execute(&repo.root, &args, cancel)?
+            };
+            Ok(Response::Preview(Preview::from(&title, &text)))
+        })
+    }
+    fn result(&mut self) -> Result<()> {
+        let oid = bisect::result_oid(&self.ws.repo.root)?.context("No unique result yet")?;
+        self.inspect(vec!["show".into(), oid], 0);
+        Ok(())
+    }
+    fn file(&mut self, verb: &str) -> Result<()> {
+        let (path, source, line) = if self.place.tab == Tab::Page {
+            let cmd = &self.place.cmd;
+            ensure!(
+                cmd.first()
+                    .is_some_and(|c| matches!(c.as_str(), "file" | "blame" | "versions" | "lines")),
+                "Open a file with Space p first"
+            );
+            (
+                cmd[1].clone(),
+                cmd.get(if cmd[0] == "lines" { 4 } else { 2 })
+                    .cloned()
+                    .unwrap_or(":disk".into()),
+                self.place.cursor,
+            )
+        } else {
+            match self.target() {
+                Some(Target::File(c)) => (
+                    c.path.to_str().context("Unsupported name")?.into(),
+                    if self.place.layer == Layer::Index {
+                        ":index"
+                    } else {
+                        ":disk"
+                    }
+                    .into(),
+                    0,
+                ),
+                Some(Target::Commit(e)) => {
+                    ensure!(
+                        e.worktree.as_ref().is_none_or(|p| *p == self.ws.repo.root),
+                        "Switch to the matching worktree first"
+                    );
+                    (
+                        e.path.context("Select a file match")?,
+                        e.source.unwrap_or_else(|| e.oid.clone()),
+                        e.line.unwrap_or(1).saturating_sub(1),
+                    )
+                }
+                _ => bail!("Select a file"),
+            }
+        };
+        let mut args = vec![verb.into(), path];
+        if verb == "lines" {
+            let (a, b) = self.selection();
+            args.extend([(a + 1).to_string(), (b + 1).to_string()]);
+        }
+        args.push(source);
+        self.inspect(
+            args,
+            if matches!(verb, "versions" | "lines") {
+                0
+            } else {
+                line
+            },
+        );
+        Ok(())
+    }
+    fn graph(&mut self) {
+        if self.place.tab != Tab::History {
+            self.tab(Tab::History)
+        }
+        self.place.graph = !self.place.graph;
+        self.populate();
+    }
+    fn mark(&mut self, good: bool) -> Result<()> {
+        let Some(Target::Commit(e)) = self.target() else {
+            bail!("Select a revision from History")
+        };
+        ensure!(!e.oid.is_empty(), "Select a commit");
+        if good {
+            self.good = e.oid
+        } else {
+            self.bad = e.oid
+        }
+        self.notice = format!(
+            "Good {}   Bad {}   ·  4 Bisect",
+            short_id(&self.good),
+            short_id(&self.bad)
+        );
+        Ok(())
+    }
+    fn bisect(&mut self, action: &str) -> Result<()> {
+        let args = vec!["bisect".to_string(), action.into()];
+        match action {
+            "log" | "status" => self.inspect(args, 0),
+            "start" => {
+                ensure!(
+                    !self.good.is_empty() && !self.bad.is_empty(),
+                    "Mark good (G) and bad (B) in History or :bisect start GOOD BAD"
+                );
+                self.request(vec![
+                    "bisect".into(),
+                    "start".into(),
+                    self.good.clone(),
+                    self.bad.clone(),
+                ])?
+            }
+            "run" => self.open_editor(Mode::Test, String::new()),
+            "test" => self.open_editor(Mode::Once, String::new()),
+            _ => self.request(args)?,
+        }
+        Ok(())
+    }
+    fn enter(&mut self) -> Result<()> {
+        if self.place.tab == Tab::Page {
+            let line = self
+                .preview
+                .lines
+                .get(self.place.cursor)
+                .context("No selected line")?;
+            let oid = line.split_whitespace().next().unwrap_or("");
+            ensure!(
+                (7..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+                "No commit on this line"
+            );
+            self.inspect(vec!["show".into(), oid.into()], 0);
+        } else {
+            match self.target() {
+                Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
+                Some(Target::Bisect(cmd)) => self.bisect(cmd)?,
+                Some(Target::Commit(e)) if e.path.is_some() => self.file("file")?,
+                _ => self.place.focus = true,
+            }
+        }
+        Ok(())
+    }
+    fn help(&mut self) {
+        let text = format!(
+            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nc draft · Ctrl+S review · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}",
+            self.ws.repo.root.display(),
+            self.ws.repo.common.display(),
+            crate::HISTORY_HELP,
+            ops::help()
+        );
+        self.page("ForkRock · help", &text)
+    }
+
+    fn step(&mut self, delta: isize) {
+        if self.place.focus {
+            self.place.cursor = self
+                .place
+                .cursor
+                .saturating_add_signed(delta)
+                .min(self.preview.lines.len().saturating_sub(1));
+        } else if !self.rows.is_empty() {
+            let index = self
+                .place
+                .item
+                .saturating_add_signed(delta)
+                .min(self.rows.len() - 1);
+            if self.place.item != index {
+                self.place.item = index;
+                self.place.top = 0;
+                self.place.cursor = 0;
+                self.place.horizontal = 0;
+                self.place.anchor = None;
+                self.soon();
+            }
+        }
+    }
+    fn find_next(&mut self, prev: bool) {
+        let n = self.preview.lines.len();
+        let needle = self.find.to_lowercase();
+        if let Some(i) = (1..=n)
+            .map(|d| (self.place.cursor + if prev { n - d } else { d }) % n)
+            .find(|&i| self.preview.lines[i].to_lowercase().contains(&needle))
+        {
+            self.place.cursor = i;
+        } else {
+            self.notice = "No matches".into()
+        }
+    }
+    fn hunk(&mut self, prev: bool) {
+        let matches = self
+            .preview
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with("@@ "))
+            .map(|(i, _)| i);
+        let hit = if prev {
+            matches.rev().find(|&i| i < self.place.cursor)
+        } else {
+            matches.into_iter().find(|&i| i > self.place.cursor)
+        };
+        if let Some(i) = hit {
+            self.place.focus = true;
+            self.place.cursor = i
+        }
+    }
+    fn cancel(&mut self) {
+        if let Some(task) = &self.busy {
+            task.cancel.store(true, Ordering::Release);
+            if task.write {
+                self.notice = "Stopping · waiting for the active operation".into()
+            } else {
+                self.busy = None;
+                self.notice = "Cancelled · results incomplete".into()
+            }
+        }
+    }
+    fn key(&mut self, screen: &mut Screen, mut k: KeyEvent) -> Result<()> {
+        use KeyCode::*;
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if k.kind == KeyEventKind::Release {
+            return Ok(());
+        }
+        if self.busy.as_ref().is_some_and(|job| job.write) {
+            if k.code == Esc || ctrl && k.code == Char('c') {
+                self.cancel()
+            }
+            return Ok(());
+        }
+        if let Some(prompt) = &mut self.confirm {
+            match k.code {
+                Char('Y') if k.kind == KeyEventKind::Press && self.areas.prompt.width > 0 => {
+                    self.confirmed(screen)?
+                }
+                Esc | Char('n') => self.confirm = None,
+                Up | Char('k') => prompt.scroll = prompt.scroll.saturating_sub(1),
+                Down | Char('j') => prompt.scroll = prompt.scroll.saturating_add(1),
+                _ => {}
+            }
+            return Ok(());
+        }
+        if let Some(e) = &mut self.editor {
+            match k.code {
+                Esc => self.save_editor(false)?,
+                Char('s') if ctrl && e.mode == Mode::Draft => self.save_editor(true)?,
+                Enter if e.mode == Mode::Draft => e.insert("\n"),
+                Enter => {
+                    if e.mode == Mode::Command && e.text == "mouse" {
+                        self.editor = None;
+                        screen.capture(!screen.mouse)?
+                    } else {
+                        self.save_editor(true)?
+                    }
+                }
+                _ => e.edit(k.code, ctrl),
+            }
+            return Ok(());
+        }
+        if ctrl && k.code == Char('c') {
+            if self.busy.is_some() {
+                self.cancel()
+            } else {
+                self.quit = true
+            }
+            return Ok(());
+        }
+        if !ctrl
+            && self.prefix.is_none()
+            && let Char(c) = k.code
+            && let Some(mapped) = self
+                .profile
+                .keys
+                .get(&c.to_string())
+                .and_then(|s| s.chars().next())
+        {
+            k.code = Char(mapped);
+        }
+        self.notice.clear();
+        if k.code == Esc {
+            self.count = 0;
+            if let Some(width) = self.drag.take() {
+                self.set_width(width)
+            } else if self.prefix.take().is_some() || self.place.anchor.take().is_some() {
+            } else if self.busy.is_some() {
+                self.cancel()
+            } else if self.place.zoom {
+                self.place.zoom = false
+            } else if self.place.focus && self.place.tab != self::Tab::Page {
+                self.place.focus = false
+            } else {
+                self.restore(true)?
+            }
+            return Ok(());
+        }
+        if let Some(prefix) = self.prefix.take() {
+            match (prefix, k.code) {
+                (' ', Char('w')) => self.tab(self::Tab::Worktrees),
+                (' ', Char('W')) => {
+                    self.switch(self.previous.clone().context("No previous checkout")?)?
+                }
+                (' ', Char('/')) => self.open_editor(Mode::Search, self.place.query.clone()),
+                (' ', Char('p')) => self.open_editor(Mode::File, String::new()),
+                (' ', Char('b')) => {
+                    self.file(if self.place.cmd.first().is_some_and(|s| s == "blame") {
+                        "file"
+                    } else {
+                        "blame"
+                    })?
+                }
+                (' ', Char('h')) => self.file("versions")?,
+                (' ', Char('l')) => self.file("lines")?,
+                (' ', Char('g')) => self.graph(),
+                (' ', Char('c')) => self.begin_commit(),
+                (' ', Right) => self.restore(false)?,
+                ('w', Char('h' | 'j' | 'k' | 'l')) => {
+                    self.place.focus =
+                        matches!(k.code, Char('j' | 'l')) || self.place.tab == self::Tab::Page
+                }
+                ('w', Char('z')) => self.place.zoom = !self.place.zoom,
+                ('w', Char('<' | '>' | '=')) => {
+                    let width = match k.code {
+                        Char('<') => self.width().saturating_sub(5),
+                        Char('>') => self.width() + 5,
+                        _ => 38,
+                    };
+                    self.set_width(width);
+                    self.store_width()?;
+                }
+                ('g', Char('g')) => self.step(-isize::MAX),
+                ('[' | ']', Char('c')) => self.hunk(prefix == '['),
+                _ => self.notice = "Unknown combination · ? help".into(),
+            }
+            return Ok(());
+        }
+        if ctrl {
+            match k.code {
+                Char('w') => self.prefix = Some('w'),
+                Char('o') => self.restore(true)?,
+                Char('i') => self.restore(false)?,
+                Char('r') => {
+                    self.populate();
+                    self.monitor.refresh()
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        if let Char(c @ '0'..='9') = k.code
+            && (self.count > 0 || c > '4')
+        {
+            self.count = (self.count * 10 + (c as usize - '0' as usize)).min(9999);
+            return Ok(());
+        }
+        let count = std::mem::take(&mut self.count).max(1) as isize;
+        match k.code {
+            Char('q') => self.quit = true,
+            Char('?') => self.help(),
+            Char(' ') => self.prefix = Some(' '),
+            Char(':') => self.open_editor(Mode::Command, String::new()),
+            Char(n @ '1'..='4') => self.tab(self::Tab::from_index(n as usize - '1' as usize)),
+            Char('/') => {
+                if self.place.focus {
+                    self.open_editor(Mode::Find, String::new())
+                } else {
+                    self.open_editor(Mode::Filter, self.place.filter.clone())
+                }
+            }
+            Char('N' | 'n') => self.find_next(k.code == Char('N')),
+            Tab | BackTab => {
+                if self.place.tab != self::Tab::Page {
+                    self.place.focus = !self.place.focus;
+                    self.place.anchor = None;
+                }
+            }
+            Char('j') | Down => self.step(count),
+            Char('k') | Up => self.step(-count),
+            PageDown => self.step(15),
+            PageUp => self.step(-15),
+            End => self.step(isize::MAX),
+            Home => self.step(-isize::MAX),
+            Char('h') | Left => {
+                if self.place.focus {
+                    self.place.horizontal = self.place.horizontal.saturating_sub(5)
+                } else {
+                    self.restore(true)?
+                }
+            }
+            Char('l') | Right => {
+                if self.place.focus {
+                    self.place.horizontal = self.place.horizontal.saturating_add(5)
+                } else {
+                    self.place.focus = true
+                }
+            }
+            Enter => self.enter()?,
+            Char('g') if self.place.tab == self::Tab::History => self.graph(),
+            Char('G' | 'B') if self.place.tab == self::Tab::History => {
+                self.mark(k.code == Char('G'))?
+            }
+            Char('g' | 'b' | 's' | 't' | 'R' | 'o') if self.place.tab == self::Tab::Bisect => {
+                match k.code {
+                    Char('o') => self.result()?,
+                    _ => self.bisect(match k.code {
+                        Char('g') => "good",
+                        Char('b') => "bad",
+                        Char('s') => "skip",
+                        Char('t') => "test",
+                        _ => "run",
+                    })?,
+                }
+            }
+            Char('G') => self.step(isize::MAX),
+            Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
+            Char('c') => self.begin_commit(),
+            Char('d') if self.place.tab == self::Tab::Changes => {
+                self.place.layer = match self.place.layer {
+                    Layer::Disk => Layer::Index,
+                    Layer::Index => Layer::Total,
+                    Layer::Total => Layer::Disk,
+                };
+                self.place.anchor = None;
+                self.place.cursor = 0;
+                self.preview_now()
+            }
+            Char('s') => self.selected_action("stage")?,
+            Char('u') => self.selected_action("unstage")?,
+            Char('r') => self.review(String::new(), "reviewed")?,
+            Char('v' | 'V') => {
+                self.place.focus = true;
+                if self.place.anchor.take().is_none() {
+                    self.place.anchor = Some(self.place.cursor);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
+        use MouseEventKind::*;
+        if self.confirm.is_some()
+            || self.editor.is_some()
+            || self.busy.as_ref().is_some_and(|j| j.write)
+        {
+            return Ok(());
+        }
+        let (x, y) = (m.column, m.row);
+        let pos = Position::new(x, y);
+        if self.drag.is_some() {
+            if matches!(m.kind, Drag(_)) {
+                self.set_width(
+                    (u32::from(x) * 100 / u32::from(self.areas.tabs.width.max(1))) as u16,
+                );
+            } else if matches!(m.kind, Up(_)) {
+                self.drag = None;
+                self.store_width()?;
+            } else if matches!(m.kind, Down(_)) {
+                self.drag = None
+            }
+            return Ok(());
+        }
+        if matches!(m.kind, Down(MouseButton::Left)) {
+            if self.areas.tabs.contains(pos) {
+                let i = x as usize / 13;
+                if i < 4 {
+                    self.tab(Tab::from_index(i))
+                }
+                return Ok(());
+            }
+            if self.areas.divider.is_some_and(|d| d == x || d == x + 1) {
+                self.drag = Some(self.width());
+                return Ok(());
+            }
+            let double = self.last_click.take().is_some_and(|(t, a, b)| {
+                a == x && b == y && t.elapsed() < Duration::from_millis(380)
+            });
+            if !double {
+                self.last_click = Some((Instant::now(), x, y))
+            }
+            if self.areas.list.contains(pos) {
+                let item = (y - self.areas.list.y) as usize + self.areas.top;
+                if item < self.rows.len() {
+                    self.place.focus = false;
+                    self.place.anchor = None;
+                    if item != self.place.item {
+                        self.step(item as isize - self.place.item as isize)
+                    }
+                    if double {
+                        self.enter()?
+                    }
+                }
+            } else if self.areas.detail.contains(pos) {
+                self.place.focus = true;
+                self.place.anchor = None;
+                self.place.cursor = (self.place.top + (y - self.areas.detail.y) as usize)
+                    .min(self.preview.lines.len().saturating_sub(1));
+                if double && self.place.tab == Tab::Page {
+                    self.enter()?
+                }
+            }
+        } else if matches!(m.kind, Drag(MouseButton::Left))
+            && self.areas.detail.contains(pos)
+            && self.place.focus
+        {
+            self.place.anchor.get_or_insert(self.place.cursor);
+            self.place.cursor = (self.place.top + (y - self.areas.detail.y) as usize)
+                .min(self.preview.lines.len().saturating_sub(1));
+        } else if matches!(m.kind, ScrollUp | ScrollDown) {
+            let focused = self.place.focus;
+            self.place.focus = self.areas.detail.contains(pos);
+            self.step(if m.kind == ScrollUp { -3 } else { 3 });
+            self.place.focus = focused;
+        } else if matches!(m.kind, Down(MouseButton::Right)) {
+            self.open_editor(Mode::Command, String::new());
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, screen: &mut Screen, ev: Event) -> Result<()> {
+        match ev {
+            Event::Key(k) => self.key(screen, k)?,
+            Event::Paste(text) => {
+                if let Some(e) = &mut self.editor {
+                    e.insert(&clean(&text))
+                }
+            }
+            Event::Mouse(m) => self.mouse(m)?,
+            Event::FocusLost | Event::Resize(..) => {
+                self.prefix = None;
+                self.count = 0;
+                self.last_click = None;
+                if let Some(width) = self.drag.take() {
+                    self.set_width(width);
+                }
+            }
+            Event::FocusGained => self.monitor.refresh(),
+        }
+        Ok(())
+    }
+}
+
+pub fn run(repo: Repo, trusted: bool) -> Result<()> {
+    let mut screen = Screen::start()?;
+    if !trusted {
+        let text = format!(
+            "ForkRock\n\n{}\n\nGit filters and hooks in this project can run code with your permissions.\nTrust this repository and its linked worktrees for this session?\n\n[Y] Trust and open     [Esc] Exit",
+            plain_text(&repo.root.display().to_string())
+        );
+        loop {
+            screen.terminal.draw(|frame| {
+                frame.render_widget(
+                    ratatui::widgets::Paragraph::new(text.as_str())
+                        .wrap(ratatui::widgets::Wrap { trim: false }),
+                    frame.area().inner(ratatui::layout::Margin::new(2, 1)),
+                )
+            })?;
+            if let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                match key.code {
+                    KeyCode::Char('Y') => break,
+                    KeyCode::Esc | KeyCode::Char('n' | 'q') => return Ok(()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut app = App::open(Workspace::open(repo)?)?;
+    while !app.quit {
+        if let Err(e) = app.tick() {
+            app.notice = format!("{e:#}");
+            app.dirty = true
+        }
+        if app.dirty {
+            screen.terminal.draw(|f| app.draw(f))?;
+            app.dirty = false;
+        }
+        if event::poll(Duration::from_millis(35))? {
+            if let Err(e) = app.event(&mut screen, event::read()?) {
+                app.notice = format!("{e:#}");
+            }
+            app.dirty = true;
+        }
+    }
+    Ok(())
+}

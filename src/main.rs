@@ -1,4 +1,5 @@
-use anyhow::{Context, Result, bail, ensure};
+mod ui;
+use anyhow::{Context, Result, ensure};
 use forkrock::{
     bisect, history, ops,
     repository::{Repo, clean},
@@ -66,6 +67,34 @@ fn read_op(name: &str) -> bool {
             | "reflog"
             | "wt-prune"
     )
+}
+
+fn preview(repo: &Repo, args: &[String]) -> Result<String> {
+    if args[0] != "bisect" {
+        return ops::preview(&repo.root, args);
+    }
+    let action = args.get(1).context("Expected a bisect action")?;
+    let state = if action == "start" {
+        ensure!(args.len() == 4, "Use bisect start GOOD BAD");
+        format!(
+            "Create a linked checkout for testing.\nGood {}\nBad {}",
+            args[2], args[3]
+        )
+    } else {
+        bisect::execute(&repo.root, &["status".into()], &AtomicBool::new(false))?
+    };
+    let risk = match action.as_str() {
+        "run" | "test" => {
+            "Execute trusted code with your permissions in the linked checkout. This is not a sandbox.\nRun maps 0 to good, 1 to bad, 125 to skip. Other exits pause."
+        }
+        "cleanup" => "Remove the verified clean test checkout.",
+        _ => "Only continue in a trusted repository. Git can run filters and hooks.",
+    };
+    Ok(format!(
+        "{}\n{}\n\n{state}\n\n{risk}",
+        repo.root.display(),
+        shell_words::join(args)
+    ))
 }
 
 fn check_git() -> Result<String> {
@@ -222,7 +251,15 @@ fn run() -> Result<()> {
                         clean(&history::execute(&repo.root, &action, &cancel)?)
                     );
                 }
-                _ => bail!("{USAGE}"),
+                _ => {
+                    ensure!(tail.is_empty(), "{USAGE}");
+                    let path = first.as_ref().map(|p| cwd.join(p)).unwrap_or(cwd);
+                    ensure!(
+                        path.is_dir(),
+                        "Expected a repository directory. Use --help for commands."
+                    );
+                    ui::run(Repo::discover(&path)?, trusted)?;
+                }
             }
         }
     }
