@@ -7,6 +7,12 @@ pub fn git(cwd: &Path) -> Command {
         .current_dir(cwd)
         .args(["--no-pager", "--no-lazy-fetch", "--no-optional-locks"]);
     for key in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "FORKROCK_AI_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
