@@ -30,3 +30,6 @@ shell-words = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "time"] }
 unicode-width = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9.1"

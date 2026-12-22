@@ -1966,7 +1966,7 @@ pub fn run(repo: Repo, trusted: bool) -> Result<()> {
                     frame.area().inner(ratatui::layout::Margin::new(2, 1)),
                 )
             })?;
-            if let Event::Key(key) = event::read()?
+            if let Some(Event::Key(key)) = screen.next_event(Duration::from_secs(1))?
                 && key.kind == KeyEventKind::Press
             {
                 match key.code {
@@ -1990,8 +1990,8 @@ pub fn run(repo: Repo, trusted: bool) -> Result<()> {
             screen.terminal.draw(|f| app.draw(f))?;
             app.dirty = false;
         }
-        if event::poll(Duration::from_millis(35))? {
-            if let Err(e) = app.event(&mut screen, event::read()?) {
+        if let Some(event) = screen.next_event(Duration::from_millis(35))? {
+            if let Err(e) = app.event(&mut screen, event) {
                 app.notice = format!("{e:#}");
             }
             app.dirty = true;
