@@ -1,3 +1,4 @@
+pub mod bisect;
 pub mod git;
 pub mod profile;
 pub mod repository;
