@@ -849,7 +849,7 @@ impl Repo<'_> {
                 });
             let mut lanes = Lanes::default();
             let mut hidden = 0;
-            for batch in commits.chunks(512) {
+            for batch in commits.chunks(2048) {
                 let edges = if need_files {
                     self.edges(batch, need_patch, false)?
                 } else {
