@@ -44,7 +44,11 @@ impl Input {
             }
             for record in self.console.read_console_input()? {
                 match record {
-                    InputRecord::KeyEvent(k) if k.key_down && k.u_char != 0 => {
+                    // The Windows console also delivers Unicode code units on
+                    // Alt release (VK_MENU), including surrogate pairs in a paste.
+                    InputRecord::KeyEvent(k)
+                        if (k.key_down || k.virtual_key_code == 0x12) && k.u_char != 0 =>
+                    {
                         for _ in 0..k.repeat_count.max(1) {
                             self.decoder.feed(k.u_char)?;
                         }

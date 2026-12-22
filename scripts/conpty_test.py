@@ -241,10 +241,10 @@ def exercise(t, profile, head, unchanged):
     print("OK file, Blame, Home, Ctrl+O and Esc")
     t.send("c")
     t.wait("Commit message")
-    message = "Intro\n\n:commit text\nY"
-    t.send(paste(message))
-    t.wait(":commit text")
-    t.send(esc)
+    message = "Intro\n\n:commit text Привет🌊\nY"
+    # Read back the saved text. Win32 screen cells and UTF-16 code units
+    # don't have a one-to-one mapping for the emoji in this draft.
+    t.send(paste(message) + esc)
     t.wait("Draft saved")
     drafts = [text for p in profile.glob("*.json")
               for text in json.loads(p.read_bytes()).get("draft", {}).values()]
