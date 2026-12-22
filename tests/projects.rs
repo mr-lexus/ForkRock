@@ -99,9 +99,24 @@ fn same_basename_move_and_forget() -> Result<()> {
         #[cfg(unix)]
         {
             use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-            let raw = init(&root.join(OsStr::from_bytes(b"raw-\xff")))?;
+            // APFS rejects invalid UTF-8 before Git gets a chance to see it.
+            // Keep the byte-preserving registry test independent of the filesystem.
+            let name = if cfg!(target_os = "macos") {
+                OsStr::new("сырой путь")
+            } else {
+                OsStr::from_bytes(b"raw-\xff")
+            };
+            let raw = init(&root.join(name))?;
             remember(&raw)?;
             assert_eq!(resolve("4")?, raw);
+            let registry = forkrock::state_dir()?.join("projects.json");
+            let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&registry)?)?;
+            let bytes = serde_json::json!([114, 97, 119, 45, 255]);
+            stored["entries"][0]["path"] = bytes.clone();
+            fs::write(&registry, serde_json::to_vec(&stored)?)?;
+            action(&raw, &["pin", "4"])?;
+            let saved: serde_json::Value = serde_json::from_slice(&fs::read(registry)?)?;
+            assert_eq!(saved["entries"][0]["path"], bytes);
         }
         Ok(())
     })

@@ -191,7 +191,7 @@ struct App {
     preview: Preview,
     back: Vec<(Repo, Place, Preview)>,
     forward: Vec<(Repo, Place, Preview)>,
-    previous: Option<Repo>,
+    previous: Option<Workspace>,
     editor: Option<Editor>,
     confirm: Option<Confirmation>,
     areas: Areas,
@@ -382,10 +382,9 @@ impl App {
             self.good.clear();
             self.bad.clear();
         }
-        self.previous = Some(self.ws.repo.clone());
         self.draft_key = draft_key(&ws);
         self.monitor = Monitor::start(&ws);
-        self.ws = ws;
+        self.previous = Some(std::mem::replace(&mut self.ws, ws));
         self.profile = profile;
         self.log.clear();
         Ok(())
@@ -394,7 +393,17 @@ impl App {
         if repo == self.ws.repo {
             return Ok(());
         }
-        let ws = Workspace::open(repo)?;
+        let ws = if self.previous.as_ref().is_some_and(|ws| ws.repo == repo) {
+            repo.verify()?;
+            let mut last = self
+                .previous
+                .take()
+                .context("Previous worktree unavailable")?;
+            last.unavailable = Some("Refreshing checkout".into());
+            last
+        } else {
+            Workspace::open(repo)?
+        };
         self.record();
         self.install(ws)?;
         if let Err(e) = projects::remember(&self.ws.repo) {
@@ -676,6 +685,9 @@ impl App {
             let result = job.rx.try_recv();
             if !matches!(result, Err(mpsc::TryRecvError::Empty)) {
                 self.busy = None;
+                if self.monitor.paused() {
+                    self.monitor = Monitor::start(&self.ws);
+                }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
                     Response::Log(entries) => {
@@ -1218,6 +1230,9 @@ impl App {
                 }))
             })
         } else if args[0] == "bisect" {
+            if args.get(1).is_some_and(|s| s == "cleanup") {
+                self.monitor.pause();
+            }
             self.job(true, move |cancel| {
                 Ok(Response::Report(bisect::execute(
                     &repo.root,
@@ -1226,7 +1241,13 @@ impl App {
                 )?))
             })
         } else {
+            if matches!(args[0].as_str(), "wt-remove" | "wt-move" | "wt-repair") {
+                self.monitor.pause();
+            }
             let report = screen.suspend(|| ops::execute(&repo.root, &args));
+            if self.monitor.paused() {
+                self.monitor = Monitor::start(&self.ws);
+            }
             self.monitor.refresh();
             if report.is_ok() && args[0] == "commit" {
                 let key = self.draft_key.clone();
@@ -1598,9 +1619,13 @@ impl App {
         if let Some(prefix) = self.prefix.take() {
             match (prefix, k.code) {
                 (' ', Char('w')) => self.tab(self::Tab::Worktrees),
-                (' ', Char('W')) => {
-                    self.switch(self.previous.clone().context("No previous checkout")?)?
-                }
+                (' ', Char('W')) => self.switch(
+                    self.previous
+                        .as_ref()
+                        .context("No previous checkout")?
+                        .repo
+                        .clone(),
+                )?,
                 (' ', Char('/')) => self.open_editor(Mode::Search, self.place.query.clone()),
                 (' ', Char('p')) => self.open_editor(Mode::File, String::new()),
                 (' ', Char('b')) => {

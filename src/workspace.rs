@@ -95,6 +95,7 @@ pub enum Update {
 }
 
 pub struct Monitor {
+    thread: Option<thread::JoinHandle<()>>,
     rx: mpsc::Receiver<Update>,
     stop: Arc<AtomicBool>,
     wake: mpsc::SyncSender<()>,
@@ -114,7 +115,7 @@ impl Monitor {
         let flag = stop.clone();
         let mut work = initial.clone();
         let watcher_wake = wake.clone();
-        thread::spawn(move || {
+        let thread = thread::spawn(move || {
             // The one-second reconciliation remains active when OS notifications are lost.
             let mut watcher =
                 notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -131,7 +132,7 @@ impl Monitor {
             let other_tx = tx.clone();
             let sibling = work.clone();
             let sibling_stop = flag.clone();
-            thread::spawn(move || {
+            let reader = thread::spawn(move || {
                 while let Ok(tree) = others.recv() {
                     if sibling_stop.load(Ordering::Acquire) {
                         break;
@@ -185,8 +186,29 @@ impl Monitor {
                     let _ = signals.try_recv();
                 }
             }
+            drop(request);
+            drop(watcher);
+            let _ = reader.join();
         });
-        Self { rx, stop, wake }
+        Self {
+            thread: Some(thread),
+            rx,
+            stop,
+            wake,
+        }
+    }
+    /// Release Git processes and directory watches before moving or removing a checkout.
+    pub fn pause(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.refresh();
+        // Disconnect first so a sender blocked on a full UI queue can finish.
+        self.rx = mpsc::channel().1;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+    pub fn paused(&self) -> bool {
+        self.thread.is_none()
     }
     pub fn refresh(&self) {
         let _ = self.wake.try_send(());
