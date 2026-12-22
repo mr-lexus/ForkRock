@@ -1,5 +1,6 @@
 pub mod bisect;
 pub mod git;
+pub mod history;
 pub mod profile;
 pub mod repository;
 pub mod terminal;

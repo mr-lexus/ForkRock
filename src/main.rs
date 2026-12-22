@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use forkrock::{
-    bisect,
+    bisect, history,
     repository::{Repo, clean},
 };
 use std::path::PathBuf;
@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 const USAGE: &str = "ForkRock · terminal Git client
 
 Usage: forkrock [PATH]
+       forkrock [--repo PATH] --trust search QUERY
        forkrock [--repo PATH] worktrees
        forkrock [--repo PATH] --trust status
        forkrock [--repo PATH] bisect start GOOD BAD
@@ -20,6 +21,34 @@ Usage: forkrock [PATH]
 
 Only run tests in trusted repositories. A linked checkout shares user permissions.
 Run maps 0 to good, 1 to bad, 125 to skip. Any other exit pauses the session.";
+
+const HISTORY_HELP: &str = "History · --trust COMMAND [ARGS...]
+  log [QUERY]   graph [QUERY]   search QUERY   show OID   file PATH [REV]
+  blame PATH [REV] [--first-parent]   versions PATH [REV]
+  lines PATH FIRST LAST [REV]   compare A B [PATH_A PATH_B]
+  compare-base A B   contains OID   equivalent OID TARGET
+  series A..B C..D   origin REF BASE";
+fn history_command(args: &[String]) -> bool {
+    args.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "show"
+                | "search"
+                | "graph"
+                | "log"
+                | "file"
+                | "blame"
+                | "versions"
+                | "lines"
+                | "compare"
+                | "compare-base"
+                | "contains"
+                | "equivalent"
+                | "series"
+                | "origin"
+        )
+    })
+}
 
 fn check_git() -> Result<String> {
     let output = Command::new("git")
@@ -61,7 +90,7 @@ fn run() -> Result<()> {
     }
     match first.as_ref().and_then(|s| s.to_str()) {
         Some("--version" | "-V") => println!("forkrock {}", env!("CARGO_PKG_VERSION")),
-        Some("--help" | "-h") => println!("{USAGE}"),
+        Some("--help" | "-h") => println!("{USAGE}\n\n{HISTORY_HELP}"),
         Some("--diagnose") => {
             use std::io::IsTerminal;
             println!(
@@ -110,6 +139,16 @@ fn run() -> Result<()> {
                     for c in status.changes {
                         println!("{} {:?}", c.xy, c.path)
                     }
+                }
+                name if history_command(&[name.into()]) => {
+                    ensure!(trusted, "Pass --trust to inspect this repository");
+                    let repo = Repo::discover(&cwd)?;
+                    let mut action = vec![name.into()];
+                    action.extend(tail);
+                    println!(
+                        "{}",
+                        clean(&history::execute(&repo.root, &action, &cancel)?)
+                    );
                 }
                 _ => bail!("{USAGE}"),
             }
