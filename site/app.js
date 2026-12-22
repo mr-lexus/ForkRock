@@ -201,6 +201,21 @@ function link(target, label, url) {
   anchor.textContent = label;
   target.append(anchor);
 }
+async function verifyFormula(archives) {
+  // Check the published formula as text. Never run or display commands from it.
+  const response = await fetch("https://raw.githubusercontent.com/mr-lexus/homebrew-tap/main/Formula/forkrock.rb", {
+    signal: AbortSignal.timeout(7000), credentials: "omit", redirect: "error",
+  });
+  if (!response.ok) return;
+  const formula = await response.text();
+  const entries = [...formula.matchAll(/^\s*on_(intel|arm) do\s+url "([^"]+)"\s+sha256 "([a-f0-9]{64})"\s*$/gm)];
+  if (entries.length !== 4 || !/^class Forkrock < Formula$/m.test(formula)) return;
+  const verified = archives.every(({url, digest}) =>
+    entries.some(([, cpu, source, sha]) => source === url && digest === "sha256:" + sha
+      && cpu === (url.includes("-aarch64-") ? "arm" : "intel")));
+  if (verified) $("#brew").hidden = false;
+}
+
 async function releases() {
   const status = $("#release-state");
   try {
@@ -210,47 +225,62 @@ async function releases() {
       return;
     }
     const tag = release.tag_name;
-    if (!/^v\d+\.\d+\.\d+$/.test(tag) || !Array.isArray(release.assets)) throw new Error("Unknown release format");
-    const files = new Set(release.assets.filter(asset => asset.state === "uploaded" && asset.size > 0).map(asset => asset.name));
-    status.textContent = "Стабильная версия " + tag;
+    if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(tag) || !Array.isArray(release.assets)) {
+      throw new Error("Unknown release format");
+    }
+    const files = new Map(release.assets.filter(asset => asset.state === "uploaded" && asset.size > 0)
+      .map(asset => [asset.name, asset.digest]));
     const base = repo + "/releases/download/" + tag + "/";
     const platforms = [
       ["macOS", "apple-darwin", ".tar.gz"],
       ["Windows", "pc-windows-msvc", ".zip"],
       ["Linux / WSL2", "unknown-linux-gnu", ".tar.gz"],
     ];
+    const downloads = [];
     for (const [platform, target, suffix] of platforms) {
       for (const [label, cpu] of [["ARM64", "aarch64"], ["x64", "x86_64"]]) {
         const name = "forkrock-" + tag + "-" + cpu + "-" + target + suffix;
-        if (files.has(name)) link($("#assets"), platform + " " + label, base + name);
+        downloads.push({name, label: platform + " " + label});
       }
     }
-    if (files.has("SHA256SUMS")) link($("#assets"), "Контрольные суммы", base + "SHA256SUMS");
+    downloads.push({name: "SHA256SUMS", label: "Контрольные суммы"});
+    if (!downloads.every(({name}) => files.has(name))) {
+      status.textContent = "Комплект файлов релиза пока неполный. Доступна сборка из исходников.";
+      return;
+    }
+    status.textContent = "Стабильная версия " + tag;
+    $("#release-link").href = repo + "/releases/tag/" + tag;
+    for (const {name, label} of downloads) link($("#assets"), label, base + name);
+    for (const guide of $$("#manuals a")) guide.href = guide.href.replace("/blob/develop/", "/blob/" + tag + "/");
+    $("#install-command").textContent = "cargo install --locked --git " + repo + ".git --tag " + tag + " forkrock";
+    $("#source-info").textContent = "Для сборки " + tag + " нужны Rust 1.88 или новее, Cargo, CMake и инструменты сборки C/C++.";
+    const unix = downloads.filter(({name}) => name.endsWith(".tar.gz"))
+      .map(({name}) => ({url: base + name, digest: files.get(name)}));
+    // A missing or unreachable tap must not hide verified GitHub downloads.
+    verifyFormula(unix).catch(() => { $("#brew").hidden = true; });
   } catch {
     status.textContent = "Не удалось проверить последнюю версию. Посмотрите список релизов на GitHub.";
   }
 }
-function sources() {
-  const guides = {"operations.md":"Изменения и коммиты", "history.md":"История и поиск", "bisect.md":"Поиск регрессии", "ai.md":"Профили AI"};
-  for (const [name, title] of Object.entries(guides)) {
-    link($("#manuals"), title + " ↗", repo + "/blob/develop/docs/user/" + name);
-  }
+
+function copyButton(button, command, status) {
+  $(button).addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($(command).textContent);
+      $(status).textContent = "Команда скопирована";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents($(command));
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      $(status).textContent = "Скопируйте выделенную команду";
+    }
+  });
 }
-$("#copy").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText($("#install-command").textContent);
-    $("#copied").textContent = "Команда скопирована";
-  } catch {
-    const range = document.createRange();
-    range.selectNodeContents($("#install-command"));
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    $("#copied").textContent = "Скопируйте выделенную команду";
-  }
-});
+copyButton("#copy", "#install-command", "#copied");
+copyButton("#copy-brew", "#brew-command", "#brew-copied");
 releases();
-sources();
 
 // A fixed contour drawing. Redraw only on resize, including HiDPI screens.
 function paintTerrain() {
