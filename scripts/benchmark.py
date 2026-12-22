@@ -265,6 +265,7 @@ class Terminal:
     """Measure literal changes in the terminal byte stream, not app-internal events."""
     def __init__(self, repo, env):
         self.chunks = queue.Queue()
+        self.window_start = None
         self.start = CLOCK()
         command = [Path(env["SystemRoot"]) / "System32/conhost.exe", "--headless",
                    "--width", "120", "--height", "32", "--", EXE, "--trust"]
@@ -280,18 +281,24 @@ class Terminal:
         self.chunks.put((CLOCK(), b""))
 
     def until(self, marker, start, timeout=10):
-        data = bytearray()
-        while len(data) < 2**23:
+        # A delayed reader may receive both the initial frame and its diff
+        # in one chunk. Retain all bytes for this action, never across actions.
+        if self.window_start != start:
+            self.window_start = start
+            self.window = bytearray()
+        markers = marker if isinstance(marker, tuple) else (marker,)
+        while len(self.window) < 2**23:
+            if self.window:
+                output = ANSI.sub(b"", self.window)
+                if all(word in output for word in markers):
+                    return self.last_stamp - start
             try:
                 stamp, chunk = self.chunks.get(timeout=max(0, timeout - (CLOCK() - start)))
             except queue.Empty:
-                raise TimeoutError(f"Terminal marker missing: {marker!r}") from None
+                raise TimeoutError(f"Terminal marker missing: {marker!r} in {len(self.window)} bytes") from None
             check(chunk, "Terminal closed unexpectedly")
-            data.extend(chunk)
-            output = ANSI.sub(b"", data)
-            markers = marker if isinstance(marker, tuple) else (marker,)
-            if all(word in output for word in markers):
-                return stamp - start
+            self.window.extend(chunk)
+            self.last_stamp = stamp
         raise RuntimeError("Too much terminal output")
 
     def press(self, keys, marker):

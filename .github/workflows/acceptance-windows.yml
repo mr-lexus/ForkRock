@@ -3,7 +3,7 @@ name: Windows release measurements
 on:
   push:
     branches: [feature/release-acceptance]
-    paths: [.github/workflows/acceptance-windows.yml, scripts/benchmark.py]
+    paths: [.github/workflows/acceptance-windows.yml, scripts/benchmark.py, scripts/benchmark_test.py]
 
 permissions:
   contents: read
@@ -38,16 +38,23 @@ jobs:
           powercfg /getactivescheme
           git --version
           python --version
+          python -I scripts/benchmark_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Terminal measurement tests failed' }
           New-Item -ItemType Directory -Path target/results
       - name: Measure cold and warm starts, switching, edits and cancellation on one machine
         shell: pwsh
         run: |
+          $failedCases = @()
           foreach ($case in 'trees10','trees30','changes','diff','combined','review','history') {
             python -I scripts/benchmark.py --cases $case --tui --full --runs 30 --actions 100 --switches 100 --response-samples 100 --binary target/installed/forkrock.exe > "target/results/$case.json"
-            if ($LASTEXITCODE -ne 0) { throw "Measurement failed for $case" }
+            if ($LASTEXITCODE -ne 0) {
+              $failedCases += $case
+              continue
+            }
             $data = Get-Content -Raw "target/results/$case.json" | ConvertFrom-Json
             $data.cases.$case.notes.PSObject.Properties | ForEach-Object { $_.Value.summary | ConvertTo-Json -Compress }
           }
+          if ($failedCases.Count) { throw "Measurement failed for $failedCases" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
