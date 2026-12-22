@@ -1,3 +1,4 @@
+mod split;
 use super::*;
 use ratatui::{
     Frame,
@@ -8,7 +9,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Areas {
     pub list: Rect,
     pub detail: Rect,
@@ -16,6 +17,22 @@ pub(super) struct Areas {
     pub divider: Option<u16>,
     pub tabs: Rect,
     pub prompt: Rect,
+    /// Hit targets are offsets in Preview.lines, even when two revisions share a screen row.
+    detail_rows: Vec<[Option<usize>; 2]>,
+    gutter: Option<u16>,
+}
+
+impl Areas {
+    pub(super) fn detail_line(&self, x: u16, y: u16) -> Option<usize> {
+        if !self.detail.contains(Position::new(x, y)) {
+            return None;
+        }
+        let pair = self.detail_rows.get(usize::from(y - self.detail.y))?;
+        if self.gutter == Some(x) && pair[0] != pair[1] {
+            return None;
+        }
+        pair[usize::from(self.gutter.is_some_and(|g| x > g))]
+    }
 }
 
 struct Palette {
@@ -212,72 +229,85 @@ impl App {
                 self.areas.divider = Some(split);
             }
             let detail = Rect::new(split, body.y, body.width - split, body.height);
+            let columns = self.place.split
+                && detail.width >= 56
+                && self
+                    .preview
+                    .lines
+                    .iter()
+                    .any(|line| line.starts_with("@@ -"));
+            let mode = if columns { " · Before │ After" } else { "" };
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_style(style(if self.place.focus { p.accent } else { p.muted }))
                 .title(Span::styled(
-                    format!(" {} ", plain(&self.preview.title)),
+                    format!(" {}{mode} ", plain(&self.preview.title)),
                     bold(p.fg),
                 ));
             let inner = block.inner(detail);
             self.areas.detail = inner;
             frame.render_widget(block, detail);
             let lines = &self.preview.lines;
-            self.place.top = self.place.top.min(lines.len().saturating_sub(1));
-            if self.place.cursor < self.place.top {
-                self.place.top = self.place.cursor
-            }
-            if self.place.cursor >= self.place.top + inner.height as usize {
-                self.place.top = self.place.cursor + 1 - inner.height as usize
-            }
-            for (i, s) in lines
-                .iter()
-                .enumerate()
-                .skip(self.place.top)
-                .take(inner.height as usize)
-            {
-                let selected = self.place.anchor.is_some_and(|start| {
-                    (start.min(self.place.cursor)..=start.max(self.place.cursor)).contains(&i)
-                });
-                let fg = if s.starts_with("@@") || s.starts_with("diff --git") {
-                    p.accent
-                } else if s.starts_with('+') {
-                    p.good
-                } else if s.starts_with('-') {
-                    p.bad
-                } else {
-                    p.fg
-                };
-                let bg = if selected {
-                    p.select
-                } else if self.place.focus && i == self.place.cursor {
-                    p.panel
-                } else {
-                    p.bg
-                };
-                let text = s.replace('\t', "    ");
-                let mut line = row(inner, (i - self.place.top) as u16);
-                if self.place.focus && line.width > 32 {
-                    frame.render_widget(
-                        Paragraph::new(format!("{:>5} ", i + 1)).style(
-                            style(if self.place.cursor == i {
-                                p.accent
-                            } else {
-                                p.muted
-                            })
-                            .bg(bg),
-                        ),
-                        Rect::new(line.x, line.y, 6, 1),
-                    );
-                    line.x += 6;
-                    line.width -= 6;
+            if columns {
+                split::render(frame, &p, lines, &mut self.place, &mut self.areas);
+            } else {
+                self.place.top = self.place.top.min(lines.len().saturating_sub(1));
+                if self.place.cursor < self.place.top {
+                    self.place.top = self.place.cursor
                 }
-                frame.render_widget(
-                    Paragraph::new(text)
-                        .style(style(fg).bg(bg))
-                        .scroll((0, self.place.horizontal)),
-                    line,
-                );
+                if self.place.cursor >= self.place.top + inner.height as usize {
+                    self.place.top = self.place.cursor + 1 - inner.height as usize
+                }
+                for (i, s) in lines
+                    .iter()
+                    .enumerate()
+                    .skip(self.place.top)
+                    .take(inner.height as usize)
+                {
+                    self.areas.detail_rows.push([Some(i); 2]);
+                    let selected = self.place.anchor.is_some_and(|start| {
+                        (start.min(self.place.cursor)..=start.max(self.place.cursor)).contains(&i)
+                    });
+                    let fg = if s.starts_with("@@") || s.starts_with("diff --git") {
+                        p.accent
+                    } else if s.starts_with('+') {
+                        p.good
+                    } else if s.starts_with('-') {
+                        p.bad
+                    } else {
+                        p.fg
+                    };
+                    let bg = if selected {
+                        p.select
+                    } else if self.place.focus && i == self.place.cursor {
+                        p.panel
+                    } else {
+                        p.bg
+                    };
+                    let text = s.replace('\t', "    ");
+                    let mut line = row(inner, (i - self.place.top) as u16);
+                    if self.place.focus && line.width > 32 {
+                        frame.render_widget(
+                            Paragraph::new(format!("{:>5} ", i + 1)).style(
+                                style(if self.place.cursor == i {
+                                    p.accent
+                                } else {
+                                    p.muted
+                                })
+                                .bg(bg),
+                            ),
+                            Rect::new(line.x, line.y, 6, 1),
+                        );
+                        line.x += 6;
+                        line.width -= 6;
+                    }
+                    frame.render_widget(
+                        Paragraph::new(text)
+                            .style(style(fg).bg(bg))
+                            .scroll((0, self.place.horizontal)),
+                        line,
+                    );
+                }
             }
         }
         let info = if let Some(error) = &self.ws.unavailable {
