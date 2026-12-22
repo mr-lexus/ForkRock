@@ -1,4 +1,5 @@
 pub mod git;
+pub mod repository;
 
 use anyhow::{Context, Result, ensure};
 use std::{env, fs, path::PathBuf};
