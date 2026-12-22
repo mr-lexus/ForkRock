@@ -8,8 +8,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, size},
+    terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, size,
+    },
 };
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use std::fs::File;
@@ -277,7 +280,6 @@ fn show(repo: &Repo, bytes: &[u8], format: ImageFormat) -> Result<()> {
             "--engine=builtin",
             "--transfer-mode=stream",
             "--passthrough=detect",
-            "--hold",
             "--stdin=yes",
         ])
         .arg(format!("--place={}x{}@0x0", cols - 1, rows - 3))
@@ -299,12 +301,33 @@ fn show(repo: &Repo, bytes: &[u8], format: ImageFormat) -> Result<()> {
         let status = child.wait()?;
         sent?;
         ensure!(status.success(), "Kitty preview failed");
-        Ok(())
+        // icat reads the PNG through its stdin pipe. Keep keyboard input in
+        // ForkRock so closing an image also works inside a tmux pane.
+        enable_raw_mode()?;
+        let input = wait_for_close(&mut stdout, rows);
+        let restored = disable_raw_mode();
+        input?;
+        restored.map_err(Into::into)
     })();
     let cleanup = stdout.write_all(deletion(id, passthrough).as_bytes());
     execute!(stdout, LeaveAlternateScreen)?;
     cleanup?;
     shown
+}
+
+fn wait_for_close(out: &mut impl Write, rows: u16) -> io::Result<()> {
+    write!(out, "\x1b[{rows};1HPress Enter or Esc to close")?;
+    out.flush()?;
+    loop {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && (matches!(key.code, KeyCode::Enter | KeyCode::Esc)
+                || (key.code == KeyCode::Char('c')
+                    && key.modifiers.contains(KeyModifiers::CONTROL)))
+        {
+            return Ok(());
+        }
+    }
 }
 
 pub fn display(repo: &Repo, args: &[String], approved: &str) -> Result<String> {

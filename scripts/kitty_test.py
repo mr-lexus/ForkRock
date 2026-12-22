@@ -98,10 +98,18 @@ def exercise(home, repo, env, multiplex):
         wait("Review action", "200 × 200")
         color(False)
         send("Y")
+        wait("Press Enter")
         color(True)
         send("\r")
         wait("Viewer closed.")
         color(False)
+        message = "готово ForkRock " + mode
+        send(f':project copy "{message}"\r')
+        wait("Review action", "project copy")
+        send("Y")
+        wait("Completed clipboard")
+        require(run("xclip", "-selection", "clipboard", "-o").stdout == message.encode(),
+                "Clipboard mismatch")
         send("2")
         wait("Commits", "fixture-tip")
         send("q")
@@ -132,6 +140,7 @@ def smoke(args, home):
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
         "LANG": "C.UTF-8", "SHELL": "/bin/sh", "XDG_RUNTIME_DIR": str(runtime),
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent",
         "DISPLAY": os.environ["DISPLAY"], "XAUTHORITY": os.environ["XAUTHORITY"],
         "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe",
     }
