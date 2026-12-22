@@ -4,6 +4,7 @@ pub mod git;
 pub mod history;
 pub mod ops;
 pub mod profile;
+pub mod projects;
 pub mod repository;
 pub mod terminal;
 pub mod workspace;

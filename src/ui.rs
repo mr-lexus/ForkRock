@@ -10,6 +10,7 @@ use crossterm::event::{
 use forkrock::{
     ai, bisect, history, ops,
     profile::{Profile, Review, hash},
+    projects,
     repository::{Change, Layer, Repo, Status, Worktree, clean},
     terminal::Screen,
     workspace::{Monitor, Update, Workspace},
@@ -386,6 +387,9 @@ impl App {
         let ws = Workspace::open(repo)?;
         self.record();
         self.install(ws)?;
+        if let Err(e) = projects::remember(&self.ws.repo) {
+            self.notice = format!("Project list: {e}");
+        }
         self.place = Place::default();
         if self.ws.repo.bare {
             self.place.tab = Tab::Worktrees;
@@ -841,6 +845,17 @@ impl App {
         let (verb, tail) = text.split_once(' ').unwrap_or((text, ""));
         match verb {
             "changes" => self.tab(Tab::Changes),
+            "projects" => self.page("Projects · :open NUMBER", &projects::list()?),
+            "open" => {
+                let key = tail.trim_matches(['\'', '"']);
+                ensure!(!key.is_empty(), "Use :open PROJECT");
+                self.request(vec!["open".into(), key.into()])?
+            }
+            "project" if tail.is_empty() => self.page("Project commands", projects::help()),
+            "project" if tail == "tools" || tail == "list" || tail.starts_with("list ") => {
+                let args = shell_words::split(tail)?;
+                self.page("Projects", &projects::execute(&self.ws.repo, &args)?)
+            }
             "split" => self.place.split = !self.place.split,
             "history" => self.tab(Tab::History),
             "worktrees" => self.tab(self::Tab::Worktrees),
@@ -1172,7 +1187,18 @@ impl App {
             "State changed. Review again."
         );
         let repo = self.ws.repo.clone();
-        if args[0] == "ai" {
+        if args[0] == "open" {
+            let target = projects::resolve(&args[1])?;
+            ensure!(
+                crate::open_preview(&target) == confirmation.preview,
+                "Project changed. Review again."
+            );
+            self.switch(target)?;
+        } else if args[0] == "project" {
+            let result = screen.suspend(|| projects::execute(&repo, &args[1..]));
+            self.monitor.refresh();
+            self.page("Project", &result?);
+        } else if args[0] == "ai" {
             let args = args[1..].to_vec();
             let approved = confirmation.preview;
             let key = draft_key(&self.ws);
@@ -1789,6 +1815,9 @@ pub fn run(repo: Repo, trusted: bool) -> Result<()> {
         }
     }
     let mut app = App::open(Workspace::open(repo)?)?;
+    if let Err(e) = projects::remember(&app.ws.repo) {
+        app.notice = format!("Project list: {e}");
+    }
     while !app.quit {
         if let Err(e) = app.tick() {
             app.notice = format!("{e:#}");
