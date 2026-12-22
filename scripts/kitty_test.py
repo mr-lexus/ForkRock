@@ -52,12 +52,14 @@ def exercise(home, repo, env, multiplex):
         require(out.returncode == 0, out.stderr.decode(errors="replace"))
 
     def pixels():
-        # Native XWD pixels are BGRX on the specified Xvfb server. Count a
-        # whole contiguous colour, never infer display success from CLI status.
-        raw = run("xwd", "-silent", "-root").stdout
-        header = struct.unpack_from(">25I", raw)
-        require(header[1] == 7 and header[3] == 24 and header[11] == 32, "Expected 24-bit Xvfb")
-        return raw[header[0] + 12 * header[19]:].count(b"\xff\0\xff")
+        # Use the private X server explicitly. XWD depth and row packing vary
+        # across servers and cannot be inferred from the requested screen mode.
+        from PIL import ImageGrab
+        with ImageGrab.grab(xdisplay=env["DISPLAY"]) as screen:
+            require(screen.size == (1600, 1000), f"Unexpected Xvfb screen: {screen.size}")
+            colors = screen.getcolors(65536)
+            require(colors is not None, "Unexpected number of colours on isolated display")
+            return sum(count for count, rgb in colors if rgb[:3] == (255, 0, 255))
 
     def wait(*markers):
         deadline = time.monotonic() + 18

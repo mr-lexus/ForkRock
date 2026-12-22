@@ -4,7 +4,7 @@
 
 ## Запуск в CI
 
-Для одноразового runner Ubuntu 24.04 x86_64 нужны системные Git и Python 3, `kitty`, `kitty-terminfo`, `tmux`, `xvfb`, `xauth`, `x11-apps`, `libgl1-mesa-dri` и `fonts-dejavu-core`. Установите их при подготовке runner. Сам сценарий не скачивает данные.
+Для одноразового runner Ubuntu 24.04 x86_64 нужны системные Git и Python 3, `kitty`, `kitty-terminfo`, `tmux`, `xvfb`, `xauth`, `python3-pil`, `libgl1-mesa-dri` и `fonts-dejavu-core`. Установите их при подготовке runner. Сам сценарий не скачивает данные.
 
 Укажите в `archive` путь к проверяемому файлу `forkrock-v…-x86_64-unknown-linux-gnu.tar.gz`, в `sha` — ожидаемую SHA-256 этого файла. Для внешнего архива получите сумму из доверенного источника. Следующая команда предназначена для задания, в котором собран пакет.
 
@@ -12,7 +12,7 @@
 archive=(target/dist/forkrock-v*-x86_64-unknown-linux-gnu.tar.gz)
 sha=$(sha256sum "${archive[0]}" | cut -d' ' -f1)
 xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
-  python3 -I scripts/kitty_test.py "${archive[0]}" --sha256 "$sha" \
+  /usr/bin/python3 -I scripts/kitty_test.py "${archive[0]}" --sha256 "$sha" \
   --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID"
 ~~~
 
@@ -21,7 +21,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
 ## Условия успеха
 
 1. На экране видны `Changes`, тестовый файл и его новая строка. Команда `:image test.png` показывает размер 200 × 200. До нажатия `Y` изображение отсутствует.
-2. После подтверждения [kitten icat](https://manpages.ubuntu.com/manpages/noble/man1/kitten-icat.1.html) показывает изображение. Тест читает кадр Xvfb через `xwd` и проверяет наличие более 10 000 пурпурных пикселей. Сообщения об успехе в терминале недостаточно.
+2. После подтверждения [kitten icat](https://manpages.ubuntu.com/manpages/noble/man1/kitten-icat.1.html) показывает изображение. Тест читает кадр Xvfb через `Pillow ImageGrab` и проверяет наличие более 10 000 пурпурных пикселей. Сообщения об успехе в терминале недостаточно.
 3. После `Enter` на экране остаётся менее 100 таких пикселей. ForkRock сообщает о закрытии просмотра. Клавиша `2` открывает историю с ожидаемым коммитом.
 4. После `q` клиент возвращает код 0. На исходном экране видна контрольная строка. Настройки `termios`, HEAD, индекс, содержимое файлов, статус Git и значение `allow-passthrough` не изменились.
 
