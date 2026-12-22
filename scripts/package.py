@@ -59,8 +59,8 @@ def check_architecture(binary, target):
 
 
 def documents():
-    names = ["README.md", "LICENSE"]
-    for name in ("NOTICE", "NOTICE.md", "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_NOTICES.md"):
+    names = ["README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+    for name in ("NOTICE", "NOTICE.md", "THIRD_PARTY_LICENSES.md"):
         if Path(name).is_file():
             names.append(name)
     return {name: Path(name).read_bytes() for name in names}
@@ -188,6 +188,7 @@ def formula(version, revision, check):
         "",
         "  def install",
         '    bin.install "forkrock"',
+        '    doc.install "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "BUILD.txt"',
         "  end",
         "",
         "  test do",
