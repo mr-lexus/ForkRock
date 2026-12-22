@@ -54,6 +54,10 @@ def clipboard(pane):
     result = subprocess.check_output(["/usr/bin/pbpaste"], timeout=5)
     require(result == sample.encode(), "Clipboard mismatch")
     print("OK pbcopy and pbpaste in disposable macOS session")
+    # Completed commands open a result page. Return to Changes before the
+    # shared mouse and keyboard tests inspect the list of working files.
+    pane.send("1")
+    pane.contains("alpha.txt", "disk-change")
 
 
 def main():
