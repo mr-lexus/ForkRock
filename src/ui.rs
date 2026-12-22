@@ -28,8 +28,9 @@ use std::{
 };
 
 const TABS: [&str; 4] = ["Changes", "History", "Worktrees", "Bisect"];
-const BISECT_ACTIONS: [&str; 11] = [
-    "status", "start", "good", "bad", "skip", "run", "test", "log", "resume", "reset", "cleanup",
+const BISECT_ACTIONS: [&str; 12] = [
+    "status", "start", "good", "bad", "skip", "run", "test", "log", "result", "resume", "reset",
+    "cleanup",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,6 +168,7 @@ struct Suggestion {
 }
 enum Response {
     Suggestion(Suggestion),
+    Candidates(Vec<String>),
     Log(Vec<history::Entry>),
     Preview(Preview),
     Report(String),
@@ -333,6 +335,9 @@ impl App {
             }
             Tab::Worktrees => "  Enter switch   Space W previous   :wt-add   :alias NAME   :pin",
             Tab::Bisect => "  Enter select   g good   b bad   s skip   R run   t test   o result",
+            Tab::Page if self.place.cmd == ["bisect", "result"] => {
+                "  j/k choose   Enter or double-click to open History   Ctrl+O back"
+            }
             Tab::Page => "  j/k scroll   / find   n next   Space b blame   Ctrl+O back",
         }
     }
@@ -703,6 +708,17 @@ impl App {
                 }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
+                    Response::Candidates(ids) => match ids.as_slice() {
+                        [] => bail!("No bisect result yet"),
+                        [oid] => self.inspect(vec!["show".into(), oid.clone()], 0),
+                        _ => {
+                            self.page(
+                                "Possible first bad commits · choose a candidate",
+                                &ids.join("\n"),
+                            );
+                            self.place.cmd = vec!["bisect".into(), "result".into()];
+                        }
+                    },
                     Response::Log(entries) => {
                         self.log = entries;
                         self.rows();
@@ -1097,7 +1113,7 @@ impl App {
                 })?;
                 self.rows();
             }
-            "bisect" if tail == "result" => self.result()?,
+            "bisect" if tail == "result" => self.result(),
             "quit" | "q" => self.quit = true,
             _ => {
                 let mut args = if verb == "groups" {
@@ -1307,10 +1323,12 @@ impl App {
             Ok(Response::Preview(Preview::from(&title, &text)))
         })
     }
-    fn result(&mut self) -> Result<()> {
-        let oid = bisect::result_oid(&self.ws.repo.root)?.context("No unique result yet")?;
-        self.inspect(vec!["show".into(), oid], 0);
-        Ok(())
+    fn result(&mut self) {
+        let root = self.ws.repo.root.clone();
+        self.deferred = None;
+        self.job(false, move |_| {
+            Ok(Response::Candidates(bisect::result_oids(&root)?))
+        })
     }
     fn file(&mut self, verb: &str) -> Result<()> {
         let (path, source, line) = if self.place.tab == Tab::Page {
@@ -1447,6 +1465,7 @@ impl App {
     fn bisect(&mut self, action: &str) -> Result<()> {
         let args = vec!["bisect".to_string(), action.into()];
         match action {
+            "result" => self.result(),
             "log" | "status" => self.inspect(args, 0),
             "start" => {
                 ensure!(
@@ -1478,7 +1497,18 @@ impl App {
                 (7..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
                 "No commit on this line"
             );
-            self.inspect(vec!["show".into(), oid.into()], 0);
+            if self.place.cmd == ["bisect", "result"] {
+                let query = format!("rev:{oid}");
+                self.record();
+                self.place = Place {
+                    tab: Tab::History,
+                    query,
+                    ..Default::default()
+                };
+                self.populate();
+            } else {
+                self.inspect(vec!["show".into(), oid.into()], 0);
+            }
         } else {
             match self.target() {
                 Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
@@ -1767,7 +1797,7 @@ impl App {
             }
             Char('g' | 'b' | 's' | 't' | 'R' | 'o') if self.place.tab == self::Tab::Bisect => {
                 match k.code {
-                    Char('o') => self.result()?,
+                    Char('o') => self.result(),
                     _ => self.bisect(match k.code {
                         Char('g') => "good",
                         Char('b') => "bad",
