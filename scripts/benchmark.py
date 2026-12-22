@@ -265,6 +265,7 @@ class Terminal:
     """Measure literal changes in the terminal byte stream, not app-internal events."""
     def __init__(self, repo, env):
         self.chunks = queue.Queue()
+        self.window_start = None
         self.start = CLOCK()
         command = [Path(env["SystemRoot"]) / "System32/conhost.exe", "--headless",
                    "--width", "120", "--height", "32", "--", EXE, "--trust"]
@@ -280,18 +281,24 @@ class Terminal:
         self.chunks.put((CLOCK(), b""))
 
     def until(self, marker, start, timeout=10):
-        data = bytearray()
-        while len(data) < 2**23:
+        # A delayed reader may receive both the initial frame and its diff
+        # in one chunk. Retain all bytes for this action, never across actions.
+        if self.window_start != start:
+            self.window_start = start
+            self.window = bytearray()
+        markers = marker if isinstance(marker, tuple) else (marker,)
+        while len(self.window) < 2**23:
+            if self.window:
+                output = ANSI.sub(b"", self.window)
+                if all(word in output for word in markers):
+                    return self.last_stamp - start
             try:
                 stamp, chunk = self.chunks.get(timeout=max(0, timeout - (CLOCK() - start)))
             except queue.Empty:
-                raise TimeoutError(f"Terminal marker missing: {marker!r}") from None
+                raise TimeoutError(f"Terminal marker missing: {marker!r} in {len(self.window)} bytes") from None
             check(chunk, "Terminal closed unexpectedly")
-            data.extend(chunk)
-            output = ANSI.sub(b"", data)
-            markers = marker if isinstance(marker, tuple) else (marker,)
-            if all(word in output for word in markers):
-                return stamp - start
+            self.window.extend(chunk)
+            self.last_stamp = stamp
         raise RuntimeError("Too much terminal output")
 
     def press(self, keys, marker):
@@ -313,7 +320,7 @@ class Terminal:
             self.proc.stdout.close()
 
 
-def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes):
+def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes, responses):
     term = Terminal(repo, env)
     try:
         elapsed = term.until(b"NORMAL", term.start)
@@ -343,10 +350,17 @@ def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes):
         if not sizes["lines"] and not sizes["paths_per_group"]:
             # A distinct untracked name makes an external change unambiguous.
             time.sleep(.35)
-            (repo / "observed.txt").write_bytes(b"fresh-file\n")
-            start = CLOCK()
-            add("external", term.until(b"observed.txt", start))
-            add("external-preview", term.until(b"fresh-file", start))
+            for i in range(responses):
+                path = repo / f"observed-{i:03}.txt"
+                content = f"fresh-file-{i:03}".encode()
+                path.write_bytes(content + b"\n")
+                start = CLOCK()
+                add("external", term.until(path.name.encode(), start))
+                add("external-preview", term.until(content, start))
+                if i + 1 < responses:
+                    path.unlink()
+                    term.until(b"Clean working tree", CLOCK())
+                    time.sleep(.15)
         if sizes["commits"]:
             first = f"change-{sizes['commits']:06d}".encode()
             # The combined fixture has one extra commit with the staged files.
@@ -357,9 +371,12 @@ def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes):
             time.sleep(.8)
             add("graph-scroll", term.press(b"50j", f"change-{after_scroll:06d}".encode()))
             time.sleep(.5)
-            term.press(b" /", b"Search history")
-            term.press(b"added:needle-patch\r", b"Working")
-            add("cancel", term.press(b"\x1b", b"Cancelled"))
+            for i in range(responses):
+                term.press(b" /", b"Search history")
+                term.press(b"added:needle-patch\r" if i == 0 else b"\r", b"Working")
+                time.sleep(.1)
+                add("cancel", term.press(b"\x1b", b"Cancelled"))
+                time.sleep(.15)
         if verify_notes:
             term.press(b":notes\r", b"hidden-0")
         time.sleep(.5)
@@ -393,7 +410,7 @@ def run_case(base, case, options, report):
                         env["FORKROCK_STATE_DIR"] = str(state)
                     last = mode == "warm" and n == options.runs - 1
                     interactive(repo, env, sizes, add, mode, options.actions if last else 0,
-                                options.switches, count == 1000)
+                                options.switches, count == 1000, options.response_samples)
                     entry = samples[f"{mode}-frame"][-1]
                     entry["profile_bytes"] = sum(f.stat().st_size for f in state.iterdir() if f.is_file())
         summary = {}
@@ -414,6 +431,8 @@ def main():
     parser.add_argument("--runs", type=int, default=1, help="Repetitions per command and start mode")
     parser.add_argument("--actions", type=int, default=10, help="Even number of leader actions")
     parser.add_argument("--switches", type=int, default=4, help="Even number of checkout switches")
+    parser.add_argument("--response-samples", type=int, default=1, choices=range(1, 101),
+                        metavar="1..100", help="Repeat external edits and search cancellation")
     args = parser.parse_args()
     EXE = args.binary.resolve(strict=True)
     check(not args.tui or WINDOWS, "Interactive measurements need Windows conhost")

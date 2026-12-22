@@ -185,7 +185,7 @@ def exercise(pane, state):
               all(pane.modes.get(flag) is False for flag in ("1049", "1006", "1004", "2004")))
 
 
-def smoke(args, home):
+def smoke(args, home, pane_type=Pane, before_exercise=None):
     version = install(args, home)
     env = {
         "HOME": str(home), "PATH": f"{home}/bin:{os.environ['PATH']}",
@@ -215,7 +215,7 @@ def smoke(args, home):
     before = snapshot()
     master, slave = pty.openpty()
     try:
-        pane = Pane(master)
+        pane = pane_type(master)
         # Darwin revokes the slave when its session leader exits. Keep the
         # session alive until the exact termios comparison is complete.
         launch = """
@@ -230,6 +230,8 @@ sys.exit(0 if code == 0 else 1)
         child = subprocess.Popen([sys.executable, "-I", "-c", launch, str(slave)],
                                  pass_fds=(slave,), cwd=repo, env=env)
         try:
+            if before_exercise:
+                before_exercise(pane)
             exercise(pane, home / "state")
             code = child.wait(timeout=5)
             require(code != 42, "TTY flags were not restored")
