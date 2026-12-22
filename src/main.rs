@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use forkrock::{
-    bisect, history,
+    bisect, history, ops,
     repository::{Repo, clean},
 };
 use std::path::PathBuf;
@@ -10,6 +10,9 @@ use std::sync::atomic::AtomicBool;
 const USAGE: &str = "ForkRock · terminal Git client
 
 Usage: forkrock [PATH]
+       forkrock [--repo PATH] --trust [--yes] op ACTION [ARGS...]
+       forkrock --yes init PATH
+       forkrock --trust --yes clone URL PATH
        forkrock [--repo PATH] --trust search QUERY
        forkrock [--repo PATH] worktrees
        forkrock [--repo PATH] --trust status
@@ -50,6 +53,21 @@ fn history_command(args: &[String]) -> bool {
     })
 }
 
+fn read_op(name: &str) -> bool {
+    matches!(
+        name,
+        "why"
+            | "compare"
+            | "features"
+            | "recovery"
+            | "remote-list"
+            | "stash-list"
+            | "conflict"
+            | "reflog"
+            | "wt-prune"
+    )
+}
+
 fn check_git() -> Result<String> {
     let output = Command::new("git")
         .arg("--version")
@@ -80,17 +98,22 @@ fn run() -> Result<()> {
     let mut first = args.next();
     let mut cwd = PathBuf::from(".");
     let mut trusted = false;
+    let mut confirmed = false;
     loop {
         match first.as_ref().and_then(|v| v.to_str()) {
             Some("--repo" | "-C") => cwd = args.next().context("--repo requires PATH")?.into(),
             Some("--trust") => trusted = true,
+            Some("--yes") => confirmed = true,
             _ => break,
         }
         first = args.next();
     }
     match first.as_ref().and_then(|s| s.to_str()) {
         Some("--version" | "-V") => println!("forkrock {}", env!("CARGO_PKG_VERSION")),
-        Some("--help" | "-h") => println!("{USAGE}\n\n{HISTORY_HELP}"),
+        Some("--help" | "-h") => println!(
+            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}",
+            ops::help()
+        ),
         Some("--diagnose") => {
             use std::io::IsTerminal;
             println!(
@@ -113,6 +136,55 @@ fn run() -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             let cancel = AtomicBool::new(false);
             match verb {
+                "init" | "clone" => {
+                    let dest = tail.last().context("Specify a new project directory")?;
+                    ensure!(confirmed, "Specify --yes to create a new project");
+                    ensure!(!cwd.join(dest).try_exists()?, "Choose a new directory");
+                    let mut cmd = forkrock::git::git(&cwd);
+                    if verb == "clone" {
+                        ensure!(
+                            tail.len() == 2 && trusted,
+                            "Use --trust --yes clone URL PATH with a trusted source"
+                        );
+                        ensure!(
+                            !tail[0].starts_with('-') && !tail[0].contains("::"),
+                            "Unsupported clone source"
+                        );
+                        cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh:file:git")
+                            .args(["clone", "--", &tail[0], dest]);
+                    } else {
+                        ensure!(tail.len() == 1, "Use init PATH");
+                        cmd.args(["init", "--", dest]);
+                    }
+                    ensure!(
+                        cmd.status()?.success(),
+                        "Git failed · inspect the destination before retrying"
+                    );
+                    println!("Opened {:?}", Repo::discover(&cwd.join(dest))?.root);
+                }
+                "op" => {
+                    ensure!(trusted, "Review the repository before using --trust");
+                    let repo = Repo::discover(&cwd)?;
+                    let name = tail.first().context("Expected an operation")?;
+                    if read_op(name) {
+                        println!("{}", clean(&ops::execute(&repo.root, &tail)?));
+                    } else {
+                        let before = ops::preview(&repo.root, &tail)?;
+                        if !confirmed {
+                            println!(
+                                "Preview · no changes\n{}\nRepeat with --yes before op to apply.",
+                                clean(&before)
+                            );
+                        } else {
+                            repo.verify()?;
+                            ensure!(
+                                before == ops::preview(&repo.root, &tail)?,
+                                "State changed. Review again."
+                            );
+                            println!("{}", clean(&ops::execute(&repo.root, &tail)?));
+                        }
+                    }
+                }
                 "bisect" => {
                     let repo = Repo::discover(&cwd)?;
                     let result = bisect::execute(&repo.root, &tail, &cancel)?;

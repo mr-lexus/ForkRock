@@ -1,0 +1,382 @@
+use forkrock::ops::{execute, preview};
+use std::{env, fs, path::Path, process::Command};
+
+fn isolated(name: &str, body: impl FnOnce(&Path)) {
+    if env::var("FORKROCK_OPS_CASE").as_deref() == Ok(name) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo A");
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--template=", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "user.email", "test@example.invalid"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
+        body(&root);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(env::current_exe().unwrap());
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().to_uppercase().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    let result = cmd
+        .args(["--exact", name, "--nocapture"])
+        .current_dir(dir.path())
+        .env("FORKROCK_OPS_CASE", name)
+        .env("FORKROCK_STATE_DIR", dir.path().join("profile"))
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}: {}\n{}",
+        name,
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+fn git(root: &Path, a: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(a)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{a:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+fn op(root: &Path, a: &[&str]) -> String {
+    execute(root, &args(a)).unwrap_or_else(|e| panic!("{a:?}: {e:#}"))
+}
+fn denied(root: &Path, a: &[&str]) {
+    assert!(execute(root, &args(a)).is_err(), "{a:?}");
+}
+fn write(root: &Path, name: &str, s: &str) {
+    fs::write(root.join(name), s).unwrap();
+}
+fn initial(root: &Path) {
+    for f in ["one", "two", "side"] {
+        write(root, f, "old\n");
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "init"]);
+}
+
+#[test]
+fn literal_paths_first_commit_and_lock() {
+    isolated("literal_paths_first_commit_and_lock", |r| {
+        write(r, "[id].tsx", "selected\n");
+        write(r, "i.tsx", "not selected\n");
+        op(r, &["stage", "[id].tsx"]);
+        assert_eq!(git(r, &["ls-files"]), "[id].tsx");
+        op(r, &["unstage", "[id].tsx"]);
+        assert_eq!(git(r, &["ls-files"]), "");
+        op(r, &["stage", "[id].tsx"]);
+        op(r, &["commit", "First\n\nbody"]);
+        assert_eq!(git(r, &["show", "HEAD:[id].tsx"]), "selected");
+        write(r, ".git/index.lock", "external");
+        denied(r, &["stage", "i.tsx"]);
+        assert_eq!(
+            fs::read_to_string(r.join(".git/index.lock")).unwrap(),
+            "external"
+        );
+        denied(r, &["stage", "../other"]);
+        assert_eq!(git(r, &["ls-files"]), "[id].tsx");
+    });
+}
+
+#[test]
+fn hunk_and_line_staging_crlf_no_final_lf() {
+    isolated("hunk_and_line_staging_crlf_no_final_lf", |r| {
+        let old = "one\r\ntwo\r\nthree\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\nlast";
+        write(r, ".gitattributes", "f text eol=crlf\n");
+        write(r, "f", old);
+        git(r, &["add", "."]);
+        git(r, &["commit", "-qm", "init"]);
+        git(r, &["config", "diff.mnemonicPrefix", "true"]);
+        git(r, &["config", "diff.context", "0"]);
+        let newer = old.replace("two", "TWO").replace("last", "LAST");
+        write(r, "f", &newer);
+        op(r, &["stage-hunk", "f", "1"]);
+        assert_eq!(
+            git(r, &["show", ":f"]),
+            old.replace("last", "LAST").replace('\r', "")
+        );
+        op(r, &["unstage-hunk", "f", "0"]);
+        op(r, &["stage-lines", "f", "0", "1", "2"]);
+        assert_eq!(
+            git(r, &["show", ":f"]),
+            old.replace("two", "TWO").replace('\r', "")
+        );
+        op(r, &["unstage-lines", "f", "0", "1", "2"]);
+        assert_eq!(git(r, &["show", ":f"]), old.replace('\r', ""));
+        op(r, &["discard-hunk", "f", "1"]);
+        assert_eq!(
+            fs::read_to_string(r.join("f")).unwrap(),
+            old.replace("two", "TWO")
+        );
+    });
+}
+
+#[test]
+fn groups_keep_external_staging() {
+    isolated("groups_keep_external_staging", |r| {
+        initial(r);
+        write(r, "side", "external\n");
+        write(r, "one", "first\n");
+        write(r, "two", "second\n");
+        git(r, &["add", "one", "side"]);
+        let json = r#"[{"message":"X","changes":[{"path":"one","staged":true}]},{"message":"Y","changes":[{"path":"two","staged":false}]}]"#;
+        let cmd = args(&["groups", json]);
+        let before = fs::read(r.join(".git/index")).unwrap();
+        assert!(preview(r, &cmd).unwrap().contains("side"));
+        assert_eq!(fs::read(r.join(".git/index")).unwrap(), before);
+        execute(r, &cmd).unwrap();
+        assert_eq!(git(r, &["show", "HEAD:two"]), "second");
+        assert_eq!(git(r, &["show", "HEAD^:one"]), "first");
+        assert_eq!(git(r, &["show", "HEAD:side"]), "old");
+        assert_eq!(git(r, &["show", ":side"]), "external");
+        assert_eq!(git(r, &["diff", "--cached", "--name-only"]), "side");
+        assert_eq!(git(r, &["diff", "--name-only"]), "");
+    });
+}
+
+#[test]
+fn hook_change_stops_group_series() {
+    isolated("hook_change_stops_group_series", |r| {
+        initial(r);
+        write(r, "one", "first\n");
+        write(r, "two", "second\n");
+        fs::create_dir_all(r.join(".git/hooks")).unwrap();
+        write(
+            r,
+            ".git/hooks/pre-commit",
+            "#!/bin/sh\nprintf 'hook\\n' > side\ngit add side\n",
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                r.join(".git/hooks/pre-commit"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let json = r#"[{"message":"X","changes":[{"path":"one","staged":false}]},{"message":"Y","changes":[{"path":"two","staged":false}]}]"#;
+        denied(r, &["groups", json]);
+        assert_eq!(git(r, &["log", "-1", "--format=%s"]), "X");
+        assert_eq!(git(r, &["show", "HEAD:side"]), "hook");
+        assert_eq!(git(r, &["show", ":side"]), "old");
+        assert_eq!(git(r, &["show", "HEAD:two"]), "old");
+        let list = op(r, &["recovery"]);
+        assert!(list.contains("stopped"));
+        let id = list.split_whitespace().next().unwrap();
+        op(r, &["extract", id, "../evidence"]);
+        assert!(r.join("../evidence/journal.txt").is_file());
+    });
+}
+
+#[test]
+fn worktrees_transfer_and_ignored_guard() {
+    isolated("worktrees_transfer_and_ignored_guard", |r| {
+        let content = (0..60).map(|i| format!("line {i}\n")).collect::<String>();
+        write(r, "f", &content);
+        write(r, ".gitignore", ".env\n");
+        git(r, &["add", "."]);
+        git(r, &["commit", "-qm", "init"]);
+        let b = r.parent().unwrap().join("repo B");
+        let dest = b.to_str().unwrap();
+        op(r, &["wt-add", dest, "HEAD", "other"]);
+        let a = content.replace("line 11\n", "A\n");
+        let ab = a.replace("line 21\n", "B\n");
+        let c = content.replace("line 31\n", "C\n");
+        let cd = c.replace("line 41\n", "D\n");
+        write(r, "f", &a);
+        git(r, &["add", "f"]);
+        write(r, "f", &ab);
+        write(&b, "f", &c);
+        git(&b, &["add", "f"]);
+        write(&b, "f", &cd);
+        op(r, &["copy", dest, "f", "unstaged", "0"]);
+        assert_eq!(fs::read_to_string(r.join("f")).unwrap(), ab);
+        assert_eq!(
+            fs::read_to_string(b.join("f")).unwrap(),
+            cd.replace("line 21\n", "B\n")
+        );
+        assert_eq!(git(&b, &["show", ":f"]), c.trim_end());
+        op(r, &["move", dest, "f", "staged", "0", "keep"]);
+        assert_eq!(
+            fs::read_to_string(r.join("f")).unwrap(),
+            content.replace("line 21\n", "B\n")
+        );
+        assert_eq!(git(r, &["show", ":f"]), content.trim_end());
+        assert_eq!(
+            git(&b, &["show", ":f"]),
+            c.replace("line 11\n", "A\n").trim_end()
+        );
+        git(&b, &["reset", "--hard", "HEAD"]);
+        write(&b, ".env", "test-only");
+        denied(r, &["wt-remove", dest]);
+        assert_eq!(fs::read_to_string(b.join(".env")).unwrap(), "test-only");
+        fs::remove_file(b.join(".env")).unwrap();
+        op(r, &["wt-remove", dest]);
+        assert!(!b.exists());
+    });
+}
+
+#[test]
+fn refs_conflicts_and_stash() {
+    isolated("refs_conflicts_and_stash", |r| {
+        initial(r);
+        op(r, &["branch", "topic"]);
+        op(r, &["tag", "topic"]);
+        op(r, &["switch", "topic"]);
+        write(r, "one", "topic\n");
+        git(r, &["commit", "-qam", "topic"]);
+        op(r, &["switch", "main"]);
+        write(r, "one", "main\n");
+        git(r, &["commit", "-qam", "main"]);
+        denied(r, &["merge", "refs/heads/topic"]);
+        assert!(op(r, &["conflict", "one"]).contains("theirs"));
+        op(r, &["resolve", "one", "theirs"]);
+        assert_eq!(git(r, &["show", ":one"]), "topic");
+        denied(
+            r,
+            &[
+                "groups",
+                r#"[{"message":"bad","changes":[{"path":"one","staged":true}]}]"#,
+            ],
+        );
+        op(r, &["commit", "Merge topic"]);
+        write(r, "side", "dirty\n");
+        op(r, &["stash-push"]);
+        let oid = git(r, &["rev-parse", "refs/stash"]);
+        op(r, &["stash-pop", &oid]);
+        assert_eq!(fs::read_to_string(r.join("side")).unwrap(), "dirty\n");
+        assert_eq!(git(r, &["stash", "list"]), "");
+    });
+}
+
+#[test]
+fn explicit_push_lease_and_fetch() {
+    isolated("explicit_push_lease_and_fetch", |r| {
+        initial(r);
+        let remote = r.parent().unwrap().join("server.git");
+        let url = remote.to_str().unwrap();
+        git(r, &["init", "--bare", "--template=", url]);
+        op(r, &["remote-add", "origin", url]);
+        git(r, &["config", "push.followTags", "true"]);
+        git(r, &["tag", "-a", "private", "-m", "local"]);
+        op(r, &["push", "origin", "refs/heads/main"]);
+        let old = git(r, &["rev-parse", "HEAD"]);
+        write(r, "one", "new\n");
+        git(r, &["commit", "-qam", "advance"]);
+        op(r, &["push", "origin", "refs/heads/main"]);
+        let advanced = git(r, &["rev-parse", "HEAD"]);
+        git(r, &["reset", "--hard", &old]);
+        op(r, &["fetch", "origin"]);
+        denied(r, &["push", "origin", "refs/heads/main", &old]);
+        assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), advanced);
+        assert_eq!(git(&remote, &["tag"]), "");
+    });
+}
+
+#[test]
+fn retry_only_uncommitted_groups() {
+    isolated("retry_only_uncommitted_groups", |r| {
+        initial(r);
+        write(r, "one", "first\n");
+        write(r, "two", "second\n");
+        write(r, "side", "external\n");
+        git(r, &["add", "side"]);
+        fs::create_dir_all(r.join(".git/hooks")).unwrap();
+        write(
+            r,
+            ".git/hooks/commit-msg",
+            "#!/bin/sh\nif grep -q '^Y' \"$1\"; then exit 1; fi\n",
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                r.join(".git/hooks/commit-msg"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let json = r#"[{"message":"X","changes":[{"path":"one","staged":false}]},{"message":"Y","changes":[{"path":"two","staged":false}]}]"#;
+        denied(r, &["groups", json]);
+        assert_eq!(git(r, &["log", "-1", "--format=%s"]), "X");
+        let list = op(r, &["recovery"]);
+        let id = list.split_whitespace().next().unwrap();
+        fs::remove_file(r.join(".git/hooks/commit-msg")).unwrap();
+        op(r, &["groups-retry", id]);
+        assert_eq!(git(r, &["log", "--format=%s"]), "Y\nX\ninit");
+        assert_eq!(git(r, &["diff", "--cached", "--name-only"]), "side");
+        denied(r, &["groups-retry", id]);
+    });
+}
+
+#[test]
+fn reset_preserves_ignored_and_undo_root() {
+    isolated("reset_preserves_ignored_and_undo_root", |r| {
+        initial(r);
+        let root = git(r, &["rev-parse", "HEAD"]);
+        write(r, ".env", "tracked\n");
+        git(r, &["add", ".env"]);
+        git(r, &["commit", "-qm", "tracked"]);
+        let target = git(r, &["rev-parse", "HEAD"]);
+        git(r, &["reset", "--hard", &root]);
+        write(r, ".env", "local\n");
+        op(r, &["ignore", ".env"]);
+        assert!(op(r, &["why", ".env"]).contains(".gitignore"));
+        denied(r, &["reset", "hard", &target]);
+        assert_eq!(fs::read_to_string(r.join(".env")).unwrap(), "local\n");
+        op(r, &["undo", "soft"]);
+        assert_eq!(git(r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(git(r, &["branch", "--list"]), "");
+        assert!(git(r, &["ls-files"]).contains("side"));
+    });
+}
+
+#[test]
+fn abort_keeps_external_staging_in_snapshot() {
+    isolated("abort_keeps_external_staging_in_snapshot", |r| {
+        initial(r);
+        git(r, &["checkout", "-b", "topic"]);
+        write(r, "one", "topic\n");
+        git(r, &["commit", "-qam", "topic"]);
+        git(r, &["checkout", "main"]);
+        write(r, "one", "main\n");
+        git(r, &["commit", "-qam", "main"]);
+        denied(r, &["rebase", "topic"]);
+        write(r, "added", "precious\n");
+        git(r, &["add", "added"]);
+        let id = git(r, &["rev-parse", ":added"]);
+        let report = op(r, &["abort", "rebase"]);
+        let recovery = report.split_whitespace().last().unwrap();
+        op(r, &["extract", recovery, "../saved"]);
+        let blob = fs::read_dir(r.join("../saved"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(&id))
+            .unwrap();
+        assert_eq!(fs::read_to_string(blob).unwrap(), "precious\n");
+        assert_eq!(git(r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    });
+}

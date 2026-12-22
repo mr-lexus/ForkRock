@@ -1,0 +1,116 @@
+use super::*;
+
+pub(super) fn list(root: &Path) -> Result<String> {
+    text(
+        root,
+        &["stash", "list", "--no-color", "--format=%H %gd %gs"],
+    )
+}
+fn entries(root: &Path) -> Result<Vec<String>> {
+    Ok(text(root, &["stash", "list", "--format=%H"])?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> Result<String> {
+    let old = entries(root)?;
+    if op == "stash-push" {
+        let mut args = vec!["stash", "push"];
+        let mut files = false;
+        for token in a {
+            if files {
+                file_path(root, token)?;
+                args.push(token);
+            } else {
+                match token.as_str() {
+                    "keep-index" => args.push("--keep-index"),
+                    "untracked" => args.push("--include-untracked"),
+                    "--" => {
+                        files = true;
+                        args.push("--");
+                    }
+                    _ => bail!("Expected keep-index, untracked or -- PATH..."),
+                }
+            }
+        }
+        ensure!(args.last() != Some(&"--"), "Missing stash paths");
+        j.dirty(root)?;
+        bytes(root, &args)?;
+        let new = entries(root)?;
+        ensure!(
+            new.len() == old.len() + 1 && new[1..] == old,
+            "No stash created or list changed concurrently. Inspect stash-list"
+        );
+        return list(root);
+    }
+    let oid = arg(a, usize::from(op == "stash-branch"))?;
+    let pos = old
+        .iter()
+        .position(|v| v == oid)
+        .context("Choose an existing full stash OID from stash-list")?;
+    ensure!(
+        old.iter().filter(|v| v.as_str() == oid).count() == 1,
+        "Ambiguous duplicate stash OID"
+    );
+    ensure!(
+        matches!(
+            op,
+            "stash-pop" | "stash-drop" | "stash-apply" | "stash-branch"
+        ),
+        "Unknown stash action"
+    );
+    if op != "stash-drop" {
+        let restore_index = op == "stash-branch" || a.get(1).is_some_and(|s| s == "index");
+        ensure!(
+            a.len() == 1 || (a.len() == 2 && restore_index),
+            "Expected OID [index]"
+        );
+        j.dirty(root)?;
+        if op == "stash-branch" {
+            let branch_name = arg(a, 0)?;
+            branch(root, branch_name)?;
+            let base = rev(root, &format!("{oid}^1"))?;
+            bytes(
+                root,
+                &[
+                    "checkout",
+                    "--no-overwrite-ignore",
+                    "-b",
+                    branch_name,
+                    &base,
+                    "--",
+                ],
+            )?;
+        }
+        let mut args = vec!["stash", "apply"];
+        if restore_index {
+            args.push("--index");
+        }
+        args.push(oid);
+        bytes(root, &args).context("Check conflicts. The stash was not dropped")?;
+        j.log("stash applied")?;
+        if op != "stash-pop" {
+            return Ok("Applied; stash retained".into());
+        }
+    }
+    // Git cannot atomically compare-and-delete a reflog position. Keep the chain
+    // reachable and check both before and after the single destructive operation.
+    let chain = list(root)?;
+    j.save("stash-list", chain.as_bytes())?;
+    for (i, s) in old.iter().enumerate() {
+        j.rescue(root, s, &format!("stash-{i}"))?;
+    }
+    ensure!(
+        entries(root)? == old && list(root)? == chain,
+        "Stash order changed. Nothing dropped"
+    );
+    bytes(root, &["stash", "drop", &format!("stash@{{{pos}}}")])?;
+    let mut expected = old;
+    expected.remove(pos);
+    ensure!(
+        entries(root)? == expected,
+        "Stash list changed during drop. Inspect saved chain"
+    );
+    Ok(format!("Dropped {oid}; recovery {}", j.id()))
+}
