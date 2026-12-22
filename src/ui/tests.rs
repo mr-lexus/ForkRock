@@ -15,6 +15,45 @@ fn screen(app: &mut App, w: u16, h: u16) -> Result<String> {
 }
 
 #[test]
+fn count_or_tab_and_text_selection() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(["init", "-q"])
+            .status()?
+            .success()
+    );
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    let now = Instant::now();
+    app.page("sample", "火\té  слова\r\nsecond\r\nthird");
+    assert!(app.digit('1', now));
+    assert!(app.digit('0', now));
+    assert!(app.pending_tab.is_none());
+    assert_eq!(std::mem::take(&mut app.count), 10);
+    assert_eq!(app.place.tab, Tab::Page);
+    for (motion, column) in [('w', 6), ('w', 9), ('$', 13), ('b', 9), ('b', 6), ('0', 0)] {
+        app.text_motion(motion);
+        assert_eq!(app.place.horizontal, column, "{motion}");
+    }
+    app.place.anchor = Some(1);
+    app.copy_lines()?;
+    let prompt = app.confirm.take().unwrap();
+    assert_eq!(prompt.args, ["project", "copy", "火\té  слова\nsecond"]);
+    app.place.anchor = None;
+    assert!(app.digit('4', now - Duration::from_secs(1)));
+    app.tick()?;
+    assert_eq!(app.place.tab, Tab::Bisect);
+    app.restore(true)?;
+    assert_eq!(app.place.tab, Tab::Page);
+    assert!(app.digit('3', now));
+    app.activate_tab();
+    assert_eq!(app.place.tab, Tab::Worktrees);
+    Ok(())
+}
+
+#[test]
 fn edit_unicode_message_in_place() {
     use KeyCode::*;
     let mut e = Editor {

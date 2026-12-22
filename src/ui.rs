@@ -1,5 +1,6 @@
 mod draw;
 mod editor;
+mod motion;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -226,6 +227,7 @@ struct App {
     bad: String,
     find: String,
     count: usize,
+    pending_tab: Option<(usize, Instant)>,
     quit: bool,
     draft_key: String,
     review_cursor: Option<String>,
@@ -311,6 +313,7 @@ impl App {
             bad: String::new(),
             find: String::new(),
             count: 0,
+            pending_tab: None,
             quit: false,
             draft_key,
             review_cursor: None,
@@ -360,7 +363,9 @@ impl App {
             Tab::Page if self.place.cmd == ["bisect", "result"] => {
                 "  j/k choose   Enter or double-click to open History   Ctrl+O back"
             }
-            Tab::Page => "  j/k scroll   / find   n next   Space b blame   Ctrl+O back",
+            Tab::Page => {
+                "  j/k scroll   0/$ edges   w/b words   y copy   / find   Space b blame   Ctrl+O back"
+            }
         }
     }
     fn record(&mut self) {
@@ -703,6 +708,12 @@ impl App {
         self.deferred = Some(Instant::now() + Duration::from_millis(75));
     }
     fn tick(&mut self) -> Result<()> {
+        if self
+            .pending_tab
+            .is_some_and(|(_, until)| Instant::now() >= until)
+        {
+            self.activate_tab();
+        }
         self.poll_ai()?;
         if let Some(job) = &self.busy {
             if let Some(updates) = &job.progress
@@ -1745,7 +1756,10 @@ impl App {
         }
         self.notice.clear();
         if k.code == Esc {
-            self.count = 0;
+            if self.pending_tab.take().is_some() || self.count > 0 {
+                self.count = 0;
+                return Ok(());
+            }
             if let Some(width) = self.drag.take() {
                 self.set_width(width)
             } else if self.prefix.take().is_some() || self.place.anchor.take().is_some() {
@@ -1762,6 +1776,14 @@ impl App {
             }
             return Ok(());
         }
+        if !ctrl
+            && self.prefix.is_none()
+            && let Char(c @ '0'..='9') = k.code
+            && self.digit(c, Instant::now())
+        {
+            return Ok(());
+        }
+        self.activate_tab();
         if let Some(prefix) = self.prefix.take() {
             match (prefix, k.code) {
                 (' ', Char('w')) => self.tab(self::Tab::Worktrees),
@@ -1828,19 +1850,12 @@ impl App {
             }
             return Ok(());
         }
-        if let Char(c @ '0'..='9') = k.code
-            && (self.count > 0 || c > '4')
-        {
-            self.count = (self.count * 10 + (c as usize - '0' as usize)).min(9999);
-            return Ok(());
-        }
         let count = std::mem::take(&mut self.count).max(1) as isize;
         match k.code {
             Char('q') => self.quit = true,
             Char('?') => self.help(),
             Char(' ') => self.prefix = Some(' '),
             Char(':') => self.open_editor(Mode::Command, String::new()),
-            Char(n @ '1'..='4') => self.tab(self::Tab::from_index(n as usize - '1' as usize)),
             Char('/') => {
                 if self.place.focus {
                     self.open_editor(Mode::Find, String::new())
@@ -1893,6 +1908,8 @@ impl App {
                 }
             }
             Char('G') => self.step(isize::MAX),
+            Char(c @ ('0' | '$' | 'w' | 'b')) if self.place.focus => self.text_motion(c),
+            Char('y') if self.place.focus => self.copy_lines()?,
             Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
             Char('c') => self.begin_commit(),
             Char('D') => self.place.split = !self.place.split,
@@ -2021,8 +2038,13 @@ impl App {
                     e.insert(&clean(&text))
                 }
             }
-            Event::Mouse(m) => self.mouse(m)?,
+            Event::Mouse(m) => {
+                self.pending_tab = None;
+                self.count = 0;
+                self.mouse(m)?;
+            }
             Event::FocusLost | Event::Resize(..) => {
+                self.pending_tab = None;
                 self.prefix = None;
                 self.count = 0;
                 self.last_click = None;
