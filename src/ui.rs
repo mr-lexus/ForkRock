@@ -2029,6 +2029,17 @@ impl App {
         Ok(())
     }
 
+    fn interrupt_gesture(&mut self) {
+        // tmux can deliver a delayed resize after returning from an editor.
+        // Keep a single tab digit queued for the normal tick.
+        self.prefix = None;
+        self.count = 0;
+        self.last_click = None;
+        if let Some(width) = self.drag.take() {
+            self.set_width(width);
+        }
+    }
+
     fn event(&mut self, screen: &mut Screen, ev: Event) -> Result<()> {
         match ev {
             Event::Key(k) => self.key(screen, k)?,
@@ -2039,19 +2050,14 @@ impl App {
                 }
             }
             Event::Mouse(m) => {
-                self.pending_tab = None;
-                self.count = 0;
+                if m.kind != MouseEventKind::Moved {
+                    // A click targets the currently visible tab.
+                    self.pending_tab = None;
+                    self.count = 0;
+                }
                 self.mouse(m)?;
             }
-            Event::FocusLost | Event::Resize(..) => {
-                self.pending_tab = None;
-                self.prefix = None;
-                self.count = 0;
-                self.last_click = None;
-                if let Some(width) = self.drag.take() {
-                    self.set_width(width);
-                }
-            }
+            Event::FocusLost | Event::Resize(..) => self.interrupt_gesture(),
             Event::FocusGained => self.monitor.refresh(),
         }
         Ok(())

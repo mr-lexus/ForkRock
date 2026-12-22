@@ -50,6 +50,18 @@ fn count_or_tab_and_text_selection() -> Result<()> {
     assert!(app.digit('3', now));
     app.activate_tab();
     assert_eq!(app.place.tab, Tab::Worktrees);
+    // A resize/focus event between the digit and the next tick must not
+    // swallow the tab switch, even when it interrupts a drag.
+    assert!(app.digit('2', now - Duration::from_secs(1)));
+    app.drag = Some(42);
+    app.interrupt_gesture();
+    assert!(app.drag.is_none());
+    app.tick()?;
+    assert_eq!(app.place.tab, Tab::History);
+    assert!(app.digit('1', now));
+    assert!(app.digit('0', now));
+    app.interrupt_gesture();
+    assert_eq!(app.count, 0);
     Ok(())
 }
 
