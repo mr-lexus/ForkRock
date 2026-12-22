@@ -216,15 +216,24 @@ def smoke(args, home):
     master, slave = pty.openpty()
     try:
         pane = Pane(master)
-        saved = termios.tcgetattr(slave)
-        launch = ("import os,sys; os.login_tty(int(sys.argv[1])); "
-                  "os.execlp('forkrock', 'forkrock', '--trust')")
+        # Darwin revokes the slave when its session leader exits. Keep the
+        # session alive until the exact termios comparison is complete.
+        launch = """
+import os, subprocess, sys, termios
+os.login_tty(int(sys.argv[1]))
+saved = termios.tcgetattr(0)
+code = subprocess.call(["forkrock", "--trust"])
+if termios.tcgetattr(0) != saved:
+    sys.exit(42)
+sys.exit(0 if code == 0 else 1)
+"""
         child = subprocess.Popen([sys.executable, "-I", "-c", launch, str(slave)],
                                  pass_fds=(slave,), cwd=repo, env=env)
         try:
             exercise(pane, home / "state")
-            require(child.wait(timeout=5) == 0, "Nonzero exit")
-            require(termios.tcgetattr(slave) == saved, "TTY flags were not restored")
+            code = child.wait(timeout=5)
+            require(code != 42, "TTY flags were not restored")
+            require(code == 0, f"Nonzero exit from terminal session ({code})")
         finally:
             if child.poll() is None:
                 child.kill()

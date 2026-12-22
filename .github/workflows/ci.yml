@@ -58,8 +58,7 @@ jobs:
   native:
     name: Native ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    # Homebrew builds tmux dependencies from source on Intel macOS.
-    timeout-minutes: ${{ matrix.runner == 'macos-15-intel' && 75 || 45 }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -132,6 +131,28 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      # Recent Homebrew tmux dependencies have no Intel bottles. Only build
+      # the local terminal fixture, without an unused OpenSSL toolchain.
+      - name: Prepare a private tmux for Intel macOS
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          prefix="$RUNNER_TEMP/fr-terminal"
+          mkdir "$prefix"
+          cd "$prefix"
+          curl -fsSL --retry 3 https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz -o libevent.tgz
+          curl -fsSL --retry 3 https://github.com/tmux/tmux/releases/download/3.6a/tmux-3.6a.tar.gz -o tmux.tgz
+          echo 'f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c  libevent.tgz' | shasum -a 256 -c -
+          echo 'b6d8d9c76585db8ef5fa00d4931902fa4b8cbe8166f528f44fc403961a3f3759  tmux.tgz' | shasum -a 256 -c -
+          tar -xzf libevent.tgz
+          tar -xzf tmux.tgz
+          cd libevent-2.1.13-stable
+          ./configure --prefix="$prefix" --disable-openssl --disable-samples --disable-libevent-regress --disable-shared
+          make -j3 && make install
+          cd ../tmux-3.6a
+          PKG_CONFIG_PATH="$prefix/lib/pkgconfig" CPPFLAGS="-I$prefix/include" LDFLAGS="-L$prefix/lib" ./configure --prefix="$prefix" --disable-utf8proc
+          make -j3 && make install
+          "$prefix/bin/tmux" -V
+          echo "$prefix/bin" >> "$GITHUB_PATH"
       - name: Exercise the packaged terminal with and without tmux
         if: runner.os != 'Windows'
         env:
