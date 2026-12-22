@@ -1,0 +1,122 @@
+//! User-owned settings and review data. Each update locks, reloads and replaces one document.
+use crate::{repository::Repo, state_dir};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Profile {
+    schema: u32,
+    pub known: BTreeMap<PathBuf, String>,
+    pub pinned: BTreeSet<PathBuf>,
+    pub queries: BTreeMap<String, String>,
+    pub recent: Vec<String>,
+    pub no_history: bool,
+    pub widths: BTreeMap<String, u16>,
+    pub draft: BTreeMap<String, String>,
+    pub conflicts: BTreeMap<String, Vec<String>>,
+    pub reviewed: BTreeMap<String, Review>,
+    pub light: bool,
+    pub keys: BTreeMap<String, String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Review {
+    pub path: String,
+    pub oid: String,
+    pub side: String,
+    pub version: String,
+    pub note: String,
+    pub decision: String,
+    pub excerpt: String,
+}
+pub fn hash(s: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(s))
+}
+
+impl Profile {
+    fn read(path: &Path) -> Result<Self> {
+        let file = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let p: Self = serde_json::from_reader(file)?;
+        ensure!(
+            p.schema <= 1,
+            "Unsupported profile version. Update ForkRock first."
+        );
+        Ok(p)
+    }
+    pub fn path(repo: &Repo) -> Result<PathBuf> {
+        let path = repo.common.canonicalize()?;
+        Ok(state_dir()?.join(format!(
+            "{}.json",
+            hash(path.as_os_str().as_encoded_bytes())
+        )))
+    }
+    pub fn load(repo: &Repo) -> Result<Self> {
+        Self::read(&Self::path(repo)?)
+    }
+    pub fn update(path: &Path, change: impl FnOnce(&mut Profile)) -> Result<Profile> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        fs2::FileExt::try_lock_exclusive(&lock)?;
+        let mut current = Self::read(path)?;
+        current.schema = 1;
+        change(&mut current);
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        serde_json::to_writer_pretty(&mut temp, &current)?;
+        temp.flush()?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(current)
+    }
+    pub fn save_draft(&mut self, path: &Path, key: &str, text: String) -> Result<bool> {
+        let mut conflict = false;
+        let old = self.draft.get(key);
+        let latest = Self::update(path, |p| {
+            if old != p.draft.get(key) && p.draft.get(key) != Some(&text) {
+                conflict = true;
+                p.conflicts.entry(key.to_string()).or_default().push(text);
+            } else {
+                p.draft.insert(key.to_string(), text);
+            }
+        })?;
+        *self = latest;
+        Ok(!conflict)
+    }
+    pub fn remember(&mut self, query: String) {
+        if !self.no_history && !query.is_empty() {
+            self.recent.retain(|q| q != &query);
+            self.recent.insert(0, query);
+            self.recent.truncate(50);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn concurrent_drafts_preserve_both() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        let mut a = Profile::default();
+        let mut b = Profile::default();
+        assert!(a.save_draft(&path, "same", "first".into())?);
+        assert!(!b.save_draft(&path, "same", "second".into())?);
+        let p = Profile::read(&path)?;
+        assert_eq!(p.draft["same"], "first");
+        assert_eq!(p.conflicts["same"], ["second"]);
+        Ok(())
+    }
+}
