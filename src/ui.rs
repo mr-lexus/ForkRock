@@ -602,7 +602,11 @@ impl App {
             });
         } else {
             self.rows();
-            self.preview_now();
+            // Do not start a potentially expensive diff on a stale snapshot.
+            // The first successful active update will schedule a fresh one.
+            if self.place.tab != Tab::Changes || self.ws.unavailable.is_none() {
+                self.preview_now();
+            }
         }
     }
     fn job(&mut self, write: bool, action: impl FnOnce(&AtomicBool) -> JobResult + Send + 'static) {
