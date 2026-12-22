@@ -97,6 +97,96 @@ fn ready(app: &mut App) -> Result<()> {
 }
 
 #[test]
+fn sample_checkout_frame() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("atlas");
+    std::fs::create_dir_all(root.join("src"))?;
+    let git = |args: &[&str]| -> Result<()> {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(out.status.success(), "git {args:?} failed");
+        Ok(())
+    };
+    git(&["init", "--template=", "-q", "-b", "feat/routes"])?;
+    let file = root.join("src/routes.rs");
+    let source = "pub fn search(routes: Vec<Route>) -> Vec<Route> {\n    let mut paths = Vec::new();\n    for route in routes {\n        paths.push(route);\n    }\n    paths\n}\n";
+    std::fs::write(&file, source)?;
+    git(&["add", "src/routes.rs"])?;
+    git(&["commit", "-qm", "Build routes"])?;
+    std::fs::write(
+        &file,
+        source.replace(
+            "paths.push(route);",
+            "if route.is_open() {\n            paths.push(route);\n        }",
+        ),
+    )?;
+    std::fs::write(
+        root.join("tests.rs"),
+        "#[test]\nfn skips_closed_routes() {}\n",
+    )?;
+    git(&["add", "tests.rs"])?;
+    std::fs::write(root.join("travel.md"), "Route notes\n")?;
+    let mut app = App::open(Workspace::open(Repo::discover(&root)?)?)?;
+    ready(&mut app)?;
+    let mut term = Terminal::new(TestBackend::new(120, 25))?;
+    term.draw(|frame| app.draw(frame))?;
+    let mut snapshot = String::new();
+    for row in term.backend().buffer().content.chunks(120) {
+        let mut current = None;
+        for cell in row {
+            let colors = (cell.fg, cell.bg);
+            if current != Some(colors) {
+                if current.is_some() {
+                    snapshot.push_str("</span>");
+                }
+                let hex = |c| match c {
+                    ratatui::style::Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+                    _ => "inherit".into(),
+                };
+                snapshot += &format!(
+                    "<span style=\"color:{};background:{}\">",
+                    hex(colors.0),
+                    hex(colors.1)
+                );
+                current = Some(colors);
+            }
+            snapshot += &cell
+                .symbol()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+        }
+        snapshot.push_str("</span>\n");
+    }
+    ensure!(
+        snapshot.contains("route.is_open()") && snapshot.contains("feat/routes"),
+        "Sample checkout not visible"
+    );
+    if std::env::var_os("FORKROCK_CAPTURE_SAMPLE").is_some() {
+        std::fs::create_dir_all("target")?;
+        std::fs::write(
+            "target/changes.html",
+            format!(
+                "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ForkRock · Changes</title><style>body{{margin:0;display:grid;min-height:100vh;background:#0d131e;color:#dde7f5}}pre{{margin:auto;font:clamp(11px,1.3vw,20px)/1.4 monospace}}</style><pre>{snapshot}</pre></html>\n"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn investigate_line_and_return_to_selection() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
