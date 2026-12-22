@@ -73,6 +73,30 @@ fn field(path: &Path, flag: &str) -> Result<PathBuf> {
 impl Repo {
     /// Discovery must not read the index or start project-defined filters.
     pub fn discover(path: &Path) -> Result<Self> {
+        // Most checkouts can be identified with one process. Keep the field-by-field
+        // route for bare repositories and paths containing literal newlines.
+        if let Ok(data) = output(
+            path,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--absolute-git-dir",
+                "--git-common-dir",
+                "--is-bare-repository",
+                "--show-toplevel",
+            ],
+        ) && let [admin, common, b"false", root, b""] =
+            data.split(|b| *b == b'\n').collect::<Vec<_>>().as_slice()
+        {
+            let (admin, common, root) = (
+                PathBuf::from(native(admin)?),
+                PathBuf::from(native(common)?),
+                PathBuf::from(native(root)?),
+            );
+            if admin.is_absolute() && common.is_absolute() && root.is_absolute() {
+                return Self::from_paths(root, admin, common, false);
+            }
+        }
         let admin = field(path, "--absolute-git-dir")?;
         let common = field(path, "--git-common-dir")?;
         let bare = output(path, &["rev-parse", "--is-bare-repository"])? == b"true\n";
@@ -81,6 +105,10 @@ impl Repo {
         } else {
             field(path, "--show-toplevel")?
         };
+        Self::from_paths(root, admin, common, bare)
+    }
+
+    fn from_paths(root: PathBuf, admin: PathBuf, common: PathBuf, bare: bool) -> Result<Self> {
         let identity = [identity(&root)?, identity(&admin)?, identity(&common)?];
         Ok(Self {
             root,
