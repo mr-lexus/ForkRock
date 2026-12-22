@@ -1,0 +1,57 @@
+name: Windows release measurements
+
+on:
+  push:
+    branches: [feature/release-acceptance]
+    paths: [.github/workflows/acceptance-windows.yml, scripts/benchmark.py]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  benchmark:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-x86_64-pc-windows-msvc
+          run-id: 51048536170
+          github-token: ${{ github.token }}
+          path: target/native
+      - name: Verify the exact candidate before execution
+        shell: pwsh
+        run: |
+          $archive = 'target/native/forkrock-v1.0.0-x86_64-pc-windows-msvc.zip'
+          if ((Get-FileHash $archive).Hash -ne '8d42a45637f641a45836e3a369484d0171ae9ae45f471f887cd51333ed60103d') { throw 'Wrong archive' }
+          Expand-Archive -LiteralPath $archive -DestinationPath target/installed
+          if ((Get-FileHash target/installed/forkrock.exe).Hash -ne '87dda81f253ac7c681ea77f2d451031d47dd3bc37dc2f642b4b8d1f4e470000a') { throw 'Wrong binary' }
+          Get-Content target/installed/BUILD.txt
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory
+          Get-PhysicalDisk | Select-Object MediaType,BusType,Size
+          Get-Volume -DriveLetter ([IO.Path]::GetPathRoot($env:TEMP)[0]) | Select-Object FileSystemType
+          powercfg /getactivescheme
+          git --version
+          python --version
+          New-Item -ItemType Directory -Path target/results
+      - name: Measure cold and warm starts, switching, edits and cancellation on one machine
+        shell: pwsh
+        run: |
+          foreach ($case in 'trees10','trees30','changes','diff','combined','review','history') {
+            python -I scripts/benchmark.py --cases $case --tui --full --runs 30 --actions 100 --switches 100 --response-samples 100 --binary target/installed/forkrock.exe > "target/results/$case.json"
+            if ($LASTEXITCODE -ne 0) { throw "Measurement failed for $case" }
+            $data = Get-Content -Raw "target/results/$case.json" | ConvertFrom-Json
+            $data.cases.$case.notes.PSObject.Properties | ForEach-Object { $_.Value.summary | ConvertTo-Json -Compress }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-acceptance
+          path: target/results/*.json
+          if-no-files-found: error
+          retention-days: 30
