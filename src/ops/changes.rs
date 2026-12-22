@@ -125,9 +125,12 @@ fn check_text(root: &Path, path: &str) -> Result<()> {
         ],
     )?;
     ensure!(
-        attrs
-            .chunks_exact(3)
-            .all(|a| matches!(a[2].as_str(), "unspecified" | "unset")),
+        attrs.len() == 9
+            && attrs
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|a| matches!(a[2].as_str(), "unspecified" | "unset")),
         "Custom content conversion: select the entire file"
     );
     let entry = bytes(root, &["ls-files", "-s", "-z", "--", path])?;
