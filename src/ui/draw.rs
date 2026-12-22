@@ -1,0 +1,379 @@
+use super::*;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+};
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Areas {
+    pub list: Rect,
+    pub detail: Rect,
+    pub top: usize,
+    pub divider: Option<u16>,
+    pub tabs: Rect,
+    pub prompt: Rect,
+}
+
+struct Palette {
+    bg: Color,
+    panel: Color,
+    fg: Color,
+    muted: Color,
+    accent: Color,
+    select: Color,
+    good: Color,
+    bad: Color,
+}
+impl Palette {
+    fn new(light: bool) -> Self {
+        let cols = if light {
+            [
+                0xf5f6fa, 0xffffff, 0x1e2c47, 0x526483, 0x005f70, 0xd3e8ec, 0x006e43, 0xb72542,
+            ]
+        } else {
+            [
+                0x0d131e, 0x141d2b, 0xdde7f5, 0x92a6c1, 0x5ce1c4, 0x213c4a, 0x85e2a2, 0xff8e95,
+            ]
+        };
+        let [bg, panel, fg, muted, accent, select, good, bad] =
+            cols.map(|v| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+        Self {
+            bg,
+            panel,
+            fg,
+            muted,
+            accent,
+            select,
+            good,
+            bad,
+        }
+    }
+}
+fn style(c: Color) -> Style {
+    Style::default().fg(c)
+}
+fn bold(c: Color) -> Style {
+    style(c).add_modifier(Modifier::BOLD)
+}
+fn row(area: Rect, y: u16) -> Rect {
+    Rect::new(area.x, area.y + y, area.width, 1)
+}
+fn plain(s: &str) -> String {
+    clean(s).replace(['\n', '\t'], " ")
+}
+fn offset(index: usize, count: usize, height: usize) -> usize {
+    index
+        .saturating_sub(height / 2)
+        .min(count.saturating_sub(height))
+}
+fn crop_right(s: &str, width: usize) -> String {
+    let mut total = 0;
+    let mut start = s.len();
+    for (i, c) in s.char_indices().rev() {
+        total += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if total > width {
+            break;
+        }
+        start = i;
+    }
+    s[start..].to_string()
+}
+
+impl App {
+    pub(super) fn draw(&mut self, frame: &mut Frame) {
+        let p = Palette::new(self.profile.light);
+        let area = frame.area();
+        self.areas = Areas::default();
+        frame.render_widget(Block::default().style(style(p.fg).bg(p.bg)), area);
+        if area.width < 40 || area.height < 10 {
+            frame.render_widget(
+                Paragraph::new("ForkRock · enlarge terminal to at least 40 × 10"),
+                area,
+            );
+            return;
+        }
+        let repo = &self.ws.repo;
+        let state = &self.ws.status;
+        let short = repo.root.file_name().unwrap_or_default().to_string_lossy();
+        let (a, b, c) = state.counts();
+        let branch = if state.branch == "(detached)" {
+            format!("detached {}", short_id(&state.oid))
+        } else {
+            plain(&state.branch)
+        };
+        let title = Line::from(vec![
+            Span::styled(" FORKROCK ", bold(p.bg).bg(p.accent)),
+            Span::styled(format!("  {}  /  ", plain(&short)), bold(p.fg)),
+            Span::styled(branch, bold(p.accent)),
+            Span::styled(
+                format!("   {}  {}    ", plain(&state.upstream), plain(&state.delta)),
+                style(p.muted),
+            ),
+            Span::styled(format!("I {a}   D {b}   ? {c}  "), style(p.fg)),
+            Span::styled(repo.operation().unwrap_or(""), bold(p.bad)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(title).style(style(p.fg).bg(p.panel)),
+            row(area, 0),
+        );
+        self.areas.tabs = row(area, 1);
+        let mut tabs = Vec::new();
+        for (i, name) in TABS.iter().enumerate() {
+            let selected = self.place.tab.index() == i;
+            tabs.push(Span::styled(
+                format!(" {} {:<10}", i + 1, name),
+                if selected {
+                    bold(p.accent).bg(p.select)
+                } else {
+                    style(p.muted)
+                },
+            ));
+        }
+        if self.place.graph {
+            tabs.push(Span::styled("  graph ", style(p.good)))
+        }
+        if self.busy.is_some() {
+            tabs.push(Span::styled("  Working · Esc stops", bold(p.accent)))
+        }
+        frame.render_widget(Paragraph::new(Line::from(tabs)), row(area, 1));
+        let body = Rect::new(0, 2, area.width, area.height - 4);
+        let only_detail = self.place.tab == Tab::Page
+            || (self.place.focus && (body.width < 98 || self.place.zoom));
+        let only_list = !only_detail && (body.width < 98 || self.place.zoom);
+        let split = if only_detail {
+            0
+        } else if only_list {
+            body.width
+        } else {
+            ((body.width as u32 * self.width() as u32 / 100) as u16).clamp(23, body.width - 37)
+        };
+        if !only_detail {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(style(if self.place.focus { p.muted } else { p.accent }))
+                .title(Span::styled(
+                    format!(" {} · {} ", self.place.caption(), self.rows.len()),
+                    bold(p.fg),
+                ));
+            let list = Rect::new(0, 2, split, body.height);
+            let inner = block.inner(list);
+            self.areas.list = inner;
+            self.areas.top = offset(self.place.item, self.rows.len(), inner.height as usize);
+            frame.render_widget(block, list);
+            if self.rows.is_empty() {
+                let no_data = if self.busy.is_some() {
+                    " Reading…"
+                } else if self.place.tab == Tab::Changes && self.place.filter.is_empty() {
+                    " Clean working tree"
+                } else {
+                    " No results"
+                };
+                frame.render_widget(Paragraph::new(no_data).style(style(p.muted)), inner);
+            }
+            for (i, item) in self
+                .rows
+                .iter()
+                .enumerate()
+                .skip(self.areas.top)
+                .take(inner.height as usize)
+            {
+                let on = i == self.place.item;
+                let marker = if on { "› " } else { "  " };
+                let label = Line::from(vec![
+                    Span::styled(marker, bold(p.accent)),
+                    Span::styled(
+                        plain(&item.key),
+                        style(if item.key.contains('?') {
+                            p.good
+                        } else {
+                            p.accent
+                        }),
+                    ),
+                    Span::raw(" "),
+                    Span::raw(plain(&item.title)),
+                    Span::styled(format!("  {}", plain(&item.hint)), style(p.muted)),
+                ]);
+                frame.render_widget(
+                    Paragraph::new(label).style(if on {
+                        bold(p.fg).bg(p.select)
+                    } else {
+                        style(p.fg)
+                    }),
+                    row(inner, (i - self.areas.top) as u16),
+                );
+            }
+        }
+        if !only_list {
+            if !only_detail {
+                self.areas.divider = Some(split);
+            }
+            let detail = Rect::new(split, body.y, body.width - split, body.height);
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(style(if self.place.focus { p.accent } else { p.muted }))
+                .title(Span::styled(
+                    format!(" {} ", plain(&self.preview.title)),
+                    bold(p.fg),
+                ));
+            let inner = block.inner(detail);
+            self.areas.detail = inner;
+            frame.render_widget(block, detail);
+            let lines = &self.preview.lines;
+            self.place.top = self.place.top.min(lines.len().saturating_sub(1));
+            if self.place.cursor < self.place.top {
+                self.place.top = self.place.cursor
+            }
+            if self.place.cursor >= self.place.top + inner.height as usize {
+                self.place.top = self.place.cursor + 1 - inner.height as usize
+            }
+            for (i, s) in lines
+                .iter()
+                .enumerate()
+                .skip(self.place.top)
+                .take(inner.height as usize)
+            {
+                let selected = self.place.anchor.is_some_and(|start| {
+                    (start.min(self.place.cursor)..=start.max(self.place.cursor)).contains(&i)
+                });
+                let fg = if s.starts_with("@@") || s.starts_with("diff --git") {
+                    p.accent
+                } else if s.starts_with('+') {
+                    p.good
+                } else if s.starts_with('-') {
+                    p.bad
+                } else {
+                    p.fg
+                };
+                let bg = if selected {
+                    p.select
+                } else if self.place.focus && i == self.place.cursor {
+                    p.panel
+                } else {
+                    p.bg
+                };
+                let text = s.replace('\t', "    ");
+                let mut line = row(inner, (i - self.place.top) as u16);
+                if self.place.focus && line.width > 32 {
+                    frame.render_widget(
+                        Paragraph::new(format!("{:>5} ", i + 1)).style(
+                            style(if self.place.cursor == i {
+                                p.accent
+                            } else {
+                                p.muted
+                            })
+                            .bg(bg),
+                        ),
+                        Rect::new(line.x, line.y, 6, 1),
+                    );
+                    line.x += 6;
+                    line.width -= 6;
+                }
+                frame.render_widget(
+                    Paragraph::new(text)
+                        .style(style(fg).bg(bg))
+                        .scroll((0, self.place.horizontal)),
+                    line,
+                );
+            }
+        }
+        let info = if let Some(error) = &self.ws.unavailable {
+            format!("  Read-only · {error}")
+        } else if !self.notice.is_empty() {
+            format!("  {}", self.notice)
+        } else {
+            self.hints().to_string()
+        };
+        frame.render_widget(
+            Paragraph::new(plain(&info)).style(
+                style(if self.ws.unavailable.is_some() {
+                    p.bad
+                } else {
+                    p.fg
+                })
+                .bg(p.panel),
+            ),
+            row(area, area.height - 2),
+        );
+        let mode = if self.place.anchor.is_some() {
+            " VISUAL "
+        } else if self.prefix.is_some() {
+            " LEADER "
+        } else {
+            " NORMAL "
+        };
+        let label = if self.prefix == Some(' ') {
+            " w trees   W previous   / search   g graph   p file   b blame   h versions   l lines   c commit   a AI "
+        } else if self.prefix == Some('w') {
+            " h/l focus   < > resize   = reset   z zoom "
+        } else {
+            " : commands   ? help   Tab focus   Space actions   Esc back   q quit "
+        };
+        let status = Line::from(vec![
+            Span::styled(mode, bold(p.bg).bg(p.accent)),
+            Span::styled(label, style(p.muted)),
+        ]);
+        frame.render_widget(Paragraph::new(status), row(area, area.height - 1));
+        if let Some(editor) = &self.editor {
+            let h = if editor.mode == Mode::Draft {
+                8.min(area.height - 3)
+            } else {
+                3
+            };
+            let popup = Rect::new(1, area.height - h - 1, area.width - 2, h);
+            let title = format!(
+                " {} · {} ",
+                editor.mode.title(),
+                if editor.mode == Mode::Draft {
+                    "Ctrl+S review  Esc save"
+                } else {
+                    "Enter  Esc"
+                }
+            );
+            frame.render_widget(Clear, popup);
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(bold(p.accent))
+                .style(style(p.fg).bg(p.panel));
+            let body = block.inner(popup);
+            let before = clean(&editor.text[..editor.cursor]);
+            let after = clean(&editor.text[editor.cursor..]);
+            let mut lines: Vec<String> = before.split('\n').map(str::to_owned).collect();
+            let cursor = lines.len() - 1;
+            let last = &mut lines[cursor];
+            last.push('▏');
+            if UnicodeWidthStr::width(last.as_str()) > body.width as usize {
+                *last = crop_right(last, body.width as usize);
+            }
+            let mut remaining = after.split('\n');
+            last.push_str(remaining.next().unwrap_or_default());
+            lines.extend(remaining.map(str::to_owned));
+            let first = offset(cursor, lines.len(), body.height as usize);
+            frame.render_widget(
+                Paragraph::new(lines[first..].join("\n")).block(block),
+                popup,
+            );
+        }
+        if let Some(confirm) = &self.confirm {
+            let popup = Rect::new(2, 1, area.width - 4, area.height - 2);
+            frame.render_widget(Clear, popup);
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .title(" Review action · Y confirm · Esc cancel · ↑↓ scroll ")
+                .style(style(p.fg).bg(p.panel))
+                .border_style(bold(p.accent));
+            self.areas.prompt = block.inner(popup);
+            frame.render_widget(
+                Paragraph::new(clean(&confirm.message))
+                    .wrap(Wrap { trim: false })
+                    .scroll((confirm.scroll, 0))
+                    .block(block),
+                popup,
+            );
+        }
+    }
+}

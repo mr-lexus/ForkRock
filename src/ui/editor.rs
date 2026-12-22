@@ -1,0 +1,72 @@
+use super::{Editor, KeyCode};
+
+impl Editor {
+    pub(super) fn insert(&mut self, s: &str) {
+        self.text.insert_str(self.cursor, s);
+        self.cursor += s.len();
+    }
+    fn left(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+    fn right(&self) -> usize {
+        self.cursor
+            + self.text[self.cursor..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(0)
+    }
+    fn line_start(&self) -> usize {
+        self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
+    }
+    fn line_end(&self) -> usize {
+        self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.cursor + i)
+    }
+    fn vertical(&mut self, down: bool) {
+        let col = self.text[self.line_start()..self.cursor].chars().count();
+        if down {
+            if self.line_end() == self.text.len() {
+                return;
+            }
+            self.cursor = self.line_end() + 1;
+        } else {
+            if self.line_start() == 0 {
+                return;
+            }
+            self.cursor = self.line_start() - 1;
+            self.cursor = self.line_start();
+        }
+        let line = &self.text[self.cursor..self.line_end()];
+        self.cursor += line.char_indices().nth(col).map_or(line.len(), |(i, _)| i)
+    }
+    pub(super) fn edit(&mut self, code: KeyCode, ctrl: bool) {
+        use KeyCode::*;
+        match code {
+            Home => self.cursor = self.line_start(),
+            End => self.cursor = self.line_end(),
+            Left => self.cursor = self.left(),
+            Right => self.cursor = self.right(),
+            Up => self.vertical(false),
+            Down => self.vertical(true),
+            Backspace if self.cursor > 0 => {
+                self.cursor = self.left();
+                self.text.remove(self.cursor);
+            }
+            Delete if self.cursor < self.text.len() => {
+                self.text.remove(self.cursor);
+            }
+            Char('u') if ctrl => {
+                self.text.clear();
+                self.cursor = 0;
+            }
+            Char(c) if !ctrl && !c.is_control() => self.insert(c.encode_utf8(&mut [0; 4])),
+            _ => {}
+        }
+    }
+}
