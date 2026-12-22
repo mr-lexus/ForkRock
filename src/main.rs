@@ -1,7 +1,7 @@
 mod ui;
 use anyhow::{Context, Result, ensure};
 use forkrock::{
-    ai, bisect, history, ops,
+    ai, bisect, history, ops, projects,
     repository::{Repo, clean},
 };
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 const USAGE: &str = "ForkRock · terminal Git client
 
 Usage: forkrock [PATH]
+       forkrock [--repo PATH] --trust project ACTION [ARGS...]
        forkrock [--repo PATH] --trust ai PROFILE [OPTIONS]
        forkrock [--repo PATH] --trust --yes ai --approve HASH PROFILE [OPTIONS]
        forkrock ai login|logout|status chatgpt
@@ -72,7 +73,27 @@ fn read_op(name: &str) -> bool {
     )
 }
 
+fn open_preview(repo: &Repo) -> String {
+    format!(
+        "Open and trust {} and its linked worktrees?\nGit filters and hooks can run with your permissions.\nGit directory: {}",
+        repo.root.display(),
+        repo.admin.display()
+    )
+}
 fn preview(repo: &Repo, args: &[String]) -> Result<String> {
+    if args[0] == "open" {
+        return Ok(open_preview(&projects::resolve(
+            args.get(1).context("Choose a project")?,
+        )?));
+    }
+    if args[0] == "project" {
+        return Ok(format!(
+            "Project settings and external tools\n{}\n{}\n{}",
+            repo.root.display(),
+            shell_words::join(args),
+            projects::execute(repo, &["tools".into()])?
+        ));
+    }
     if args[0] == "ai" {
         return ai::preview(&repo.root, &args[1..]);
     }
@@ -146,9 +167,10 @@ fn run() -> Result<()> {
     match first.as_ref().and_then(|s| s.to_str()) {
         Some("--version" | "-V") => println!("forkrock {}", env!("CARGO_PKG_VERSION")),
         Some("--help" | "-h") => println!(
-            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}\n\nAI · {}",
+            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}\n\nAI · {}\n\n{}",
             ops::help(),
-            ai::help()
+            ai::help(),
+            projects::help()
         ),
         Some("--diagnose") => {
             use std::io::IsTerminal;
@@ -233,6 +255,11 @@ fn run() -> Result<()> {
                             forkrock::profile::hash(preview.as_bytes())
                         );
                     }
+                }
+                "project" => {
+                    ensure!(trusted, "Review the repository before using --trust");
+                    let repo = Repo::discover(&cwd)?;
+                    println!("{}", clean(&projects::execute(&repo, &tail)?));
                 }
                 "op" => {
                     ensure!(trusted, "Review the repository before using --trust");
