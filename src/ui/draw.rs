@@ -346,6 +346,17 @@ impl App {
         };
         let status = Line::from(vec![
             Span::styled(mode, bold(p.bg).bg(p.accent)),
+            if self.ai_task.is_some() {
+                Span::styled(" AI working · :stop-ai ", bold(p.accent))
+            } else if let Some(s) = &self.suggestion {
+                if s.origin == self.ws.repo && s.key == draft_key(&self.ws) {
+                    Span::styled(" AI ready · Space c ", bold(p.good))
+                } else {
+                    Span::styled(" AI ready in other checkout ", bold(p.good))
+                }
+            } else {
+                Span::raw("")
+            },
             Span::styled(label, style(p.muted)),
         ]);
         frame.render_widget(Paragraph::new(status), row(area, area.height - 1));

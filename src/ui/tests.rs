@@ -102,23 +102,21 @@ fn ready(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn bisect_candidates_open_in_history_and_return() -> Result<()> {
-    // Keep the journal and linked checkout inside a disposable child profile.
-    let temp = tempfile::tempdir()?;
-    if std::env::var_os("FORKROCK_TEST_UI_BISECT").is_none() {
+// Keep project lists, drafts, journals and linked checkouts in a disposable profile.
+fn isolated_ui_test(test: &str) -> Result<bool> {
+    if std::env::var("FORKROCK_TEST_UI").as_deref() != Ok(test) {
+        let temp = tempfile::tempdir()?;
         let mut child = Command::new(std::env::current_exe()?);
         for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().to_uppercase().starts_with("GIT_") {
+            let name = key.to_string_lossy().to_uppercase();
+            if name.starts_with("GIT_") || name.starts_with("FORKROCK_") {
                 child.env_remove(key);
             }
         }
         let status = child
-            .args([
-                "--exact",
-                "ui::tests::bisect_candidates_open_in_history_and_return",
-            ])
-            .env("FORKROCK_TEST_UI_BISECT", "1")
+            .arg("--exact")
+            .arg(format!("ui::tests::{test}"))
+            .env("FORKROCK_TEST_UI", test)
             .env("FORKROCK_STATE_DIR", temp.path().join("profile"))
             .env("HOME", temp.path())
             .env("USERPROFILE", temp.path())
@@ -127,9 +125,115 @@ fn bisect_candidates_open_in_history_and_return() -> Result<()> {
             .env("GIT_ALLOW_PROTOCOL", "file")
             .current_dir(temp.path())
             .status()?;
-        ensure!(status.success(), "Bisect navigation failed");
+        ensure!(status.success(), "{test} failed");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+#[test]
+fn ai_background_result_is_bound_to_the_source_checkout() -> Result<()> {
+    if !isolated_ui_test("ai_background_result_is_bound_to_the_source_checkout")? {
         return Ok(());
     }
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("original");
+    let other = temp.path().join("other");
+    std::fs::create_dir(&root)?;
+    let git = |args: &[&str]| -> Result<()> {
+        let status = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .status()?;
+        ensure!(status.success(), "git {args:?} failed");
+        Ok(())
+    };
+    git(&["init", "--template=", "-q", "-b", "main"])?;
+    git(&["commit", "-qm", "base", "--allow-empty"])?;
+    git(&["worktree", "add", "-qb", "sibling", "../other", "HEAD"])?;
+    std::fs::write(root.join("tracked"), "new\n")?;
+    git(&["add", "tracked"])?;
+    let origin = Repo::discover(&root)?;
+    let mut app = App::open(Workspace::open(origin.clone())?)?;
+    let args = shell_words::split("local --model fake --local-only")?;
+    let approved = ai::preview(&root, &args)?;
+    let key = draft_key(&app.ws);
+    app.open_editor(Mode::Draft, "manual\n\nkeep body".into());
+    app.save_editor(false)?;
+    let suggestion = Suggestion {
+        origin: origin.clone(),
+        args,
+        approved,
+        key,
+        draft: Some("manual\n\nkeep body".into()),
+        text: "proposed\n\nnew body".into(),
+    };
+    // The test controls completion explicitly, independent of network timing.
+    let (release, wait) = mpsc::channel();
+    app.ai_task = Some(Task::start(false, move |_| {
+        wait.recv_timeout(Duration::from_secs(15))?;
+        Ok(suggestion)
+    }));
+    assert!(app.command("ai local --model fake").is_err());
+    app.switch(Repo::discover(&other)?)?;
+    ready(&mut app)?;
+    assert!(screen(&mut app, 120, 32)?.contains(":stop-ai"));
+    app.open_editor(Mode::Draft, "other draft".into());
+    release.send(())?;
+    let wait_for_response = |app: &mut App| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.ai_task.is_some() {
+            ensure!(Instant::now() < deadline, "AI task did not finish");
+            app.tick()?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    wait_for_response(&mut app)?;
+    assert_eq!(app.place.tab, Tab::Changes);
+    assert_eq!(app.editor.as_ref().unwrap().text, "other draft");
+    assert!(!screen(&mut app, 120, 32)?.contains("proposed"));
+    app.save_editor(false)?;
+    assert!(app.command("proposal").is_err());
+    assert!(app.command("apply-ai").is_err());
+    app.switch(origin)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.ws.unavailable.is_some() {
+        ensure!(Instant::now() < deadline, "Checkout did not refresh");
+        app.tick()?;
+        thread::sleep(Duration::from_millis(20));
+    }
+    app.command("proposal")?;
+    assert!(screen(&mut app, 120, 32)?.contains("proposed"));
+    app.command("ai-title")?;
+    assert_eq!(app.editor.as_ref().unwrap().text, "proposed\n\nkeep body");
+    app.save_editor(false)?;
+    assert!(app.command("apply-ai").is_err());
+    let late = app.suggestion.take().unwrap();
+    app.command("drop-ai")?;
+    app.begin_commit();
+    assert_eq!(app.editor.as_ref().unwrap().text, "proposed\n\nkeep body");
+    // Ignore a result even if the worker has already sent it when Stop arrives.
+    app.ai_task = Some(Task::start(false, move |_| Ok(late)));
+    app.stop_ai()?;
+    wait_for_response(&mut app)?;
+    assert!(app.suggestion.is_none());
+    assert_eq!(app.editor.as_ref().unwrap().text, "proposed\n\nkeep body");
+    Ok(())
+}
+
+#[test]
+fn bisect_candidates_open_in_history_and_return() -> Result<()> {
+    if !isolated_ui_test("bisect_candidates_open_in_history_and_return")? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
     let root = temp.path();
     let git = |args: &[&str]| -> Result<String> {
         let out = Command::new("git")
