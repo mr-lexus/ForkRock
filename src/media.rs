@@ -277,7 +277,9 @@ fn show(repo: &Repo, bytes: &[u8], format: ImageFormat) -> Result<()> {
     command
         .args([
             "icat",
-            "--engine=builtin",
+            // Kitty 0.32 routes "builtin" through ImageMagick. With "auto"
+            // its native decoder handles our normalized PNG directly.
+            "--engine=auto",
             "--transfer-mode=stream",
             "--passthrough=detect",
             "--stdin=yes",

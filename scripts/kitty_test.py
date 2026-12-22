@@ -135,6 +135,12 @@ def exercise(home, repo, env, multiplex):
 
 def smoke(args, home):
     common["install"](args, home)
+    # A host installation of ImageMagick would mask an icat engine regression.
+    # The normalized PNG must display with just kitten's own decoder.
+    for tool in ("magick", "convert", "identify"):
+        stub = home / "bin" / tool
+        stub.write_text("#!/bin/sh\nexit 127\n", encoding="ascii")
+        stub.chmod(0o755)
     repo = home / "repo"
     repo.mkdir()
     runtime = home / "run"
