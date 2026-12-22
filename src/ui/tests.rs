@@ -183,6 +183,60 @@ fn isolated_ui_test(test: &str) -> Result<bool> {
 }
 
 #[test]
+fn cached_checkout_waits_for_fresh_status_before_preview() -> Result<()> {
+    if !isolated_ui_test("cached_checkout_waits_for_fresh_status_before_preview")? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let mut repos = Vec::new();
+    for name in ["one", "two"] {
+        let root = temp.path().join(name);
+        std::fs::create_dir(&root)?;
+        ensure!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(["init", "-q"])
+                .status()?
+                .success()
+        );
+        std::fs::write(root.join("note.txt"), "old\n")?;
+        repos.push(Repo::discover(&root)?);
+    }
+    let mut app = App::open(Workspace::open(repos[0].clone())?)?;
+    ready(&mut app)?;
+    app.switch(repos[1].clone())?;
+    ready(&mut app)?;
+    std::fs::write(repos[0].root.join("note.txt"), "latest version\n")?;
+    for index in [0, 1, 0] {
+        app.switch(repos[index].clone())?;
+        assert_eq!(app.ws.repo, repos[index]);
+        assert!(app.ws.validate().is_err());
+        assert!(app.busy.is_none() && app.preview.lines.is_empty());
+        assert!(screen(&mut app, 120, 32)?.contains("note.txt"));
+    }
+    app.monitor.refresh();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.ws.unavailable.is_some() {
+        ensure!(
+            Instant::now() < deadline,
+            "Missing status after rapid switching"
+        );
+        app.tick()?;
+        thread::sleep(Duration::from_millis(15));
+    }
+    ready(&mut app)?;
+    app.ws.validate()?;
+    assert!(
+        app.preview
+            .lines
+            .iter()
+            .any(|line| line.contains("latest version"))
+    );
+    app.monitor.pause();
+    Ok(())
+}
+
+#[test]
 fn ai_background_result_is_bound_to_the_source_checkout() -> Result<()> {
     if !isolated_ui_test("ai_background_result_is_bound_to_the_source_checkout")? {
         return Ok(());

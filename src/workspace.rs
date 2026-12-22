@@ -113,9 +113,30 @@ impl Monitor {
         let (wake, signals) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let mut work = initial.clone();
+        // The worker replaces the status and member list on its first read.
+        // Don't duplicate thousands of changed paths or cached sibling reports.
+        let returning = initial.unavailable.is_some();
+        let mut work = Workspace {
+            repo: initial.repo.clone(),
+            status: if initial.repo.bare {
+                initial.status.clone()
+            } else {
+                Status::default()
+            },
+            members: Vec::new(),
+            summaries: BTreeMap::new(),
+            unavailable: None,
+        };
         let watcher_wake = wake.clone();
         let thread = thread::spawn(move || {
+            // A cached checkout is visible but read-only. Collapse rapid
+            // switches before launching a scan, unless explicitly refreshed.
+            if returning {
+                let _ = signals.recv_timeout(Duration::from_millis(250));
+                if flag.load(Ordering::Acquire) {
+                    return;
+                }
+            }
             // The one-second reconciliation remains active when OS notifications are lost.
             let mut watcher =
                 notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
