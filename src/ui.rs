@@ -49,6 +49,7 @@ impl Tab {
 }
 #[derive(Clone, Default)]
 struct Place {
+    split: bool,
     history_limit: usize,
     tab: Tab,
     item: usize,
@@ -840,6 +841,7 @@ impl App {
         let (verb, tail) = text.split_once(' ').unwrap_or((text, ""));
         match verb {
             "changes" => self.tab(Tab::Changes),
+            "split" => self.place.split = !self.place.split,
             "history" => self.tab(Tab::History),
             "worktrees" => self.tab(self::Tab::Worktrees),
             "graph" => self.graph(),
@@ -1628,6 +1630,7 @@ impl App {
             Char('G') => self.step(isize::MAX),
             Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
             Char('c') => self.begin_commit(),
+            Char('D') => self.place.split = !self.place.split,
             Char('d') if self.place.tab == self::Tab::Changes => {
                 self.place.layer = match self.place.layer {
                     Layer::Disk => Layer::Index,
@@ -1706,10 +1709,12 @@ impl App {
                     }
                 }
             } else if self.areas.detail.contains(pos) {
+                let Some(line) = self.areas.detail_line(x, y) else {
+                    return Ok(());
+                };
                 self.place.focus = true;
                 self.place.anchor = None;
-                self.place.cursor = (self.place.top + (y - self.areas.detail.y) as usize)
-                    .min(self.preview.lines.len().saturating_sub(1));
+                self.place.cursor = line;
                 if double && self.place.tab == Tab::Page {
                     self.enter()?
                 }
@@ -1718,9 +1723,11 @@ impl App {
             && self.areas.detail.contains(pos)
             && self.place.focus
         {
+            let Some(line) = self.areas.detail_line(x, y) else {
+                return Ok(());
+            };
             self.place.anchor.get_or_insert(self.place.cursor);
-            self.place.cursor = (self.place.top + (y - self.areas.detail.y) as usize)
-                .min(self.preview.lines.len().saturating_sub(1));
+            self.place.cursor = line;
         } else if matches!(m.kind, ScrollUp | ScrollDown) {
             let focused = self.place.focus;
             self.place.focus = self.areas.detail.contains(pos);
