@@ -1,7 +1,7 @@
 mod ui;
 use anyhow::{Context, Result, ensure};
 use forkrock::{
-    ai, bisect, history, ops, projects,
+    ai, bisect, history, links, ops, projects,
     repository::{Repo, clean},
 };
 use std::path::PathBuf;
@@ -12,6 +12,7 @@ const USAGE: &str = "ForkRock · terminal Git client
 
 Usage: forkrock [PATH]
        forkrock [--repo PATH] --trust project ACTION [ARGS...]
+       forkrock [--repo PATH] --trust [--yes] link REMOTE ACTION [ARGS...]
        forkrock [--repo PATH] --trust ai PROFILE [OPTIONS]
        forkrock [--repo PATH] --trust --yes ai --approve HASH PROFILE [OPTIONS]
        forkrock ai login|logout|status chatgpt
@@ -81,6 +82,9 @@ fn open_preview(repo: &Repo) -> String {
     )
 }
 fn preview(repo: &Repo, args: &[String]) -> Result<String> {
+    if args[0] == "link" {
+        return links::preview(repo, &args[1..]);
+    }
     if args[0] == "open" {
         return Ok(open_preview(&projects::resolve(
             args.get(1).context("Choose a project")?,
@@ -167,10 +171,11 @@ fn run() -> Result<()> {
     match first.as_ref().and_then(|s| s.to_str()) {
         Some("--version" | "-V") => println!("forkrock {}", env!("CARGO_PKG_VERSION")),
         Some("--help" | "-h") => println!(
-            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}\n\nAI · {}\n\n{}",
+            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}\n\nAI · {}\n\n{}\n\n{}",
             ops::help(),
             ai::help(),
-            projects::help()
+            projects::help(),
+            links::help()
         ),
         Some("--diagnose") => {
             use std::io::IsTerminal;
@@ -254,6 +259,16 @@ fn run() -> Result<()> {
                             "Preview · no request sent\n{preview}\nAfter review, use --yes ai --approve {} followed by the same arguments.",
                             forkrock::profile::hash(preview.as_bytes())
                         );
+                    }
+                }
+                "link" => {
+                    ensure!(trusted, "Review the repository before using --trust");
+                    let repo = Repo::discover(&cwd)?;
+                    let url = links::preview(&repo, &tail)?;
+                    if confirmed {
+                        println!("{}", clean(&links::execute(&repo, &tail, &url)?));
+                    } else {
+                        println!("{url}\nRepeat with --yes before link to open in your browser.")
                     }
                 }
                 "project" => {

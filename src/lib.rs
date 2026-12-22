@@ -2,6 +2,7 @@ pub mod ai;
 pub mod bisect;
 pub mod git;
 pub mod history;
+pub mod links;
 pub mod ops;
 pub mod profile;
 pub mod projects;
