@@ -59,18 +59,22 @@ def check_architecture(binary, target):
     require(actual == expected, f"Wrong CPU for {target}")
 
 
-def documents():
+def documents(revision):
     names = ["README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]
     for name in ("NOTICE", "NOTICE.md", "THIRD_PARTY_LICENSES.md"):
         if Path(name).is_file():
             names.append(name)
-    return {name: Path(name).read_bytes() for name in names}
+    files = {name: Path(name).read_bytes() for name in names}
+    # Keep the quick start useful when unpacked outside the source checkout.
+    prefix = f"](https://github.com/mr-lexus/ForkRock/blob/{revision}/docs/"
+    files["README.md"] = files["README.md"].replace(b"](docs/", prefix.encode("ascii"))
+    return files
 
 
 def verify(archive, target, version, revision):
     """Read only allowlisted plain files. Never unpack arbitrary paths or links."""
     exe = executable(target)
-    docs = documents()
+    docs = documents(revision)
     expected = sorted([*docs, exe, "BUILD.txt"])
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as z:
@@ -95,8 +99,12 @@ def verify(archive, target, version, revision):
 
 def pack(target, version, revision):
     exe = executable(target)
-    files = documents()
+    files = documents(revision)
     files[exe] = (Path("target") / target / "release" / exe).read_bytes()
+    if os.environ.get("GITHUB_ACTIONS"):
+        for root in (Path.home(), Path.cwd()):
+            for path in (str(root), root.as_posix()):
+                require(path.encode() not in files[exe], "Runner path embedded in executable")
     info = {
         "target": target,
         "revision": revision,
