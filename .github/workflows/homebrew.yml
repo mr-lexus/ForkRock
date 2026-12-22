@@ -1,0 +1,72 @@
+name: Test the Homebrew formula
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Homebrew ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
+          - {runner: macos-15-intel, target: x86_64-apple-darwin}
+          - {runner: macos-26, target: aarch64-apple-darwin}
+    env:
+      TARGET: ${{ matrix.target }}
+      FORMULA: mr-lexus/tap/forkrock
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: forkrock-${{ github.sha }}
+          path: target/dist/
+      - run: python3 -I scripts/package.py formula
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+        with:
+          brew-gh-api-token: ""
+          stable: true
+      - name: Validate the formula in a local tap
+        shell: bash
+        run: |
+          brew --version
+          brew tap-new --no-git mr-lexus/tap
+          file="$(brew --repository mr-lexus/tap)/Formula/forkrock.rb"
+          cp target/Formula/forkrock.rb "$file"
+          python3 -I scripts/package.py formula --check "$file"
+          ruby -c "$file"
+          brew trust --formula "$FORMULA"
+          brew audit "$FORMULA"
+      - name: Install using the verified archive without changing the release URL
+        shell: bash
+        run: |
+          archive=(target/dist/forkrock-v*-"$TARGET".tar.gz)
+          test -f "${archive[0]}"
+          cache="$(brew --cache --build-from-source --formula "$FORMULA")"
+          [[ "$cache" == "$(brew --cache)/downloads/"*--"${archive[0]##*/}" ]]
+          mkdir -p "$(dirname "$cache")"
+          cp "${archive[0]}" "$cache"
+          brew install --formula "$FORMULA"
+          brew test "$FORMULA"
+          forkrock --diagnose
+          brew uninstall --formula "$FORMULA"
+          hash -r
+          ! command -v forkrock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          name: homebrew-${{ github.sha }}
+          path: target/Formula/forkrock.rb
+          if-no-files-found: error
+          retention-days: 14
