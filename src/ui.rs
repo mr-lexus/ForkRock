@@ -51,6 +51,7 @@ impl Tab {
 }
 #[derive(Clone, Default)]
 struct Place {
+    selected_oid: Option<String>,
     split: bool,
     history_limit: usize,
     tab: Tab,
@@ -334,6 +335,12 @@ impl App {
         }
     }
     fn record(&mut self) {
+        if let Some(Target::Commit(e)) = self.target()
+            && !e.oid.is_empty()
+            && e.path.is_none()
+        {
+            self.place.selected_oid = Some(e.oid)
+        }
         append_history(&mut self.back, &self.ws, &self.place, &self.preview);
         self.forward.clear();
     }
@@ -674,6 +681,13 @@ impl App {
                     Response::Log(entries) => {
                         self.log = entries;
                         self.rows();
+                        if let Some(oid) = self.place.selected_oid.take() {
+                            if let Some(i)=self.rows.iter().position(|row|matches!(&row.target,Target::Commit(e) if e.oid.starts_with(&oid))){
+                                self.place.item=i;
+                            }else{
+                                self.notice="Commit outside loaded history · :more or Space /".into();
+                            }
+                        }
                         self.preview_now();
                     }
                     Response::Preview(p) => {
@@ -824,7 +838,13 @@ impl App {
                 self.find = text;
                 self.find_next(false);
             }
-            Mode::File => self.inspect(vec!["file".into(), text, ":disk".into()], 0),
+            Mode::File => {
+                let (file, line) = text
+                    .rsplit_once("#L")
+                    .and_then(|(name, n)| Some((name, n.parse::<usize>().ok()?.checked_sub(1)?)))
+                    .unwrap_or((&text, 0));
+                self.inspect(vec!["file".into(), file.to_owned(), ":disk".into()], line)
+            }
             Mode::Note => self.review(text, "note")?,
             Mode::Search => {
                 self.save(|p| p.remember(text.clone()))?;
@@ -855,6 +875,20 @@ impl App {
         }
         let (verb, tail) = text.split_once(' ').unwrap_or((text, ""));
         match verb {
+            "goto" => self.go_to(tail)?,
+            n if n.chars().all(|c| c.is_ascii_digit()) => self.go_to(n)?,
+            "parent" => {
+                let number = if tail.is_empty() {
+                    1
+                } else {
+                    tail.parse::<usize>()?
+                };
+                ensure!(number > 0, "Parent numbering starts at 1");
+                let oid = self
+                    .current_oid()
+                    .context("Select a commit, version or Blame row")?;
+                self.inspect(vec!["show".into(), format!("{oid}^{number}")], 0);
+            }
             "changes" => self.tab(Tab::Changes),
             "projects" => self.page("Projects · :open NUMBER", &projects::list()?),
             "open" => {
@@ -1234,8 +1268,15 @@ impl App {
             (
                 cmd[1].clone(),
                 cmd.get(if cmd[0] == "lines" { 4 } else { 2 })
+                    .filter(|s| !s.starts_with('-'))
                     .cloned()
-                    .unwrap_or(":disk".into()),
+                    .unwrap_or_else(|| {
+                        if cmd[0] == "versions" {
+                            "HEAD".into()
+                        } else {
+                            ":disk".into()
+                        }
+                    }),
                 self.place.cursor,
             )
         } else {
@@ -1269,7 +1310,13 @@ impl App {
             let (a, b) = self.selection();
             args.extend([(a + 1).to_string(), (b + 1).to_string()]);
         }
-        args.push(source);
+        args.push(
+            if verb == "versions" && matches!(source.as_str(), ":disk" | ":index") {
+                "HEAD".into()
+            } else {
+                source
+            },
+        );
         self.inspect(
             args,
             if matches!(verb, "versions" | "lines") {
@@ -1280,10 +1327,48 @@ impl App {
         );
         Ok(())
     }
-    fn graph(&mut self) {
-        if self.place.tab != Tab::History {
-            self.tab(Tab::History)
+    fn go_to(&mut self, n: &str) -> Result<()> {
+        let line: usize = n.parse()?;
+        ensure!(
+            line > 0 && line <= self.preview.lines.len(),
+            "Line outside the current view"
+        );
+        self.place.focus = true;
+        self.place.cursor = line - 1;
+        Ok(())
+    }
+    fn current_oid(&self) -> Option<String> {
+        if self.place.tab == Tab::Page {
+            match self.place.cmd.first()?.as_str() {
+                "show" => self.preview.lines.first()?.split_whitespace().next(),
+                "versions" | "blame" | "lines" => self
+                    .preview
+                    .lines
+                    .get(self.place.cursor)?
+                    .split_whitespace()
+                    .next(),
+                _ => None,
+            }
+            .filter(|s| (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned)
+        } else if let Some(Target::Commit(e)) = self.target()
+            && !e.oid.is_empty()
+        {
+            Some(e.oid)
+        } else {
+            None
         }
+    }
+    fn graph(&mut self) {
+        let selected = self.current_oid();
+        if self.place.tab != Tab::History {
+            self.record();
+            self.place = Place {
+                tab: Tab::History,
+                ..Default::default()
+            };
+        }
+        self.place.selected_oid = selected;
         self.place.graph = !self.place.graph;
         self.populate();
     }
@@ -1351,16 +1436,21 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nc draft · Ctrl+S review · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}",
+            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nc draft · Ctrl+S review · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow · :apply-ai\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
-            ops::help()
+            ops::help(),
+            projects::help(),
+            ai::help()
         );
         self.page("ForkRock · help", &text)
     }
 
     fn step(&mut self, delta: isize) {
+        if !self.place.focus {
+            self.place.selected_oid = None;
+        }
         if self.place.focus {
             self.place.cursor = self
                 .place
