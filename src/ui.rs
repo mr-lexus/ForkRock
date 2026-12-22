@@ -171,6 +171,7 @@ enum Response {
     Report(String),
 }
 struct Task {
+    progress: Option<mpsc::Receiver<String>>,
     rx: mpsc::Receiver<JobResult>,
     cancel: Arc<AtomicBool>,
     write: bool,
@@ -579,7 +580,12 @@ impl App {
         thread::spawn(move || {
             let _ = tx.send(action(&c));
         });
-        self.busy = Some(Task { rx, cancel, write });
+        self.busy = Some(Task {
+            rx,
+            cancel,
+            write,
+            progress: None,
+        });
         self.dirty = true;
     }
     fn preview_now(&mut self) {
@@ -682,6 +688,12 @@ impl App {
     }
     fn tick(&mut self) -> Result<()> {
         if let Some(job) = &self.busy {
+            if let Some(updates) = &job.progress
+                && let Some(message) = updates.try_iter().last()
+            {
+                self.notice = message;
+                self.dirty = true;
+            }
             let result = job.rx.try_recv();
             if !matches!(result, Err(mpsc::TryRecvError::Empty)) {
                 self.busy = None;
@@ -1177,8 +1189,13 @@ impl App {
         }
         self.request(args)
     }
-    fn request(&mut self, args: Vec<String>) -> Result<()> {
+    fn request(&mut self, mut args: Vec<String>) -> Result<()> {
         self.ws.validate()?;
+        if args.len() == 4 && args[0] == "bisect" && args[1] == "start" {
+            let (good, bad) = bisect::endpoints(&self.ws.repo.root, &args[2], &args[3])?;
+            args[2] = good;
+            args[3] = bad;
+        }
         let preview = crate::preview(&self.ws.repo, &args)?;
         self.confirm = Some(Confirmation {
             message: clean(&format!(
@@ -1237,13 +1254,20 @@ impl App {
             if args.get(1).is_some_and(|s| s == "cleanup") {
                 self.monitor.pause();
             }
+            let (tx, rx) = mpsc::channel();
             self.job(true, move |cancel| {
-                Ok(Response::Report(bisect::execute(
+                Ok(Response::Report(bisect::execute_with_progress(
                     &repo.root,
                     &args[1..],
                     cancel,
+                    |n, id| {
+                        let _ = tx.send(format!("Testing #{n} · {} · Esc to stop", short_id(id)));
+                    },
                 )?))
-            })
+            });
+            if let Some(job) = &mut self.busy {
+                job.progress = Some(rx);
+            }
         } else {
             if matches!(args[0].as_str(), "wt-remove" | "wt-move" | "wt-repair") {
                 self.monitor.pause();

@@ -161,9 +161,18 @@ fn automatic_search_and_stop() {
         let ids = history(root, 17);
         let start = call(root, &["start", &ids[0], "HEAD"]).unwrap();
         let w = trial(&start);
-        let t = call(root, &["test", "git", "rev-parse", "HEAD"]).unwrap();
+        let mut notifications = vec![];
+        let test = ["test", "git", "rev-parse", "HEAD"].map(String::from);
+        let t = forkrock::bisect::execute_with_progress(
+            root,
+            &test,
+            &AtomicBool::new(false),
+            |step, oid| notifications.push((step, oid.to_owned())),
+        )
+        .unwrap();
         assert!(t.contains("Paused without marking"));
         let head = git(&w, &["rev-parse", "HEAD"]);
+        assert_eq!(notifications, vec![(1, head.clone())]);
         assert!(t.contains(&head));
         let timed = call(
             root,

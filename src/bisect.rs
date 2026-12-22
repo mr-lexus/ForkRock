@@ -124,6 +124,13 @@ fn resolve(root: &Path, name: &str) -> Result<String> {
     Ok(oid)
 }
 
+pub fn endpoints(root: &Path, good: &str, bad: &str) -> Result<(String, String)> {
+    let good = resolve(root, good)?;
+    let bad = resolve(root, bad)?;
+    check_range(root, &good, &bad)?;
+    Ok((good, bad))
+}
+
 fn check_range(root: &Path, good: &str, bad: &str) -> Result<()> {
     ensure!(good != bad, "Good and bad must be different commits");
     ensure!(
@@ -536,6 +543,7 @@ impl Session {
         args: &[String],
         auto: bool,
         cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize, &str),
     ) -> Result<String> {
         let test = Test::parse(args, &store.path(self))?;
         let mut report = String::new();
@@ -547,6 +555,7 @@ impl Session {
             }
             self.phase = Phase::Testing;
             store.save(self)?;
+            progress(self.steps.len() + 1, &self.head);
             let probe = test.run(&store.path(self), cancel)?;
             let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let entry = format!("Test {at} {} {}", self.head, probe.reason);
@@ -629,6 +638,15 @@ pub fn result_oid(root: &Path) -> Result<Option<String>> {
 
 /// The caller confirms commands that write or execute code. A second call never restarts a test.
 pub fn execute(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<String> {
+    execute_with_progress(root, args, cancel, |_, _| {})
+}
+
+pub fn execute_with_progress(
+    root: &Path,
+    args: &[String],
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, &str),
+) -> Result<String> {
     let (verb, rest) = args.split_first().context("Expected bisect command")?;
     let store = Store::open(root)?;
     let read = matches!(verb.as_str(), "status" | "log");
@@ -638,9 +656,7 @@ pub fn execute(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<Stri
         let [good, bad] = rest else {
             bail!("Usage: bisect start GOOD BAD")
         };
-        let good = resolve(root, good)?;
-        let bad = resolve(root, bad)?;
-        check_range(root, &good, &bad)?;
+        let (good, bad) = endpoints(root, good, bad)?;
         let mut report = String::new();
         if let Some(previous) = saved {
             ensure!(
@@ -703,7 +719,7 @@ pub fn execute(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<Stri
         }
         "reset" => s.reset(&store)?,
         "cleanup" => return s.cleanup(root, &store),
-        "test" | "run" => report = s.test(&store, rest, verb == "run", cancel)?,
+        "test" | "run" => report = s.test(&store, rest, verb == "run", cancel, &mut progress)?,
         _ => bail!(
             "Expected start GOOD BAD, status, good, bad, skip, test, run, log, resume, recover, reset or cleanup"
         ),
