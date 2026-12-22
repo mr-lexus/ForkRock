@@ -88,12 +88,16 @@ fn resolve(root: &Path, a: &[String], tool: bool, j: &mut Journal) -> Result<Str
     Ok(format!("Resolved {p:?}; review index before continuing"))
 }
 
-fn safe_checkout(root: &Path, oid: &str) -> Result<()> {
+pub(super) fn safe_checkout(root: &Path, oid: &str) -> Result<()> {
     let extra = paths(root, &["ls-files", "--others", "-z"])?;
     if extra.is_empty() {
         return Ok(());
     }
     let paths = paths(root, &["ls-tree", "-r", "--name-only", "-z", oid])?;
+    reject_collisions(extra, paths)
+}
+
+fn reject_collisions(extra: Vec<String>, paths: Vec<String>) -> Result<()> {
     let collision = |a: &str, b: &str| {
         a == b
             || a.strip_prefix(b).is_some_and(|s| s.starts_with('/'))
@@ -117,6 +121,55 @@ fn safe_checkout(root: &Path, oid: &str) -> Result<()> {
         ensure!(!matches, "Untracked or ignored data at risk: {file:?}");
     }
     Ok(())
+}
+
+// A revert writes paths from the selected parent. Cherry-pick writes the commit tree.
+// Check the entire series before Git can apply its first commit.
+fn check_replay(root: &Path, op: &str, oid: &str, mainline: Option<usize>) -> Result<()> {
+    let parents = text(root, &["show", "-s", "--format=%P", oid])?;
+    let parents: Vec<_> = parents.split_whitespace().collect();
+    ensure!(
+        parents.len() <= 1 || mainline.is_some(),
+        "Select a merge parent with -m N"
+    );
+    let n = mainline.unwrap_or(1);
+    ensure!(
+        n > 0 && (mainline.is_none() || n <= parents.len()),
+        "Invalid mainline parent"
+    );
+    if op == "cherry-pick" {
+        safe_checkout(root, oid)?;
+    } else if let Some(parent) = parents.get(n - 1) {
+        safe_checkout(root, parent)?;
+    } else {
+        ensure!(
+            text(root, &["rev-parse", "--is-shallow-repository"])? == "false",
+            "Cannot verify missing parent"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn replay(root: &Path, op: &str, a: &[String]) -> Result<Vec<String>> {
+    let (mainline, rest) = if arg(a, 0)? == "-m" {
+        (Some(arg(a, 1)?.parse::<usize>()?), &a[2..])
+    } else {
+        (None, a)
+    };
+    ensure!(!rest.is_empty(), "Select at least one commit");
+    let mut args = vec![op.to_owned()];
+    if let Some(n) = mainline {
+        args.extend(["-m".into(), n.to_string()]);
+    }
+    if op == "revert" {
+        args.push("--no-edit".into());
+    }
+    for r in rest {
+        let oid = rev(root, r)?;
+        check_replay(root, op, &oid, mainline)?;
+        args.push(oid);
+    }
+    Ok(args)
 }
 
 fn reset(root: &Path, undo: bool, a: &[String], j: &mut Journal) -> Result<()> {
@@ -161,12 +214,99 @@ fn reset(root: &Path, undo: bool, a: &[String], j: &mut Journal) -> Result<()> {
     Ok(())
 }
 
+fn safe_rebase(root: &Path, target: &str) -> Result<()> {
+    let extra = paths(root, &["ls-files", "--others", "-z"])?;
+    if extra.is_empty() {
+        return Ok(());
+    }
+    // A replayed commit may create and later remove a path absent from both tips.
+    let writes = paths(
+        root,
+        &[
+            "log",
+            "--no-merges",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=",
+            "--name-only",
+            "--diff-filter=AMT",
+            "-z",
+            &format!("{target}..HEAD"),
+            "--",
+        ],
+    )?;
+    reject_collisions(extra, writes)
+}
+
+fn safe_remaining(root: &Path, which: &str) -> Result<()> {
+    let path = match which {
+        "cherry-pick" | "revert" => "sequencer/todo",
+        "rebase" => "rebase-merge/git-rebase-todo",
+        _ => return Ok(()),
+    };
+    let todo = gitpath(root, path)?;
+    if !todo.try_exists()? {
+        return Ok(());
+    }
+    let extras = paths(root, &["ls-files", "--others", "-z"])?;
+    if extras.is_empty() {
+        return Ok(());
+    }
+    for line in fs::read_to_string(todo)?.lines() {
+        let mut words = line.split_whitespace();
+        let Some(command) = words.next() else {
+            continue;
+        };
+        if command.starts_with('#')
+            || matches!(
+                command,
+                "break" | "b" | "drop" | "d" | "noop" | "label" | "l" | "update-ref" | "u"
+            )
+        {
+            continue;
+        }
+        ensure!(
+            matches!(
+                command,
+                "pick"
+                    | "p"
+                    | "revert"
+                    | "reword"
+                    | "r"
+                    | "edit"
+                    | "e"
+                    | "fixup"
+                    | "f"
+                    | "squash"
+                    | "s"
+            ),
+            "Custom sequencer action. Check untracked files before continuing in Git"
+        );
+        let id = words
+            .find(|s| !matches!(*s, "-c" | "-C"))
+            .context("Missing sequencer commit")?;
+        let oid = rev(root, id)?;
+        if command == "revert" {
+            for parent in text(root, &["show", "-s", "--format=%P", &oid])?.split_whitespace() {
+                safe_checkout(root, parent)?
+            }
+        } else {
+            safe_checkout(root, &oid)?
+        }
+    }
+    Ok(())
+}
+
 fn resume(root: &Path, action: &str, which: &str, j: &mut Journal) -> Result<()> {
     ensure!(
         matches!(which, "merge" | "rebase" | "cherry-pick" | "revert"),
         "Unknown sequence"
     );
     ensure!(which != "merge" || action != "skip", "Merge cannot skip");
+    if action != "abort" {
+        safe_remaining(root, which)?;
+    }
     if action == "continue" {
         ensure!(
             bytes(root, &["ls-files", "-u", "-z"])?.is_empty(),
@@ -205,23 +345,8 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
                 j.rescue(root, oid, "before-integrate")?;
             }
             if matches!(op, "cherry-pick" | "revert") {
-                let mut args = vec![op];
-                let mut rest = a;
-                if arg(a, 0)? == "-m" {
-                    let n = arg(a, 1)?;
-                    ensure!(n.parse::<usize>()? > 0, "Select a parent");
-                    args.extend(["-m", n]);
-                    rest = &a[2..];
-                }
-                ensure!(!rest.is_empty(), "Select at least one commit");
-                if op == "revert" {
-                    args.push("--no-edit");
-                }
-                let ids = rest
-                    .iter()
-                    .map(|v| rev(root, v))
-                    .collect::<Result<Vec<_>>>()?;
-                args.extend(ids.iter().map(String::as_str));
+                let resolved = replay(root, op, a)?;
+                let args: Vec<_> = resolved.iter().map(String::as_str).collect();
                 ensure!(head(root)? == old, "HEAD changed");
                 bytes(root, &args).context(
                     "Inspect applied commits, conflicts and sequencer before continuing",
@@ -229,6 +354,9 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
             } else {
                 let target = rev(root, arg(a, 0)?)?;
                 safe_checkout(root, &target)?;
+                if matches!(op, "rebase" | "rebase-i") {
+                    safe_rebase(root, &target)?;
+                }
                 ensure!(head(root)? == old, "HEAD changed");
                 match op {
                     "rebase-i" => {

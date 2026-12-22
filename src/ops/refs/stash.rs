@@ -66,11 +66,24 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
             a.len() == 1 || (a.len() == 2 && restore_index),
             "Expected OID [index]"
         );
+        // A stash can bring back ignored paths from its working tree, index
+        // or untracked parent. Inspect them before switching branches or applying.
+        integrate::safe_checkout(root, oid)?;
+        let parents = text(root, &["show", "-s", "--format=%P", oid])?;
+        let parents: Vec<_> = parents.split_whitespace().collect();
+        ensure!((2..=3).contains(&parents.len()), "Unexpected stash layout");
+        if restore_index {
+            integrate::safe_checkout(root, parents[1])?;
+        }
+        if let Some(untracked) = parents.get(2) {
+            integrate::safe_checkout(root, untracked)?;
+        }
         j.dirty(root)?;
         if op == "stash-branch" {
             let branch_name = arg(a, 0)?;
             branch(root, branch_name)?;
             let base = rev(root, &format!("{oid}^1"))?;
+            integrate::safe_checkout(root, &base)?;
             bytes(
                 root,
                 &[
