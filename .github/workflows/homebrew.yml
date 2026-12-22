@@ -10,7 +10,7 @@ jobs:
   install:
     name: Homebrew ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.runner == 'macos-15-intel' && 40 || 20 }}
     strategy:
       fail-fast: false
       matrix:
