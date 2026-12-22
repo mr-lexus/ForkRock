@@ -348,9 +348,14 @@ def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes):
             add("external", term.until(b"observed.txt", start))
             add("external-preview", term.until(b"fresh-file", start))
         if sizes["commits"]:
-            add("history-page", term.press(b"2", b"change-"))
-            add("graph-page", term.press(b"g", b"change-"))
-            add("graph-scroll", term.press(b"50j", b"change-"))
+            first = f"change-{sizes['commits']:06d}".encode()
+            # The combined fixture has one extra commit with the staged files.
+            after_scroll = sizes["commits"] - 50 + int(bool(sizes["lines"]))
+            add("history-page", term.press(b"2", first))
+            time.sleep(.8)
+            add("graph-page", term.press(b"g", (b"Working", first)))
+            time.sleep(.8)
+            add("graph-scroll", term.press(b"50j", f"change-{after_scroll:06d}".encode()))
             time.sleep(.5)
             term.press(b" /", b"Search history")
             term.press(b"added:needle-patch\r", b"Working")
