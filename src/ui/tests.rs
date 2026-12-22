@@ -85,3 +85,86 @@ fn layout_navigation_and_late_disk_changes() -> Result<()> {
     assert_eq!(app.ws.repo.status()?.counts(), (0, 0, 1));
     Ok(())
 }
+
+fn ready(app: &mut App) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while app.busy.is_some() || app.deferred.is_some() {
+        ensure!(Instant::now() < deadline, "View did not load");
+        app.tick()?;
+        thread::sleep(Duration::from_millis(15));
+    }
+    Ok(())
+}
+
+#[test]
+fn investigate_line_and_return_to_selection() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let git = |args: &[&str]| -> Result<()> {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(output.status.success(), "git {args:?} failed");
+        Ok(())
+    };
+    git(&["init", "--template=", "-q"])?;
+    for version in ["old", "new"] {
+        let lines = (1..=80)
+            .map(|i| {
+                if i == 42 {
+                    format!("line {i} {version}\n")
+                } else {
+                    format!("line {i}\n")
+                }
+            })
+            .collect::<String>();
+        std::fs::write(root.join("example.txt"), lines)?;
+        git(&["add", "example.txt"])?;
+        git(&["commit", "-qm", version])?;
+    }
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    app.open_editor(Mode::File, "example.txt#L42".into());
+    app.save_editor(true)?;
+    ready(&mut app)?;
+    assert_eq!(app.place.cursor, 41);
+    assert!(screen(&mut app, 80, 24)?.contains("line 42 new"));
+    app.file("blame")?;
+    ready(&mut app)?;
+    assert!(app.ws.status.oid.starts_with(&app.current_oid().unwrap()));
+    app.enter()?;
+    ready(&mut app)?;
+    app.command("parent 1")?;
+    ready(&mut app)?;
+    let parent = app.current_oid().unwrap();
+    assert_ne!(parent, app.ws.status.oid);
+    app.graph();
+    ready(&mut app)?;
+    assert_eq!(app.current_oid(), Some(parent));
+    for _ in 0..3 {
+        app.restore(true)?;
+    }
+    assert_eq!(app.place.cursor, 41);
+    app.file("versions")?;
+    ready(&mut app)?;
+    assert!(app.preview.lines.iter().any(|l| l.contains("new")));
+    app.restore(true)?;
+    app.restore(true)?;
+    app.command("42")?;
+    app.place.anchor = Some(41);
+    app.file("lines")?;
+    ready(&mut app)?;
+    assert!(app.preview.lines.iter().any(|l| l.contains("line 42 new")));
+    app.restore(true)?;
+    assert_eq!(app.selection(), (41, 41));
+    assert_eq!(app.place.anchor, Some(41));
+    Ok(())
+}
