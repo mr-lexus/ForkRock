@@ -1,6 +1,6 @@
 [package]
 name = "forkrock"
-version = "0.1.0-dev"
+version = "1.0.0"
 description = "A worktree-aware terminal Git client and regression finder"
 license = "Apache-2.0"
 repository = "https://github.com/mr-lexus/ForkRock"
