@@ -146,6 +146,7 @@ impl Mode {
     }
 }
 struct Editor {
+    choice: usize,
     mode: Mode,
     text: String,
     cursor: usize,
@@ -808,6 +809,7 @@ impl App {
 
     fn open_editor(&mut self, mode: Mode, text: String) {
         self.editor = Some(Editor {
+            choice: 0,
             mode,
             cursor: text.len(),
             text,
@@ -1593,6 +1595,11 @@ impl App {
         }
         if let Some(e) = &mut self.editor {
             match k.code {
+                Tab if e.mode == Mode::Command => e.complete(),
+                Down | Up if e.mode == Mode::Command => {
+                    let len = e.choices().len().max(1);
+                    e.choice = (e.choice + if k.code == Down { 1 } else { len - 1 }) % len;
+                }
                 Esc => self.save_editor(false)?,
                 Char('s') if ctrl && e.mode == Mode::Draft => self.save_editor(true)?,
                 Enter if e.mode == Mode::Draft => e.insert("\n"),
@@ -1604,7 +1611,10 @@ impl App {
                         self.save_editor(true)?
                     }
                 }
-                _ => e.edit(k.code, ctrl),
+                _ => {
+                    e.choice = 0;
+                    e.edit(k.code, ctrl)
+                }
             }
             return Ok(());
         }
@@ -1797,6 +1807,14 @@ impl App {
 
     fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
         use MouseEventKind::*;
+        if let Some(e) = &mut self.editor
+            && matches!(m.kind, Down(MouseButton::Left))
+            && self.areas.choices.contains(Position::new(m.column, m.row))
+        {
+            e.choice = self.areas.first_choice + usize::from(m.row - self.areas.choices.y);
+            e.complete();
+            return Ok(());
+        }
         if self.confirm.is_some()
             || self.editor.is_some()
             || self.busy.as_ref().is_some_and(|j| j.write)
@@ -1884,6 +1902,7 @@ impl App {
             Event::Key(k) => self.key(screen, k)?,
             Event::Paste(text) => {
                 if let Some(e) = &mut self.editor {
+                    e.choice = 0;
                     e.insert(&clean(&text))
                 }
             }

@@ -18,6 +18,7 @@ fn screen(app: &mut App, w: u16, h: u16) -> Result<String> {
 fn edit_unicode_message_in_place() {
     use KeyCode::*;
     let mut e = Editor {
+        choice: 0,
         mode: Mode::Draft,
         text: "цвет\n火".into(),
         cursor: 0,
@@ -56,6 +57,11 @@ fn layout_navigation_and_late_disk_changes() -> Result<()> {
     app.place.focus = true;
     screen(&mut app, 80, 24)?;
     assert_eq!(app.areas.list.width, 0);
+    app.open_editor(Mode::Command, "wt-ad".into());
+    assert!(screen(&mut app, 120, 32)?.contains("wt-add"));
+    app.editor.as_mut().unwrap().complete();
+    assert_eq!(app.editor.take().unwrap().text, "wt-add ");
+    assert!(app.confirm.is_none());
     app.help();
     assert!(screen(&mut app, 120, 32)?.contains("Ctrl+O"));
     assert!(app.target().is_none());
