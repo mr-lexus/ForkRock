@@ -1,5 +1,6 @@
 mod draw;
 mod editor;
+mod motion;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -160,6 +161,7 @@ struct Confirmation {
 }
 type JobResult = Result<Response>;
 struct Suggestion {
+    origin: Repo,
     args: Vec<String>,
     approved: String,
     key: String,
@@ -167,19 +169,34 @@ struct Suggestion {
     text: String,
 }
 enum Response {
-    Suggestion(Suggestion),
     Candidates(Vec<String>),
     Log(Vec<history::Entry>),
     Preview(Preview),
     Report(String),
 }
-struct Task {
+struct Task<T = Response> {
     progress: Option<mpsc::Receiver<String>>,
-    rx: mpsc::Receiver<JobResult>,
+    rx: mpsc::Receiver<Result<T>>,
     cancel: Arc<AtomicBool>,
     write: bool,
 }
-impl Drop for Task {
+impl<T: Send + 'static> Task<T> {
+    fn start(write: bool, action: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        thread::spawn(move || {
+            let _ = tx.send(action(&c));
+        });
+        Self {
+            rx,
+            cancel,
+            write,
+            progress: None,
+        }
+    }
+}
+impl<T> Drop for Task<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release)
     }
@@ -204,11 +221,13 @@ struct App {
     notice: String,
     prefix: Option<char>,
     busy: Option<Task>,
+    ai_task: Option<Task<Suggestion>>,
     deferred: Option<Instant>,
     good: String,
     bad: String,
     find: String,
     count: usize,
+    pending_tab: Option<(usize, Instant)>,
     quit: bool,
     draft_key: String,
     review_cursor: Option<String>,
@@ -246,6 +265,10 @@ fn append_history(
     p: &Place,
     preview: &Preview,
 ) {
+    // A cached comparison could otherwise outlive dismissal or a changed draft.
+    if p.cmd == ["proposal"] {
+        return;
+    }
     if stack.len() >= 32 {
         stack.remove(0);
     }
@@ -284,11 +307,13 @@ impl App {
             notice: String::new(),
             prefix: None,
             busy: None,
+            ai_task: None,
             deferred: None,
             good: String::new(),
             bad: String::new(),
             find: String::new(),
             count: 0,
+            pending_tab: None,
             quit: false,
             draft_key,
             review_cursor: None,
@@ -338,7 +363,9 @@ impl App {
             Tab::Page if self.place.cmd == ["bisect", "result"] => {
                 "  j/k choose   Enter or double-click to open History   Ctrl+O back"
             }
-            Tab::Page => "  j/k scroll   / find   n next   Space b blame   Ctrl+O back",
+            Tab::Page => {
+                "  j/k scroll   0/$ edges   w/b words   y copy   / find   Space b blame   Ctrl+O back"
+            }
         }
     }
     fn record(&mut self) {
@@ -383,7 +410,6 @@ impl App {
         Ok(())
     }
     fn install(&mut self, ws: Workspace) -> Result<()> {
-        self.suggestion = None;
         let profile = Profile::load(&ws.repo)?;
         if ws.repo.common != self.ws.repo.common {
             self.good.clear();
@@ -580,18 +606,7 @@ impl App {
         }
     }
     fn job(&mut self, write: bool, action: impl FnOnce(&AtomicBool) -> JobResult + Send + 'static) {
-        let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let c = cancel.clone();
-        thread::spawn(move || {
-            let _ = tx.send(action(&c));
-        });
-        self.busy = Some(Task {
-            rx,
-            cancel,
-            write,
-            progress: None,
-        });
+        self.busy = Some(Task::start(write, action));
         self.dirty = true;
     }
     fn preview_now(&mut self) {
@@ -693,6 +708,13 @@ impl App {
         self.deferred = Some(Instant::now() + Duration::from_millis(75));
     }
     fn tick(&mut self) -> Result<()> {
+        if self
+            .pending_tab
+            .is_some_and(|(_, until)| Instant::now() >= until)
+        {
+            self.activate_tab();
+        }
+        self.poll_ai()?;
         if let Some(job) = &self.busy {
             if let Some(updates) = &job.progress
                 && let Some(message) = updates.try_iter().last()
@@ -737,15 +759,6 @@ impl App {
                             .place
                             .cursor
                             .min(self.preview.lines.len().saturating_sub(1));
-                    }
-                    Response::Suggestion(s) => {
-                        let text = format!(
-                            "Current draft\n{}\n\nProposed message\n{}\n\n:apply-ai  Edit proposal   :append-ai  Add to draft   :drop-ai  Dismiss\nYour saved draft stays unchanged until you save the editor.",
-                            s.draft.as_deref().unwrap_or("(empty)"),
-                            s.text
-                        );
-                        self.suggestion = Some(s);
-                        self.page("Commit suggestion", &text);
                     }
                     Response::Report(text) => {
                         self.monitor.refresh();
@@ -831,6 +844,94 @@ impl App {
             text,
         });
     }
+    fn start_ai(&mut self, args: Vec<String>, approved: String) -> Result<()> {
+        ensure!(self.ai_task.is_none(), "AI already running · :stop-ai");
+        let origin = self.ws.repo.clone();
+        let key = draft_key(&self.ws);
+        let draft = self.profile.draft.get(&key).cloned();
+        self.ai_task = Some(Task::start(false, move |cancel| {
+            let check_draft = || -> Result<()> {
+                origin.verify()?;
+                ensure!(
+                    Profile::load(&origin)?.draft.get(&key) == draft.as_ref(),
+                    "The saved draft changed. Reopen with c."
+                );
+                Ok(())
+            };
+            check_draft()?;
+            let text = ai::generate(&origin.root, &args, &approved, cancel)?;
+            check_draft()?;
+            Ok(Suggestion {
+                origin,
+                args,
+                approved,
+                key,
+                draft,
+                text,
+            })
+        }));
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn stop_ai(&mut self) -> Result<()> {
+        let task = self.ai_task.as_ref().context("No active AI request")?;
+        task.cancel.store(true, Ordering::Release);
+        self.notice = "Stopping AI · an already sent request may be billed".into();
+        Ok(())
+    }
+
+    fn poll_ai(&mut self) -> Result<()> {
+        let Some(task) = &self.ai_task else {
+            return Ok(());
+        };
+        let result = task.rx.try_recv();
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            return Ok(());
+        }
+        let cancelled = task.cancel.load(Ordering::Acquire);
+        self.ai_task = None;
+        self.dirty = true;
+        if cancelled {
+            self.notice = "AI stopped · an already sent request may be billed".into();
+        } else {
+            // The user may be typing or inspecting a different worktree now.
+            self.suggestion = Some(result.context("AI worker stopped unexpectedly")??);
+        }
+        Ok(())
+    }
+
+    fn current_suggestion(&self) -> Result<(&Suggestion, Profile)> {
+        let s = self.suggestion.as_ref().context("No AI proposal yet")?;
+        ensure!(
+            s.origin == self.ws.repo && s.key == draft_key(&self.ws),
+            "Return to the original checkout and branch to view this proposal"
+        );
+        self.ws.validate()?;
+        ensure!(
+            ai::preview(&self.ws.repo.root, &s.args)? == s.approved,
+            "Outdated proposal. Review changes and regenerate."
+        );
+        let profile = Profile::load(&self.ws.repo)?;
+        ensure!(
+            profile.draft.get(&s.key) == s.draft.as_ref(),
+            "The saved draft changed. Reopen with c."
+        );
+        Ok((s, profile))
+    }
+
+    fn show_suggestion(&mut self) -> Result<()> {
+        let (s, _) = self.current_suggestion()?;
+        let text = format!(
+            "Current draft\n{}\n\nProposed message\n{}\n\n:apply-ai  Edit proposal   :append-ai  Add to draft   :drop-ai  Dismiss\nYour saved draft stays unchanged until you save the editor.",
+            s.draft.as_deref().unwrap_or("(empty)"),
+            s.text
+        );
+        self.page("Commit suggestion", &text);
+        self.place.cmd = vec!["proposal".into()];
+        Ok(())
+    }
+
     fn begin_commit(&mut self) {
         self.draft_key = draft_key(&self.ws);
         self.open_editor(
@@ -953,26 +1054,16 @@ impl App {
             "commit" if tail.is_empty() => self.begin_commit(),
             "ai" if tail.is_empty() => self.page("Commit suggestion", ai::help()),
             "workflow" => self.page("Commit rules", &ai::workflow(&self.ws.repo.root)?),
+            "proposal" => self.show_suggestion()?,
+            "stop-ai" => self.stop_ai()?,
             "drop-ai" => {
                 self.suggestion = None;
-                self.restore(true)?;
+                if self.place.cmd == ["proposal"] {
+                    self.restore(true)?;
+                }
             }
             "apply-ai" | "append-ai" | "ai-title" | "ai-body" => {
-                let s = self
-                    .suggestion
-                    .as_ref()
-                    .context("Generate a suggestion with :ai PROFILE --model NAME first")?;
-                self.ws.validate()?;
-                ensure!(
-                    s.key == draft_key(&self.ws)
-                        && ai::preview(&self.ws.repo.root, &s.args)? == s.approved,
-                    "Outdated proposal. Review changes and regenerate."
-                );
-                let profile = Profile::load(&self.ws.repo)?;
-                ensure!(
-                    profile.draft.get(&s.key) == s.draft.as_ref(),
-                    "The saved draft changed. Reopen with c."
-                );
+                let (s, profile) = self.current_suggestion()?;
                 let old = s.draft.as_deref().unwrap_or("");
                 let sections = |text: &str| -> (String, String) {
                     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
@@ -1208,6 +1299,13 @@ impl App {
         self.request(args)
     }
     fn request(&mut self, mut args: Vec<String>) -> Result<()> {
+        if args[0] == "ai" {
+            ensure!(self.ai_task.is_none(), "AI already running · :stop-ai");
+            ensure!(
+                self.suggestion.is_none(),
+                "Review :proposal or dismiss it with :drop-ai first"
+            );
+        }
         self.ws.validate()?;
         if args.len() == 4 && args[0] == "bisect" && args[1] == "start" {
             let (good, bad) = bisect::endpoints(&self.ws.repo.root, &args[2], &args[3])?;
@@ -1254,20 +1352,7 @@ impl App {
             self.monitor.refresh();
             self.page("Project", &result?);
         } else if args[0] == "ai" {
-            let args = args[1..].to_vec();
-            let approved = confirmation.preview;
-            let key = draft_key(&self.ws);
-            let draft = self.profile.draft.get(&key).cloned();
-            self.job(true, move |cancel| {
-                let text = ai::generate(&repo.root, &args, &approved, cancel)?;
-                Ok(Response::Suggestion(Suggestion {
-                    args,
-                    approved,
-                    key,
-                    draft,
-                    text,
-                }))
-            })
+            self.start_ai(args[1..].to_vec(), confirmation.preview)?;
         } else if args[0] == "bisect" {
             if args.get(1).is_some_and(|s| s == "cleanup") {
                 self.monitor.pause();
@@ -1521,7 +1606,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nc draft · Ctrl+S review · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow · :apply-ai\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nc draft · Ctrl+S review · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
@@ -1651,6 +1736,8 @@ impl App {
         if ctrl && k.code == Char('c') {
             if self.busy.is_some() {
                 self.cancel()
+            } else if self.ai_task.is_some() {
+                self.stop_ai()?
             } else {
                 self.quit = true
             }
@@ -1669,12 +1756,17 @@ impl App {
         }
         self.notice.clear();
         if k.code == Esc {
-            self.count = 0;
+            if self.pending_tab.take().is_some() || self.count > 0 {
+                self.count = 0;
+                return Ok(());
+            }
             if let Some(width) = self.drag.take() {
                 self.set_width(width)
             } else if self.prefix.take().is_some() || self.place.anchor.take().is_some() {
             } else if self.busy.is_some() {
                 self.cancel()
+            } else if self.ai_task.is_some() {
+                self.stop_ai()?
             } else if self.place.zoom {
                 self.place.zoom = false
             } else if self.place.focus && self.place.tab != self::Tab::Page {
@@ -1684,6 +1776,14 @@ impl App {
             }
             return Ok(());
         }
+        if !ctrl
+            && self.prefix.is_none()
+            && let Char(c @ '0'..='9') = k.code
+            && self.digit(c, Instant::now())
+        {
+            return Ok(());
+        }
+        self.activate_tab();
         if let Some(prefix) = self.prefix.take() {
             match (prefix, k.code) {
                 (' ', Char('w')) => self.tab(self::Tab::Worktrees),
@@ -1706,6 +1806,13 @@ impl App {
                 (' ', Char('h')) => self.file("versions")?,
                 (' ', Char('l')) => self.file("lines")?,
                 (' ', Char('g')) => self.graph(),
+                (' ', Char('c'))
+                    if self.suggestion.as_ref().is_some_and(|s| {
+                        s.origin == self.ws.repo && s.key == draft_key(&self.ws)
+                    }) =>
+                {
+                    self.show_suggestion()?
+                }
                 (' ', Char('c')) => self.begin_commit(),
                 (' ', Char('a' | 'A')) => self.open_editor(Mode::Command, "ai ".into()),
                 (' ', Right) => self.restore(false)?,
@@ -1743,19 +1850,12 @@ impl App {
             }
             return Ok(());
         }
-        if let Char(c @ '0'..='9') = k.code
-            && (self.count > 0 || c > '4')
-        {
-            self.count = (self.count * 10 + (c as usize - '0' as usize)).min(9999);
-            return Ok(());
-        }
         let count = std::mem::take(&mut self.count).max(1) as isize;
         match k.code {
             Char('q') => self.quit = true,
             Char('?') => self.help(),
             Char(' ') => self.prefix = Some(' '),
             Char(':') => self.open_editor(Mode::Command, String::new()),
-            Char(n @ '1'..='4') => self.tab(self::Tab::from_index(n as usize - '1' as usize)),
             Char('/') => {
                 if self.place.focus {
                     self.open_editor(Mode::Find, String::new())
@@ -1808,6 +1908,8 @@ impl App {
                 }
             }
             Char('G') => self.step(isize::MAX),
+            Char(c @ ('0' | '$' | 'w' | 'b')) if self.place.focus => self.text_motion(c),
+            Char('y') if self.place.focus => self.copy_lines()?,
             Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
             Char('c') => self.begin_commit(),
             Char('D') => self.place.split = !self.place.split,
@@ -1927,6 +2029,17 @@ impl App {
         Ok(())
     }
 
+    fn interrupt_gesture(&mut self) {
+        // tmux can deliver a delayed resize after returning from an editor.
+        // Keep a single tab digit queued for the normal tick.
+        self.prefix = None;
+        self.count = 0;
+        self.last_click = None;
+        if let Some(width) = self.drag.take() {
+            self.set_width(width);
+        }
+    }
+
     fn event(&mut self, screen: &mut Screen, ev: Event) -> Result<()> {
         match ev {
             Event::Key(k) => self.key(screen, k)?,
@@ -1936,15 +2049,15 @@ impl App {
                     e.insert(&clean(&text))
                 }
             }
-            Event::Mouse(m) => self.mouse(m)?,
-            Event::FocusLost | Event::Resize(..) => {
-                self.prefix = None;
-                self.count = 0;
-                self.last_click = None;
-                if let Some(width) = self.drag.take() {
-                    self.set_width(width);
+            Event::Mouse(m) => {
+                if m.kind != MouseEventKind::Moved {
+                    // A click targets the currently visible tab.
+                    self.pending_tab = None;
+                    self.count = 0;
                 }
+                self.mouse(m)?;
             }
+            Event::FocusLost | Event::Resize(..) => self.interrupt_gesture(),
             Event::FocusGained => self.monitor.refresh(),
         }
         Ok(())
@@ -1966,7 +2079,7 @@ pub fn run(repo: Repo, trusted: bool) -> Result<()> {
                     frame.area().inner(ratatui::layout::Margin::new(2, 1)),
                 )
             })?;
-            if let Event::Key(key) = event::read()?
+            if let Some(Event::Key(key)) = screen.next_event(Duration::from_secs(1))?
                 && key.kind == KeyEventKind::Press
             {
                 match key.code {
@@ -1990,12 +2103,17 @@ pub fn run(repo: Repo, trusted: bool) -> Result<()> {
             screen.terminal.draw(|f| app.draw(f))?;
             app.dirty = false;
         }
-        if event::poll(Duration::from_millis(35))? {
-            if let Err(e) = app.event(&mut screen, event::read()?) {
+        if let Some(event) = screen.next_event(Duration::from_millis(35))? {
+            if let Err(e) = app.event(&mut screen, event) {
                 app.notice = format!("{e:#}");
             }
             app.dirty = true;
         }
+    }
+    if let Some(task) = app.ai_task.take() {
+        task.cancel.store(true, Ordering::Release);
+        // Give the external CLI worker time to stop its own process group.
+        let _ = task.rx.recv_timeout(Duration::from_secs(2));
     }
     Ok(())
 }

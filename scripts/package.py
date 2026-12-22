@@ -140,6 +140,9 @@ def pack(target, version, revision):
         print(run(program, "--diagnose", cwd=folder))
         install_test = runpy.run_path(str(Path(__file__).with_name("installed_test.py")))
         install_test["verify_install"](program, version)
+        if "windows" in target:
+            console_test = runpy.run_path(str(Path(__file__).with_name("conpty_test.py")))
+            console_test["verify"](program)
     print(path, info)
 
 

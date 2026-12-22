@@ -1,6 +1,7 @@
 """Unix PTY regression test, Python 3.11+. No SSH, tmux or user configuration."""
 import argparse
 import codecs
+import errno
 import json
 import os
 from pathlib import Path
@@ -70,14 +71,27 @@ class Pane:
     def wait(self, label, check):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
+            eof = False
             if select.select([self.fd], [], [], 0.06)[0]:
-                self.feed(os.read(self.fd, 65536))
-            else:
-                rows = ["".join(row) for row in self.grid]
-                if check(rows):
-                    print("OK", label)
-                    return
-        raise RuntimeError(f"{label}: {[''.join(row).strip() for row in self.grid]!r}")
+                # After the controlling process exits the master can stay
+                # readable at EOF on Darwin, or report EIO on Linux.
+                try:
+                    chunk = os.read(self.fd, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    chunk = b""
+                if chunk:
+                    self.feed(chunk)
+                    continue
+                eof = True
+            rows = ["".join(row) for row in self.grid]
+            if check(rows):
+                print("OK", label)
+                return
+            if eof:
+                break
+        raise RuntimeError(f"{label}: modes={self.modes}, rows={[''.join(row).strip() for row in self.grid]!r}")
 
     def contains(self, *words):
         self.wait(" / ".join(words), lambda rows: all(word in "\n".join(rows) for word in words))
@@ -159,7 +173,8 @@ def exercise(pane, state):
     pane.split(50)
     # Pasted normal-mode keys are data. They cannot stage or exit.
     pane.send("\x1b[200~sq\x1b[201~")
-    pane.send("2")
+    # A focus notification during digit disambiguation must not eat the key.
+    pane.send("2\x1b[O\x1b[I")
     pane.contains("Commits", "history-tip")
     pane.send("1")
     pane.contains("alpha.txt", "disk-change")
@@ -201,15 +216,24 @@ def smoke(args, home):
     master, slave = pty.openpty()
     try:
         pane = Pane(master)
-        saved = termios.tcgetattr(slave)
-        launch = ("import os,sys; os.login_tty(int(sys.argv[1])); "
-                  "os.execlp('forkrock', 'forkrock', '--trust')")
+        # Darwin revokes the slave when its session leader exits. Keep the
+        # session alive until the exact termios comparison is complete.
+        launch = """
+import os, subprocess, sys, termios
+os.login_tty(int(sys.argv[1]))
+saved = termios.tcgetattr(0)
+code = subprocess.call(["forkrock", "--trust"])
+if termios.tcgetattr(0) != saved:
+    sys.exit(42)
+sys.exit(0 if code == 0 else 1)
+"""
         child = subprocess.Popen([sys.executable, "-I", "-c", launch, str(slave)],
                                  pass_fds=(slave,), cwd=repo, env=env)
         try:
             exercise(pane, home / "state")
-            require(child.wait(timeout=5) == 0, "Nonzero exit")
-            require(termios.tcgetattr(slave) == saved, "TTY flags were not restored")
+            code = child.wait(timeout=5)
+            require(code != 42, "TTY flags were not restored")
+            require(code == 0, f"Nonzero exit from terminal session ({code})")
         finally:
             if child.poll() is None:
                 child.kill()

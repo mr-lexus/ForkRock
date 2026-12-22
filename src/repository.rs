@@ -27,15 +27,19 @@ fn identity(path: &Path) -> Result<(u64, u64)> {
 }
 
 pub fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
+    let mut chars = text.chars().peekable();
+    let mut safe = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        safe.push(match c {
+            '\r' if chars.peek() == Some(&'\n') => continue,
             '\n' | '\t' => c,
             c if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') => {
                 '�'
             }
             c => c,
-        })
-        .collect()
+        });
+    }
+    safe
 }
 
 pub fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -381,6 +385,11 @@ pub fn parse_status(bytes: &[u8]) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn normalize_display_newlines_only() {
+        assert_eq!(clean("метка\r\nline\nnext\r\n"), "метка\nline\nnext\n");
+        assert_eq!(clean("a\r\r\nb\r\x1b[2J\u{202e}"), "a�\nb��[2J�");
+    }
     #[test]
     fn nul_framing() {
         let bytes=b"# branch.head main\0# future metadata\x002 R. N... 1 1 1 a b R100 new name\0old\tname\0? other file\0";

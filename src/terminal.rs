@@ -10,13 +10,21 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io::{self, IsTerminal, Stdout};
+use std::time::Duration;
+
+#[cfg(windows)]
+mod windows;
 
 pub struct Screen {
     pub terminal: Terminal<CrosstermBackend<Stdout>>,
     pub mouse: bool,
+    #[cfg(windows)]
+    input: windows::Input,
 }
 
 fn leave() {
+    #[cfg(windows)]
+    let _ = windows::mouse(false);
     let _ = execute!(
         io::stdout(),
         DisableMouseCapture,
@@ -42,6 +50,8 @@ impl Screen {
         let mut screen = Self {
             terminal: Terminal::new(CrosstermBackend::new(io::stdout()))?,
             mouse: true,
+            #[cfg(windows)]
+            input: windows::Input::new()?,
         };
         screen.enter()?;
         Ok(screen)
@@ -64,8 +74,23 @@ impl Screen {
         } else {
             execute!(io::stdout(), DisableMouseCapture)?
         }
+        #[cfg(windows)]
+        {
+            self.input.enable()?;
+            windows::mouse(on)?;
+        }
         self.mouse = on;
         Ok(())
+    }
+    pub fn next_event(&mut self, timeout: Duration) -> io::Result<Option<crossterm::event::Event>> {
+        #[cfg(windows)]
+        return self.input.next(timeout);
+        #[cfg(not(windows))]
+        if crossterm::event::poll(timeout)? {
+            crossterm::event::read().map(Some)
+        } else {
+            Ok(None)
+        }
     }
     pub fn suspend<T>(&mut self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         leave();

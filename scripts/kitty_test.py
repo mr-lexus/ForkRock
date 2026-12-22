@@ -51,13 +51,19 @@ def exercise(home, repo, env, multiplex):
                   "--bracketed-paste=disable", data=keys.encode(), check=False)
         require(out.returncode == 0, out.stderr.decode(errors="replace"))
 
-    def pixels():
-        # Native XWD pixels are BGRX on the specified Xvfb server. Count a
-        # whole contiguous colour, never infer display success from CLI status.
-        raw = run("xwd", "-silent", "-root").stdout
-        header = struct.unpack_from(">25I", raw)
-        require(header[1] == 7 and header[3] == 24 and header[11] == 32, "Expected 24-bit Xvfb")
-        return raw[header[0] + 12 * header[19]:].count(b"\xff\0\xff")
+    def pixels(diagnostic=False):
+        # Use the private X server explicitly. XWD depth and row packing vary
+        # across servers and cannot be inferred from the requested screen mode.
+        from PIL import ImageGrab
+        with ImageGrab.grab(xdisplay=env["DISPLAY"]) as screen:
+            require(screen.size == (1600, 1000), f"Unexpected Xvfb screen: {screen.size}")
+            colors = screen.getcolors(65536)
+            require(colors is not None, "Unexpected number of colours on isolated display")
+            if diagnostic:
+                print("Screen colour counts", sorted(colors, reverse=True)[:12], flush=True)
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    screen.save("target/kitty-failure.png")
+            return sum(count for count, rgb in colors if rgb[:3] == (255, 0, 255))
 
     def wait(*markers):
         deadline = time.monotonic() + 18
@@ -81,6 +87,7 @@ def exercise(home, repo, env, multiplex):
                 print("OK", mode, "magenta pixels", count, flush=True)
                 return
             time.sleep(0.15)
+        pixels(diagnostic=True)
         result = run("kitten", "@", "--to", address, "get-text", check=False)
         raise RuntimeError(f"{mode}: unexpected magenta pixel count {count}: {result.stdout[:600]!r}")
 
@@ -96,10 +103,18 @@ def exercise(home, repo, env, multiplex):
         wait("Review action", "200 × 200")
         color(False)
         send("Y")
+        wait("Press Enter")
         color(True)
         send("\r")
         wait("Viewer closed.")
         color(False)
+        message = "готово ForkRock " + mode
+        send(f':project copy "{message}"\r')
+        wait("Review action", "project copy")
+        send("Y")
+        wait("Completed clipboard")
+        require(run("xclip", "-selection", "clipboard", "-o").stdout == message.encode(),
+                "Clipboard mismatch")
         send("2")
         wait("Commits", "fixture-tip")
         send("q")
@@ -120,6 +135,12 @@ def exercise(home, repo, env, multiplex):
 
 def smoke(args, home):
     common["install"](args, home)
+    # A host installation of ImageMagick would mask an icat engine regression.
+    # The normalized PNG must display with just kitten's own decoder.
+    for tool in ("magick", "convert", "identify"):
+        stub = home / "bin" / tool
+        stub.write_text("#!/bin/sh\nexit 127\n", encoding="ascii")
+        stub.chmod(0o755)
     repo = home / "repo"
     repo.mkdir()
     runtime = home / "run"
@@ -130,6 +151,7 @@ def smoke(args, home):
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
         "LANG": "C.UTF-8", "SHELL": "/bin/sh", "XDG_RUNTIME_DIR": str(runtime),
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent",
         "DISPLAY": os.environ["DISPLAY"], "XAUTHORITY": os.environ["XAUTHORITY"],
         "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe",
     }

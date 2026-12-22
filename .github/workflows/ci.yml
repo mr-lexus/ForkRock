@@ -68,7 +68,7 @@ jobs:
           - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
           - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
           - {runner: macos-15-intel, target: x86_64-apple-darwin}
-          - {runner: macos-26, target: aarch64-apple-darwin}
+          - {runner: macos-15, target: aarch64-apple-darwin}
     defaults:
       run:
         shell: bash
@@ -124,6 +124,35 @@ jobs:
           else
             python3 -I scripts/benchmark.py --cases changes history --binary "target/$TARGET/release/forkrock"
           fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.target }}
+          path: target/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      # Recent Homebrew tmux dependencies have no Intel bottles. Only build
+      # the local terminal fixture, without an unused OpenSSL toolchain.
+      - name: Prepare a private tmux for Intel macOS
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          prefix="$RUNNER_TEMP/fr-terminal"
+          mkdir "$prefix"
+          cd "$prefix"
+          curl -fsSL --retry 3 https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz -o libevent.tgz
+          curl -fsSL --retry 3 https://github.com/tmux/tmux/releases/download/3.6a/tmux-3.6a.tar.gz -o tmux.tgz
+          echo 'f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c  libevent.tgz' | shasum -a 256 -c -
+          echo 'b6d8d9c76585db8ef5fa00d4931902fa4b8cbe8166f528f44fc403961a3f3759  tmux.tgz' | shasum -a 256 -c -
+          tar -xzf libevent.tgz
+          tar -xzf tmux.tgz
+          cd libevent-2.1.13-stable
+          ./configure --prefix="$prefix" --disable-openssl --disable-samples --disable-libevent-regress --disable-shared
+          make -j3 && make install
+          cd ../tmux-3.6a
+          PKG_CONFIG_PATH="$prefix/lib/pkgconfig" CPPFLAGS="-I$prefix/include" LDFLAGS="-L$prefix/lib" ./configure --prefix="$prefix" --disable-utf8proc
+          make -j3 && make install
+          "$prefix/bin/tmux" -V
+          echo "$prefix/bin" >> "$GITHUB_PATH"
       - name: Exercise the packaged terminal with and without tmux
         if: runner.os != 'Windows'
         env:
@@ -147,19 +176,20 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends kitty kitty-terminfo xauth xvfb x11-apps libgl1-mesa-dri tmux fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends kitty kitty-terminfo xauth xvfb xclip python3-pil libgl1-mesa-dri tmux fonts-dejavu-core
           kitty --version
           tmux -V
           archive=(target/dist/forkrock-v*-"$TARGET".tar.gz)
           sha=$(sha256sum "${archive[0]}" | cut -d' ' -f1)
-          xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' python3 -I scripts/kitty_test.py "${archive[0]}" --sha256 "$sha" --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          xvfb-run -a -n 600 -e /dev/stderr -s '-screen 0 1600x1000x24 -nolisten tcp -noreset' /usr/bin/python3 -I scripts/kitty_test.py "${archive[0]}" --sha256 "$sha" --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID"
+      - name: Collect a failed synthetic display for diagnosis
+        if: failure() && matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-${{ matrix.target }}
-          path: target/dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          name: kitty-display
+          path: target/kitty-failure.png
+          if-no-files-found: ignore
+          retention-days: 3
 
   bundle:
     name: Verify all six archives and checksums
