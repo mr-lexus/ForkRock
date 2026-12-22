@@ -62,4 +62,6 @@ cargo build --locked --release
 
 Ветки `feature/*` начинаются от `develop`. Ветка `main` предназначена для стабильных выпусков. [Проверки Git](docs/testing.md) используют временные репозитории. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) проверяет нативные сборки Windows, macOS и Linux для x86_64 и ARM64.
 
+[Терминальные тесты](docs/terminal.md) проверяют ввод, изменение размера и возврат управления оболочке. [Замеры производительности](docs/performance.md) включают 30 рабочих копий, 5 000 изменений и историю из 100 000 коммитов.
+
 Код распространяется под [Apache License 2.0](LICENSE). Условия зависимостей приведены в [уведомлениях](THIRD_PARTY_NOTICES.md).
