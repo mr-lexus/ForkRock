@@ -8,7 +8,7 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use forkrock::{
-    bisect, history, ops,
+    ai, bisect, history, ops,
     profile::{Profile, Review, hash},
     repository::{Change, Layer, Repo, Status, Worktree, clean},
     terminal::Screen,
@@ -153,7 +153,15 @@ struct Confirmation {
     preview: String,
 }
 type JobResult = Result<Response>;
+struct Suggestion {
+    args: Vec<String>,
+    approved: String,
+    key: String,
+    draft: Option<String>,
+    text: String,
+}
 enum Response {
+    Suggestion(Suggestion),
     Log(Vec<history::Entry>),
     Preview(Preview),
     Report(String),
@@ -195,6 +203,7 @@ struct App {
     count: usize,
     quit: bool,
     draft_key: String,
+    suggestion: Option<Suggestion>,
     stamp: Option<FileStamp>,
     dirty: bool,
 }
@@ -273,6 +282,7 @@ impl App {
             count: 0,
             quit: false,
             draft_key,
+            suggestion: None,
             stamp: None,
             dirty: true,
         };
@@ -354,6 +364,7 @@ impl App {
         Ok(())
     }
     fn install(&mut self, ws: Workspace) -> Result<()> {
+        self.suggestion = None;
         let profile = Profile::load(&ws.repo)?;
         if ws.repo.common != self.ws.repo.common {
             self.good.clear();
@@ -664,6 +675,15 @@ impl App {
                             .cursor
                             .min(self.preview.lines.len().saturating_sub(1));
                     }
+                    Response::Suggestion(s) => {
+                        let text = format!(
+                            "Current draft\n{}\n\nProposed message\n{}\n\n:apply-ai  Edit proposal   :append-ai  Add to draft   :drop-ai  Dismiss\nYour saved draft stays unchanged until you save the editor.",
+                            s.draft.as_deref().unwrap_or("(empty)"),
+                            s.text
+                        );
+                        self.suggestion = Some(s);
+                        self.page("Commit suggestion", &text);
+                    }
                     Response::Report(text) => {
                         self.monitor.refresh();
                         self.page("Result", &text);
@@ -826,6 +846,49 @@ impl App {
             "bisect" if tail.is_empty() => self.tab(Tab::Bisect),
             "help" => self.help(),
             "commit" if tail.is_empty() => self.begin_commit(),
+            "ai" if tail.is_empty() => self.page("Commit suggestion", ai::help()),
+            "workflow" => self.page("Commit rules", &ai::workflow(&self.ws.repo.root)?),
+            "drop-ai" => {
+                self.suggestion = None;
+                self.restore(true)?;
+            }
+            "apply-ai" | "append-ai" | "ai-title" | "ai-body" => {
+                let s = self
+                    .suggestion
+                    .as_ref()
+                    .context("Generate a suggestion with :ai PROFILE --model NAME first")?;
+                self.ws.validate()?;
+                ensure!(
+                    s.key == draft_key(&self.ws)
+                        && ai::preview(&self.ws.repo.root, &s.args)? == s.approved,
+                    "Outdated proposal. Review changes and regenerate."
+                );
+                let profile = Profile::load(&self.ws.repo)?;
+                ensure!(
+                    profile.draft.get(&s.key) == s.draft.as_ref(),
+                    "The saved draft changed. Reopen with c."
+                );
+                let old = s.draft.as_deref().unwrap_or("");
+                let sections = |text: &str| -> (String, String) {
+                    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+                    (first.to_owned(), rest.trim_start_matches('\n').to_owned())
+                };
+                let text = match (&s.draft, verb) {
+                    (_, "ai-title") => format!("{}\n\n{}", sections(&s.text).0, sections(old).1)
+                        .trim_end()
+                        .to_owned(),
+                    (_, "ai-body") => {
+                        let body = sections(&s.text).1;
+                        ensure!(!body.is_empty(), "No proposed body");
+                        format!("{}\n\n{body}", sections(old).0)
+                    }
+                    (Some(old), "append-ai") if !old.is_empty() => format!("{old}\n\n{}", s.text),
+                    _ => s.text.clone(),
+                };
+                self.draft_key = s.key.clone();
+                self.profile = profile;
+                self.open_editor(Mode::Draft, text);
+            }
             "search" => {
                 self.open_editor(Mode::Search, tail.to_owned());
                 if !tail.is_empty() {
@@ -1107,7 +1170,22 @@ impl App {
             "State changed. Review again."
         );
         let repo = self.ws.repo.clone();
-        if args[0] == "bisect" {
+        if args[0] == "ai" {
+            let args = args[1..].to_vec();
+            let approved = confirmation.preview;
+            let key = draft_key(&self.ws);
+            let draft = self.profile.draft.get(&key).cloned();
+            self.job(true, move |cancel| {
+                let text = ai::generate(&repo.root, &args, &approved, cancel)?;
+                Ok(Response::Suggestion(Suggestion {
+                    args,
+                    approved,
+                    key,
+                    draft,
+                    text,
+                }))
+            })
+        } else if args[0] == "bisect" {
             self.job(true, move |cancel| {
                 Ok(Response::Report(bisect::execute(
                     &repo.root,
@@ -1448,6 +1526,7 @@ impl App {
                 (' ', Char('l')) => self.file("lines")?,
                 (' ', Char('g')) => self.graph(),
                 (' ', Char('c')) => self.begin_commit(),
+                (' ', Char('a' | 'A')) => self.open_editor(Mode::Command, "ai ".into()),
                 (' ', Right) => self.restore(false)?,
                 ('w', Char('h' | 'j' | 'k' | 'l')) => {
                     self.place.focus =

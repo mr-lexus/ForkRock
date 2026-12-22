@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod bisect;
 pub mod git;
 pub mod history;

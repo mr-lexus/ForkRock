@@ -1,7 +1,7 @@
 mod ui;
 use anyhow::{Context, Result, ensure};
 use forkrock::{
-    bisect, history, ops,
+    ai, bisect, history, ops,
     repository::{Repo, clean},
 };
 use std::path::PathBuf;
@@ -11,6 +11,9 @@ use std::sync::atomic::AtomicBool;
 const USAGE: &str = "ForkRock · terminal Git client
 
 Usage: forkrock [PATH]
+       forkrock [--repo PATH] --trust ai PROFILE [OPTIONS]
+       forkrock [--repo PATH] --trust --yes ai --approve HASH PROFILE [OPTIONS]
+       forkrock ai login|logout|status chatgpt
        forkrock [--repo PATH] --trust [--yes] op ACTION [ARGS...]
        forkrock --yes init PATH
        forkrock --trust --yes clone URL PATH
@@ -70,6 +73,9 @@ fn read_op(name: &str) -> bool {
 }
 
 fn preview(repo: &Repo, args: &[String]) -> Result<String> {
+    if args[0] == "ai" {
+        return ai::preview(&repo.root, &args[1..]);
+    }
     if args[0] != "bisect" {
         return ops::preview(&repo.root, args);
     }
@@ -140,8 +146,9 @@ fn run() -> Result<()> {
     match first.as_ref().and_then(|s| s.to_str()) {
         Some("--version" | "-V") => println!("forkrock {}", env!("CARGO_PKG_VERSION")),
         Some("--help" | "-h") => println!(
-            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}",
-            ops::help()
+            "{USAGE}\n\n{HISTORY_HELP}\n\nOperations · --trust op ACTION [ARGS...]\nFor writes preview first, then repeat with --yes before op.\n{}\n\nAI · {}",
+            ops::help(),
+            ai::help()
         ),
         Some("--diagnose") => {
             use std::io::IsTerminal;
@@ -190,6 +197,42 @@ fn run() -> Result<()> {
                         "Git failed · inspect the destination before retrying"
                     );
                     println!("Opened {:?}", Repo::discover(&cwd.join(dest))?.root);
+                }
+                "ai" if tail
+                    .first()
+                    .is_some_and(|s| matches!(s.as_str(), "login" | "logout" | "status")) =>
+                {
+                    ensure!(
+                        tail.len() == 2 && tail[1] == "chatgpt",
+                        "Use ai login|logout|status chatgpt"
+                    );
+                    println!("{}", clean(&ai::account(&tail[0])?));
+                }
+                "ai" => {
+                    ensure!(trusted, "Review the repository before using --trust");
+                    let repo = Repo::discover(&cwd)?;
+                    if confirmed {
+                        ensure!(
+                            tail.len() > 2 && tail[0] == "--approve",
+                            "Use --yes ai --approve HASH PROFILE ... after reviewing the request"
+                        );
+                        let args = &tail[2..];
+                        let preview = ai::preview(&repo.root, args)?;
+                        ensure!(
+                            forkrock::profile::hash(preview.as_bytes()) == tail[1],
+                            "AI request changed. Review a new preview."
+                        );
+                        println!(
+                            "{}",
+                            clean(&ai::generate(&repo.root, args, &preview, &cancel)?)
+                        );
+                    } else {
+                        let preview = ai::preview(&repo.root, &tail)?;
+                        println!(
+                            "Preview · no request sent\n{preview}\nAfter review, use --yes ai --approve {} followed by the same arguments.",
+                            forkrock::profile::hash(preview.as_bytes())
+                        );
+                    }
                 }
                 "op" => {
                     ensure!(trusted, "Review the repository before using --trust");
