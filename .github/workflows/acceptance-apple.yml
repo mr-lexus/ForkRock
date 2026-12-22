@@ -1,0 +1,52 @@
+name: Check the release in Apple Terminal
+
+on:
+  push:
+    branches: [feature/release-acceptance]
+    paths: [.github/workflows/acceptance-apple.yml, scripts/apple_terminal.py, scripts/pty_test.py]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  terminal:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-x86_64-apple-darwin
+          run-id: 51048536170
+          github-token: ${{ github.token }}
+          path: target/native
+      - name: Run a private disposable checkout in Terminal.app
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d /tmp/fr-terminal.XXXXXX)
+          launcher="$root/fixture.command"
+          report="$root/report.txt"
+          archive="$PWD/target/native/forkrock-v1.0.0-x86_64-apple-darwin.tar.gz"
+          sha=917105e3905fe7d7c9569b6a7bd858e50ac4d8c02e19b8ac2a1b828f0aa73c9e
+          echo "$sha  $archive" | shasum -a 256 -c -
+          {
+            echo '#!/bin/bash'
+            echo 'export FORKROCK_EPHEMERAL_MAC=1 LANG=en_US.UTF-8'
+            printf 'exec %q ' "$(command -v python3)"
+            printf '%q ' -I "$PWD/scripts/apple_terminal.py" "$archive" --run 51048536170 \
+              --revision a97de6bc22de6c2ede602f1551d61bfd6d56f534 --sha256 "$sha" --report "$report"
+            echo
+          } > "$launcher"
+          chmod 700 "$launcher"
+          open -a Terminal "$launcher"
+          for i in {1..120}; do
+            if [[ -f "$report" ]] && grep -Eq '^(PASS|FAIL) Terminal.app' "$report"; then break; fi
+            sleep 1
+          done
+          test -f "$report"
+          cat "$report"
+          grep -Fxq 'PASS Terminal.app' "$report"
