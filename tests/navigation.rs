@@ -42,6 +42,11 @@ fn preview_does_not_change_other_worktree() -> anyhow::Result<()> {
     assert_eq!(wb.current()?.branch, "task");
     assert_eq!(wa.current()?.branch, "main");
     wa.validate()?;
+    let mut observer = forkrock::workspace::Monitor::start(&wa);
+    observer.refresh();
+    observer.pause();
+    assert!(observer.paused());
+    assert!(observer.updates().next().is_none());
     run(&a, &["worktree", "move", "../B", "../C"]);
     assert!(wb.validate().is_err());
     assert!(wa.resolve(tree).is_err());

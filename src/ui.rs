@@ -676,6 +676,9 @@ impl App {
             let result = job.rx.try_recv();
             if !matches!(result, Err(mpsc::TryRecvError::Empty)) {
                 self.busy = None;
+                if self.monitor.paused() {
+                    self.monitor = Monitor::start(&self.ws);
+                }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
                     Response::Log(entries) => {
@@ -1218,6 +1221,9 @@ impl App {
                 }))
             })
         } else if args[0] == "bisect" {
+            if args.get(1).is_some_and(|s| s == "cleanup") {
+                self.monitor.pause();
+            }
             self.job(true, move |cancel| {
                 Ok(Response::Report(bisect::execute(
                     &repo.root,
@@ -1226,7 +1232,13 @@ impl App {
                 )?))
             })
         } else {
+            if matches!(args[0].as_str(), "wt-remove" | "wt-move" | "wt-repair") {
+                self.monitor.pause();
+            }
             let report = screen.suspend(|| ops::execute(&repo.root, &args));
+            if self.monitor.paused() {
+                self.monitor = Monitor::start(&self.ws);
+            }
             self.monitor.refresh();
             if report.is_ok() && args[0] == "commit" {
                 let key = self.draft_key.clone();
