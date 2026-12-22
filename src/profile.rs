@@ -48,6 +48,17 @@ pub fn hash(s: &[u8]) -> String {
     format!("{:x}", Sha256::digest(s))
 }
 
+fn with_profile_lock<T>(file: fs::File, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    fs2::FileExt::try_lock_exclusive(&file).context("Another process is updating the profile")?;
+    let result = write();
+    // On Unix a child between fork and exec can still own a duplicate of the
+    // open file description. Closing our handle alone may leave the lock held.
+    let unlocked = fs2::FileExt::unlock(&file);
+    let value = result?;
+    unlocked.context("Cannot release the profile lock")?;
+    Ok(value)
+}
+
 impl Profile {
     fn read(path: &Path) -> Result<Self> {
         ensure!(!path.is_symlink(), "Refusing to read a linked profile");
@@ -80,7 +91,9 @@ impl Profile {
             .read(true)
             .write(true)
             .open(path.with_extension("lock"))?;
-        fs2::FileExt::try_lock_exclusive(&lock)?;
+        with_profile_lock(lock, || Self::write_profile(path, change))
+    }
+    fn write_profile(path: &Path, change: impl FnOnce(&mut Profile)) -> Result<Profile> {
         let mut current = Self::read(path)?;
         if current.schema == 0 && path.try_exists()? {
             let previous = fs::read(path)?;
@@ -133,6 +146,24 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inherited_handle_does_not_block_the_next_profile_update() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        for fail in [false, true] {
+            let file = fs::File::create(path.with_extension("lock"))?;
+            let inherited = file.try_clone()?;
+            let result = with_profile_lock(file, || {
+                assert!(Profile::update(&path, |_| panic!("concurrent writer")).is_err());
+                ensure!(!fail, "interrupted update");
+                Ok(())
+            });
+            assert_eq!(result.is_err(), fail);
+            assert!(Profile::update(&path, |p| p.light = true)?.light);
+            drop(inherited);
+        }
+        Ok(())
+    }
     #[test]
     fn interrupted_upgrade_keeps_profile_and_rejects_unknown_versions() -> Result<()> {
         let dir = tempfile::tempdir()?;
