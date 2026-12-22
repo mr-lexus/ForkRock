@@ -1,4 +1,4 @@
-use forkrock::bisect::{execute, result_oid};
+use forkrock::bisect::{execute, result_oid, result_oids};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -134,6 +134,7 @@ fn manual_search_preserves_source_and_handles_skips() {
             ids[2], ids[1]
         )));
         assert!(result_oid(root).unwrap().is_none());
+        assert_eq!(result_oids(root).unwrap(), [ids[2].clone(), ids[1].clone()]);
         assert!(
             call(root, &["log"])
                 .unwrap()
@@ -161,9 +162,18 @@ fn automatic_search_and_stop() {
         let ids = history(root, 17);
         let start = call(root, &["start", &ids[0], "HEAD"]).unwrap();
         let w = trial(&start);
-        let t = call(root, &["test", "git", "rev-parse", "HEAD"]).unwrap();
+        let mut notifications = vec![];
+        let test = ["test", "git", "rev-parse", "HEAD"].map(String::from);
+        let t = forkrock::bisect::execute_with_progress(
+            root,
+            &test,
+            &AtomicBool::new(false),
+            |step, oid| notifications.push((step, oid.to_owned())),
+        )
+        .unwrap();
         assert!(t.contains("Paused without marking"));
         let head = git(&w, &["rev-parse", "HEAD"]);
+        assert_eq!(notifications, vec![(1, head.clone())]);
         assert!(t.contains(&head));
         let timed = call(
             root,
@@ -272,6 +282,76 @@ fn preserve_local_work_and_refuse_substitution() {
         let new = trial(&call(root, &["recover"]).unwrap());
         assert_ne!(new, w);
         assert!(moved.exists() && w.exists());
+    });
+}
+
+#[test]
+fn refuse_late_result_after_test_switches_head() {
+    isolated("refuse_late_result_after_test_switches_head", |root| {
+        let ids = history(root, 3);
+        let w = trial(&call(root, &["start", "HEAD~2", "HEAD"]).unwrap());
+        let before = git(&w, &["bisect", "log"]);
+        let err = call(root, &["run", "git", "checkout", "--detach", &ids[0]]).unwrap_err();
+        assert!(err.to_string().contains("HEAD changed"), "{err}");
+        assert_eq!(git(&w, &["rev-parse", "HEAD"]), ids[0]);
+        assert_eq!(git(&w, &["bisect", "log"]), before);
+        assert!(call(root, &["resume"]).is_err());
+        let fresh = trial(&call(root, &["recover"]).unwrap());
+        assert_ne!(fresh, w);
+        assert_eq!(git(&fresh, &["rev-parse", "HEAD"]), ids[1]);
+        assert!(w.exists());
+        assert!(result_oids(root).unwrap().is_empty());
+    });
+}
+
+#[test]
+fn preserve_changes_hidden_by_git_attributes() {
+    isolated("preserve_changes_hidden_by_git_attributes", |root| {
+        history(root, 1);
+        git(root, &["config", "core.autocrlf", "false"]);
+        git(
+            root,
+            &["config", "filter.mask.clean", "sed s/private/visible/g"],
+        );
+        fs::write(
+            root.join(".gitattributes"),
+            "id ident\nmasked filter=mask\n",
+        )
+        .unwrap();
+        fs::write(root.join("id"), "$Id$\n").unwrap();
+        fs::write(root.join("masked"), "visible\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "Attributes"]);
+        for i in 1..=4 {
+            fs::write(root.join("version.txt"), format!("v{i}\n")).unwrap();
+            git(root, &["commit", "-qam", "Version"]);
+        }
+        let w = trial(&call(root, &["start", "HEAD~4", "HEAD"]).unwrap());
+        let id = w.join("id");
+        let original = fs::read(&id).unwrap();
+        let edit = format!("$Id: {} $\n", "x".repeat(original.len() - 8));
+        assert_eq!(edit.len(), original.len());
+        fs::write(&id, &edit).unwrap();
+        assert!(git(&w, &["status", "--porcelain=v2", "--ignored"]).is_empty());
+        let err = call(root, &["good"]).unwrap_err();
+        assert!(err.to_string().contains("Checkout bytes"), "{err}");
+        assert_eq!(fs::read_to_string(&id).unwrap(), edit);
+        fs::write(&id, &original).unwrap();
+        call(root, &["good"]).unwrap();
+        let masked = w.join("masked");
+        fs::write(&masked, "private\n").unwrap();
+        assert!(git(&w, &["status", "--porcelain=v2", "--ignored"]).is_empty());
+        assert!(call(root, &["run", "git", "status"]).is_err());
+        call(root, &["reset"]).unwrap();
+        assert!(call(root, &["cleanup"]).is_err());
+        assert_eq!(fs::read(&masked).unwrap(), b"private\n");
+        fs::write(&masked, "visible\n").unwrap();
+        fs::write(&id, &edit).unwrap();
+        assert!(call(root, &["cleanup"]).is_err());
+        assert_eq!(fs::read_to_string(&id).unwrap(), edit);
+        fs::write(&id, &original).unwrap();
+        call(root, &["cleanup"]).unwrap();
+        assert!(!w.exists());
     });
 }
 

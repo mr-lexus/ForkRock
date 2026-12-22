@@ -1,10 +1,10 @@
 //! User-owned settings and review data. Each update locks, reloads and replaces one document.
 use crate::{repository::Repo, state_dir};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -50,12 +50,13 @@ pub fn hash(s: &[u8]) -> String {
 
 impl Profile {
     fn read(path: &Path) -> Result<Self> {
-        let file = match File::open(path) {
+        ensure!(!path.is_symlink(), "Refusing to read a linked profile");
+        let bytes = match fs::read(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        let p: Self = serde_json::from_reader(file)?;
+        let p: Self = serde_json::from_slice(&bytes).with_context(||format!("Invalid profile at {}. Keep the damaged file and inspect the adjacent .before-v1 backup before restoring.",path.display()))?;
         ensure!(
             p.schema <= 1,
             "Unsupported profile version. Update ForkRock first."
@@ -81,6 +82,22 @@ impl Profile {
             .open(path.with_extension("lock"))?;
         fs2::FileExt::try_lock_exclusive(&lock)?;
         let mut current = Self::read(path)?;
+        if current.schema == 0 && path.try_exists()? {
+            let previous = fs::read(path)?;
+            let backup = path.with_extension("before-v1");
+            if backup.try_exists()? {
+                ensure!(
+                    !backup.is_symlink() && fs::read(&backup)? == previous,
+                    "Different profile backup exists. Preserve it before migrating."
+                );
+            } else {
+                let mut copy =
+                    tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+                copy.write_all(&previous)?;
+                copy.as_file().sync_all()?;
+                copy.persist_noclobber(&backup)?;
+            }
+        }
         current.schema = 1;
         change(&mut current);
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
@@ -116,6 +133,31 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_upgrade_keeps_profile_and_rejects_unknown_versions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        let backup = path.with_extension("before-v1");
+        let original =
+            br#"{"keys":{"J":"j"},"draft":{"main":"draft"},"reviewed":{"old":{"note":"check"}}}"#;
+        fs::write(&path, original)?;
+        let p = Profile::update(&path, |p| p.light = true)?;
+        assert_eq!(fs::read(&backup)?, original);
+        assert_eq!(p.reviewed["old"].note, "check");
+        // Simulate exit after the backup became durable but before the replacement.
+        fs::write(&path, original)?;
+        let migrated = Profile::update(&path, |_| {})?;
+        assert_eq!(migrated.keys["J"], "j");
+        assert_eq!(migrated.draft["main"], "draft");
+        assert_eq!(migrated.schema, 1);
+        for data in [r#"{"schema":999}"#, "{", r#"{"schema":0,"light":true}"#] {
+            fs::write(&path, data)?;
+            assert!(Profile::update(&path, |_| {}).is_err());
+            assert_eq!(fs::read_to_string(&path)?, data);
+            assert_eq!(fs::read(&backup)?, original);
+        }
+        Ok(())
+    }
     #[test]
     fn concurrent_drafts_preserve_both() -> Result<()> {
         let dir = tempfile::tempdir()?;

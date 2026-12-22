@@ -153,14 +153,14 @@ body.zoom { overflow: hidden }
 .setup { border-block: 1px solid var(--line) }
 .setup .quiet { margin-top: 26px }
 .installer p { margin: 0; max-width: none; font-size: .98rem }
-#source h3 { margin: 22px 0 8px }
+.installer h3 { margin: 22px 0 8px }
 .command { margin-top: 18px; background: #090f17; border: 1px solid #293849; border-radius: 7px; padding: .8em 1em; gap: 10px }
 .command code { font: .9rem/1.6 var(--mono); color: var(--mint); overflow-wrap: anywhere; flex: 1; user-select: all }
 .command button { padding: .5em; color: #bfd0dc }
 .command button:hover { color: var(--mint) }
-#copied { color: var(--mint); font-size: .86rem }
-#assets a { margin: 8px 10px 0 0; font-size: .9rem; color: var(--mint); border-bottom: 1px solid #5ce1c443 }
-#assets a:hover { border-color: var(--mint) }
+#copied, #brew-copied { color: var(--mint); font-size: .86rem }
+#assets a, .formula { margin: 8px 10px 0 0; font-size: .9rem; color: var(--mint); border-bottom: 1px solid #5ce1c443 }
+#assets a:hover, .formula:hover { border-color: var(--mint) }
 .guide { padding-block: 80px 90px }
 .guide ol { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3,1fr); gap: 5%; margin-top: 46px; counter-reset: step }
 .guide li { display: flex; gap: 1.1em }

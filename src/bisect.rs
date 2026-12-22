@@ -6,10 +6,11 @@ use crate::git::git;
 use anyhow::{Context, Result, bail, ensure};
 use runner::Test;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs,
-    path::Path,
+    fs, io,
+    path::{Component, Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -59,6 +60,8 @@ struct Session {
     good: String,
     bad: String,
     head: String,
+    #[serde(default)]
+    checkout_digest: Option<String>,
     phase: Phase,
     steps: Vec<Step>,
     result: Vec<String>,
@@ -124,6 +127,13 @@ fn resolve(root: &Path, name: &str) -> Result<String> {
     Ok(oid)
 }
 
+pub fn endpoints(root: &Path, good: &str, bad: &str) -> Result<(String, String)> {
+    let good = resolve(root, good)?;
+    let bad = resolve(root, bad)?;
+    check_range(root, &good, &bad)?;
+    Ok((good, bad))
+}
+
 fn check_range(root: &Path, good: &str, bad: &str) -> Result<()> {
     ensure!(good != bad, "Good and bad must be different commits");
     ensure!(
@@ -135,7 +145,60 @@ fn check_range(root: &Path, good: &str, bad: &str) -> Result<()> {
     Ok(())
 }
 
-fn clean(cwd: &Path, removing: bool) -> Result<()> {
+// Git compares canonical blobs. A clean filter, ident or line-ending conversion
+// can hide edits to the actual checkout. Hash the bytes without running another
+// filter or reading files outside the checkout through links.
+fn hash_file(
+    cwd: &Path,
+    name: &[u8],
+    dirs: &mut BTreeSet<PathBuf>,
+    digest: &mut Sha256,
+) -> Result<()> {
+    #[cfg(unix)]
+    let relative = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(name))
+    };
+    #[cfg(windows)]
+    let relative = Path::new(std::str::from_utf8(name)?);
+    let mut path = cwd.to_owned();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            bail!("Unsafe path in bisect index")
+        };
+        path.push(name);
+        if parts.peek().is_some() && !dirs.contains(&path) {
+            store::regular(&path)?;
+            dirs.insert(path.clone());
+        }
+    }
+    let meta = path.symlink_metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        digest.update(meta.permissions().mode().to_le_bytes());
+    }
+    #[cfg(windows)]
+    digest.update([u8::from(meta.permissions().readonly())]);
+    if meta.is_symlink() {
+        digest.update(b"L");
+        digest.update(Sha256::digest(
+            fs::read_link(path)?.as_os_str().as_encoded_bytes(),
+        ));
+    } else {
+        ensure!(meta.is_file(), "Unexpected file type: {}", path.display());
+        #[cfg(windows)]
+        store::regular(&path)?;
+        digest.update(b"F");
+        let mut bytes = Sha256::new();
+        io::copy(&mut fs::File::open(path)?, &mut bytes)?;
+        digest.update(bytes.finalize());
+    }
+    Ok(())
+}
+
+fn clean(cwd: &Path, removing: bool) -> Result<String> {
     let args: &[&str] = if removing {
         &[
             "status",
@@ -159,25 +222,34 @@ fn clean(cwd: &Path, removing: bool) -> Result<()> {
         "Changes in {}. Preserve them before continuing",
         cwd.display()
     );
-    let entries = checked(cwd, &["ls-files", "-v", "-z"])?;
-    ensure!(
-        entries
-            .split(|b| *b == 0)
-            .all(|e| e.is_empty() || e.starts_with(b"H ")),
-        "Check sparse, unmerged or hidden index entries before continuing"
-    );
-    if removing {
-        let staged = checked(cwd, &["ls-files", "--stage", "-z"])?;
+    let entries = checked(cwd, &["ls-files", "--stage", "-v", "-z"])?;
+    let mut digest = Sha256::new();
+    digest.update(Sha256::digest(&entries));
+    let mut dirs = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let tab = entry
+            .iter()
+            .position(|b| *b == b'\t')
+            .context("Invalid index entry")?;
+        let (header, name) = (&entry[..tab], &entry[tab + 1..]);
         ensure!(
-            !staged.split(|b| *b == 0).any(|e| e.starts_with(b"160000 ")),
-            "Preserving worktree with submodules"
+            header.starts_with(b"H ") && header.ends_with(b" 0"),
+            "Check sparse, unmerged or hidden index entries before continuing"
         );
+        if header.starts_with(b"H 160000 ") {
+            ensure!(!removing, "Preserving worktree with submodules");
+            continue;
+        }
+        hash_file(cwd, name, &mut dirs, &mut digest)
+            .with_context(|| format!("Cannot verify tracked data in {}", cwd.display()))?;
+        if removing {
+            files.insert(name);
+        }
+    }
+    if removing {
         // Git's untracked-file listing may omit empty directories or paths
         // it cannot read. Never hand these to worktree remove unchecked.
-        let files = entries
-            .split(|b| *b == 0)
-            .filter_map(|e| e.strip_prefix(b"H "))
-            .collect::<BTreeSet<_>>();
         let mut dirs = vec![cwd.to_owned()];
         while let Some(dir) = dirs.pop() {
             let mut children = fs::read_dir(&dir)?.peekable();
@@ -215,7 +287,7 @@ fn clean(cwd: &Path, removing: bool) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 impl Session {
@@ -228,6 +300,7 @@ impl Session {
             good,
             head: bad.clone(),
             bad,
+            checkout_digest: None,
             phase: Phase::Starting,
             steps: vec![],
             result: vec![],
@@ -244,14 +317,30 @@ impl Session {
         )
         .with_context(|| format!("Check worktree registration at {}", path.display()))?;
         s.owner = store.ownership(&s)?.0;
-        store.save(&s)?;
         s.verify_head(store)?;
+        s.checkout_digest = Some(clean(&path, false)?);
+        store.save(&s)?;
         checked(
             &path,
             &["bisect", "start", "--no-checkout", &s.bad, &s.good, "--"],
         )?;
         s.reconcile(store)?;
         Ok(s)
+    }
+
+    fn unchanged(&self, path: &Path, removing: bool) -> Result<()> {
+        let expected = self.checkout_digest.as_ref().with_context(|| {
+            format!(
+                "Unverified checkout at {}. Preserve it and use recover",
+                path.display()
+            )
+        })?;
+        ensure!(
+            &clean(path, removing)? == expected,
+            "Checkout bytes or modes changed in {}. Preserve local work before continuing",
+            path.display()
+        );
+        Ok(())
     }
 
     fn verify_head(&self, store: &Store) -> Result<()> {
@@ -375,7 +464,7 @@ impl Session {
             actual == self.head || actual == *next,
             "Unexpected worktree HEAD"
         );
-        clean(&path, false)?;
+        self.unchanged(&path, false)?;
         if actual != *next {
             checked(
                 &path,
@@ -392,7 +481,7 @@ impl Session {
         }
         self.head.clone_from(next);
         self.verify_head(store)?;
-        clean(&path, false)?;
+        self.checkout_digest = Some(clean(&path, false)?);
         self.phase = Phase::Ready;
         store.save(self)
     }
@@ -409,7 +498,7 @@ impl Session {
             resolve(&path, "BISECT_HEAD")? == self.head,
             "Bisect candidate changed"
         );
-        clean(&path, false)
+        self.unchanged(&path, false)
     }
 
     fn mark(&mut self, store: &Store, vote: Vote) -> Result<()> {
@@ -512,7 +601,7 @@ impl Session {
             !reachable.is_empty(),
             "Unique detached HEAD. Save it on a branch first"
         );
-        clean(&path, true)?;
+        self.unchanged(&path, true)?;
         self.verify_head(store)?;
         output(
             command(root)
@@ -536,17 +625,21 @@ impl Session {
         args: &[String],
         auto: bool,
         cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize, &str),
     ) -> Result<String> {
         let test = Test::parse(args, &store.path(self))?;
         let mut report = String::new();
+        // Later iterations follow checkout(), which already verified the new
+        // candidate and read its tracked bytes. Do not scan it twice in a row.
+        self.ready(store)?;
         loop {
-            self.ready(store)?;
             if cancel.load(Ordering::Acquire) {
                 report.push_str("Cancelled before test\n");
                 break;
             }
             self.phase = Phase::Testing;
             store.save(self)?;
+            progress(self.steps.len() + 1, &self.head);
             let probe = test.run(&store.path(self), cancel)?;
             let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let entry = format!("Test {at} {} {}", self.head, probe.reason);
@@ -607,28 +700,39 @@ impl Session {
     }
 }
 
-/// Return the verified unique result for opening a History card. Skips can leave several candidates.
-pub fn result_oid(root: &Path) -> Result<Option<String>> {
+/// Return every possible first bad commit, including ambiguous results after Skip.
+pub fn result_oids(root: &Path) -> Result<Vec<String>> {
     let store = Store::open(root)?;
     let Some(s) = store.load()? else {
-        return Ok(None);
-    };
-    let [oid] = s.result.as_slice() else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if matches!(s.phase, Phase::Finished) {
         s.verify_head(&store)?;
         s.check_log(&store.path(&s))?;
     }
-    ensure!(
-        valid_oid(oid) && resolve(root, oid)? == *oid,
-        "Missing result commit"
-    );
-    Ok(Some(oid.clone()))
+    for oid in &s.result {
+        ensure!(resolve(root, oid)? == *oid, "Missing result commit {oid}");
+    }
+    Ok(s.result)
+}
+
+/// Open a History card directly only if there is exactly one result.
+pub fn result_oid(root: &Path) -> Result<Option<String>> {
+    let mut ids = result_oids(root)?;
+    Ok(if ids.len() == 1 { ids.pop() } else { None })
 }
 
 /// The caller confirms commands that write or execute code. A second call never restarts a test.
 pub fn execute(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<String> {
+    execute_with_progress(root, args, cancel, |_, _| {})
+}
+
+pub fn execute_with_progress(
+    root: &Path,
+    args: &[String],
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, &str),
+) -> Result<String> {
     let (verb, rest) = args.split_first().context("Expected bisect command")?;
     let store = Store::open(root)?;
     let read = matches!(verb.as_str(), "status" | "log");
@@ -638,9 +742,7 @@ pub fn execute(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<Stri
         let [good, bad] = rest else {
             bail!("Usage: bisect start GOOD BAD")
         };
-        let good = resolve(root, good)?;
-        let bad = resolve(root, bad)?;
-        check_range(root, &good, &bad)?;
+        let (good, bad) = endpoints(root, good, bad)?;
         let mut report = String::new();
         if let Some(previous) = saved {
             ensure!(
@@ -703,7 +805,7 @@ pub fn execute(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<Stri
         }
         "reset" => s.reset(&store)?,
         "cleanup" => return s.cleanup(root, &store),
-        "test" | "run" => report = s.test(&store, rest, verb == "run", cancel)?,
+        "test" | "run" => report = s.test(&store, rest, verb == "run", cancel, &mut progress)?,
         _ => bail!(
             "Expected start GOOD BAD, status, good, bad, skip, test, run, log, resume, recover, reset or cleanup"
         ),

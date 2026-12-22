@@ -260,3 +260,47 @@ fn merge_keeps_parents_and_first_parent_blame() {
     assert!(run(dir, &["compare-base", "feature", "main"]).contains("b"));
     assert!(run(dir, &["equivalent", &side, "main"]).contains("OID"));
 }
+
+#[test]
+fn octopus_patch_search_checks_all_parents_in_order() {
+    let t = setup();
+    let dir = t.path();
+    fs::write(dir.join("marker"), "origin\n").unwrap();
+    let base = commit(dir, "base");
+    let same_tree = git(dir, &["rev-parse", "HEAD^{tree}"]);
+    let sibling = git(
+        dir,
+        &["commit-tree", &same_tree, "-p", &base, "-m", "unchanged"],
+    );
+    fs::write(dir.join("marker"), "from-third-parent\n").unwrap();
+    let third = commit(dir, "third");
+    let merge = git(
+        dir,
+        &[
+            "commit-tree",
+            &same_tree,
+            "-p",
+            &base,
+            "-p",
+            &sibling,
+            "-p",
+            &third,
+            "-m",
+            "three parents",
+        ],
+    );
+    let found = search(
+        dir,
+        &format!("rev:{merge} is:merge removed:from-third-parent"),
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].oid, merge);
+    assert_eq!(found[0].source.as_deref(), Some(third.as_str()));
+    assert!(
+        search(
+            dir,
+            &format!("rev:{merge} is:merge added:from-third-parent")
+        )
+        .is_empty()
+    );
+}

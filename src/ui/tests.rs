@@ -18,6 +18,7 @@ fn screen(app: &mut App, w: u16, h: u16) -> Result<String> {
 fn edit_unicode_message_in_place() {
     use KeyCode::*;
     let mut e = Editor {
+        choice: 0,
         mode: Mode::Draft,
         text: "цвет\n火".into(),
         cursor: 0,
@@ -56,6 +57,11 @@ fn layout_navigation_and_late_disk_changes() -> Result<()> {
     app.place.focus = true;
     screen(&mut app, 80, 24)?;
     assert_eq!(app.areas.list.width, 0);
+    app.open_editor(Mode::Command, "wt-ad".into());
+    assert!(screen(&mut app, 120, 32)?.contains("wt-add"));
+    app.editor.as_mut().unwrap().complete();
+    assert_eq!(app.editor.take().unwrap().text, "wt-add ");
+    assert!(app.confirm.is_none());
     app.help();
     assert!(screen(&mut app, 120, 32)?.contains("Ctrl+O"));
     assert!(app.target().is_none());
@@ -93,6 +99,120 @@ fn ready(app: &mut App) -> Result<()> {
         app.tick()?;
         thread::sleep(Duration::from_millis(15));
     }
+    Ok(())
+}
+
+#[test]
+fn bisect_candidates_open_in_history_and_return() -> Result<()> {
+    // Keep the journal and linked checkout inside a disposable child profile.
+    let temp = tempfile::tempdir()?;
+    if std::env::var_os("FORKROCK_TEST_UI_BISECT").is_none() {
+        let mut child = Command::new(std::env::current_exe()?);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().to_uppercase().starts_with("GIT_") {
+                child.env_remove(key);
+            }
+        }
+        let status = child
+            .args([
+                "--exact",
+                "ui::tests::bisect_candidates_open_in_history_and_return",
+            ])
+            .env("FORKROCK_TEST_UI_BISECT", "1")
+            .env("FORKROCK_STATE_DIR", temp.path().join("profile"))
+            .env("HOME", temp.path())
+            .env("USERPROFILE", temp.path())
+            .env("GIT_CONFIG_GLOBAL", temp.path().join("empty-config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .current_dir(temp.path())
+            .status()?;
+        ensure!(status.success(), "Bisect navigation failed");
+        return Ok(());
+    }
+    let root = temp.path();
+    let git = |args: &[&str]| -> Result<String> {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(out.status.success(), "git {args:?} failed");
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    };
+    git(&["init", "--template=", "-q"])?;
+    let mut ids = Vec::new();
+    for msg in ["good", "unknown", "bad"] {
+        std::fs::write(root.join("tracked"), msg)?;
+        git(&["add", "tracked"])?;
+        git(&["commit", "-qm", msg])?;
+        ids.push(git(&["rev-parse", "HEAD"])?);
+    }
+    let run = |args: &[&str]| {
+        let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        bisect::execute(root, &args, &AtomicBool::new(false))
+    };
+    run(&["start", &ids[0], &ids[2]])?;
+    run(&["skip"])?;
+    let journal = run(&["log"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    app.tab(Tab::Bisect);
+    ready(&mut app)?;
+    app.command("bisect result")?;
+    ready(&mut app)?;
+    assert_eq!(app.place.tab, Tab::Page);
+    assert_eq!(app.preview.lines, [ids[2].clone(), ids[1].clone()]);
+    app.step(1);
+    app.enter()?;
+    ready(&mut app)?;
+    assert_eq!(app.place.tab, Tab::History);
+    assert_eq!(app.current_oid().as_ref(), Some(&ids[1]));
+    app.restore(true)?;
+    assert_eq!(app.place.cursor, 1);
+    app.restore(true)?;
+    ready(&mut app)?;
+    assert_eq!(app.place.tab, Tab::Bisect);
+    let double = |app: &mut App, x, y| -> Result<()> {
+        for _ in 0..2 {
+            app.mouse(event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })?;
+        }
+        Ok(())
+    };
+    screen(&mut app, 120, 32)?;
+    let index = app
+        .rows
+        .iter()
+        .position(|row| row.title == "result")
+        .unwrap();
+    let list = app.areas.list;
+    double(&mut app, list.x + 3, list.y + index as u16)?;
+    ready(&mut app)?;
+    assert!(screen(&mut app, 80, 24)?.contains("Possible first bad commits"));
+    let detail = app.areas.detail;
+    double(&mut app, detail.x + 8, detail.y)?;
+    ready(&mut app)?;
+    assert_eq!(app.place.tab, Tab::History);
+    assert_eq!(app.current_oid().as_ref(), Some(&ids[2]));
+    app.restore(true)?;
+    app.restore(true)?;
+    ready(&mut app)?;
+    assert_eq!(app.place.tab, Tab::Bisect);
+    assert_eq!(app.place.item, index);
+    assert_eq!(journal, run(&["log"])?);
+    assert_eq!(git(&["rev-parse", "HEAD"])?, ids[2]);
+    drop(app);
+    run(&["reset"])?;
+    run(&["cleanup"])?;
     Ok(())
 }
 

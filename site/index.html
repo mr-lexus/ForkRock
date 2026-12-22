@@ -123,14 +123,20 @@
         <div class="eyebrow"><svg><use href="#down"/></svg> Установка</div>
         <h2>Начните с Git.</h2>
         <p>ForkRock использует системный Git 2.45 или новее. Для локальной работы не нужны аккаунт и подключение к хостингу.</p>
-        <a class="quiet" href="https://github.com/mr-lexus/ForkRock/releases">Релизы на GitHub <svg><use href="#out"/></svg></a>
+        <a id="release-link" class="quiet" href="https://github.com/mr-lexus/ForkRock/releases">Релизы на GitHub <svg><use href="#out"/></svg></a>
       </div>
       <div class="installer">
         <p id="release-state" role="status">Статус сборок можно проверить на GitHub.</p>
         <div id="assets"></div>
+        <div id="brew" hidden>
+          <h3>Homebrew для macOS и Linux</h3>
+          <a class="formula" href="https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb">Посмотреть формулу ↗</a>
+          <div class="command"><code id="brew-command">brew install --formula mr-lexus/tap/forkrock</code><button id="copy-brew" aria-label="Скопировать команду Homebrew"><svg><use href="#copy-icon"/></svg></button></div>
+          <span id="brew-copied" role="status"></span>
+        </div>
         <div id="source">
           <h3>Сборка из исходников</h3>
-          <p id="source-info">Для сборки версии разработки нужны Rust 1.88 или новее, Cargo и инструменты сборки C/C++.</p>
+          <p id="source-info">Для сборки версии разработки нужны Rust 1.88 или новее, Cargo, CMake и инструменты сборки C/C++.</p>
           <div class="command"><code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --branch develop forkrock</code><button id="copy" title="Скопировать команду" aria-label="Скопировать команду"><svg><use href="#copy-icon"/></svg></button></div>
           <span id="copied" role="status"></span>
         </div>
@@ -148,6 +154,10 @@
         <a href="./changes.html">Снимок экрана Changes ↗</a>
         <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/install.md">Установка ↗</a>
         <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/interface.md">Управление ↗</a>
+        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/operations.md">Изменения и коммиты ↗</a>
+        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/history.md">История и поиск ↗</a>
+        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/bisect.md">Поиск регрессии ↗</a>
+        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/ai.md">Профили AI ↗</a>
       </div>
     </section>
   </main>

@@ -140,7 +140,8 @@ fn check_git() -> Result<String> {
     let version = String::from_utf8(output.stdout)?;
     ensure!(
         output.status.success() && supported(version.trim()),
-        "Git 2.45 or newer required"
+        "Git 2.45 or newer required. Detected {}",
+        version.trim()
     );
     Ok(version.trim().to_owned())
 }
@@ -315,7 +316,10 @@ fn run() -> Result<()> {
                 }
                 "bisect" => {
                     let repo = Repo::discover(&cwd)?;
-                    let result = bisect::execute(&repo.root, &tail, &cancel)?;
+                    let result =
+                        bisect::execute_with_progress(&repo.root, &tail, &cancel, |n, id| {
+                            eprintln!("Testing #{n} · {id}")
+                        })?;
                     println!("{}", clean(&result));
                 }
                 "worktrees" => {

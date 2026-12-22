@@ -28,8 +28,9 @@ use std::{
 };
 
 const TABS: [&str; 4] = ["Changes", "History", "Worktrees", "Bisect"];
-const BISECT_ACTIONS: [&str; 11] = [
-    "status", "start", "good", "bad", "skip", "run", "test", "log", "resume", "reset", "cleanup",
+const BISECT_ACTIONS: [&str; 12] = [
+    "status", "start", "good", "bad", "skip", "run", "test", "log", "result", "resume", "reset",
+    "cleanup",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -146,6 +147,7 @@ impl Mode {
     }
 }
 struct Editor {
+    choice: usize,
     mode: Mode,
     text: String,
     cursor: usize,
@@ -166,11 +168,13 @@ struct Suggestion {
 }
 enum Response {
     Suggestion(Suggestion),
+    Candidates(Vec<String>),
     Log(Vec<history::Entry>),
     Preview(Preview),
     Report(String),
 }
 struct Task {
+    progress: Option<mpsc::Receiver<String>>,
     rx: mpsc::Receiver<JobResult>,
     cancel: Arc<AtomicBool>,
     write: bool,
@@ -331,6 +335,9 @@ impl App {
             }
             Tab::Worktrees => "  Enter switch   Space W previous   :wt-add   :alias NAME   :pin",
             Tab::Bisect => "  Enter select   g good   b bad   s skip   R run   t test   o result",
+            Tab::Page if self.place.cmd == ["bisect", "result"] => {
+                "  j/k choose   Enter or double-click to open History   Ctrl+O back"
+            }
             Tab::Page => "  j/k scroll   / find   n next   Space b blame   Ctrl+O back",
         }
     }
@@ -579,7 +586,12 @@ impl App {
         thread::spawn(move || {
             let _ = tx.send(action(&c));
         });
-        self.busy = Some(Task { rx, cancel, write });
+        self.busy = Some(Task {
+            rx,
+            cancel,
+            write,
+            progress: None,
+        });
         self.dirty = true;
     }
     fn preview_now(&mut self) {
@@ -682,6 +694,12 @@ impl App {
     }
     fn tick(&mut self) -> Result<()> {
         if let Some(job) = &self.busy {
+            if let Some(updates) = &job.progress
+                && let Some(message) = updates.try_iter().last()
+            {
+                self.notice = message;
+                self.dirty = true;
+            }
             let result = job.rx.try_recv();
             if !matches!(result, Err(mpsc::TryRecvError::Empty)) {
                 self.busy = None;
@@ -690,6 +708,17 @@ impl App {
                 }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
+                    Response::Candidates(ids) => match ids.as_slice() {
+                        [] => bail!("No bisect result yet"),
+                        [oid] => self.inspect(vec!["show".into(), oid.clone()], 0),
+                        _ => {
+                            self.page(
+                                "Possible first bad commits · choose a candidate",
+                                &ids.join("\n"),
+                            );
+                            self.place.cmd = vec!["bisect".into(), "result".into()];
+                        }
+                    },
                     Response::Log(entries) => {
                         self.log = entries;
                         self.rows();
@@ -796,6 +825,7 @@ impl App {
 
     fn open_editor(&mut self, mode: Mode, text: String) {
         self.editor = Some(Editor {
+            choice: 0,
             mode,
             cursor: text.len(),
             text,
@@ -1083,7 +1113,7 @@ impl App {
                 })?;
                 self.rows();
             }
-            "bisect" if tail == "result" => self.result()?,
+            "bisect" if tail == "result" => self.result(),
             "quit" | "q" => self.quit = true,
             _ => {
                 let mut args = if verb == "groups" {
@@ -1177,8 +1207,13 @@ impl App {
         }
         self.request(args)
     }
-    fn request(&mut self, args: Vec<String>) -> Result<()> {
+    fn request(&mut self, mut args: Vec<String>) -> Result<()> {
         self.ws.validate()?;
+        if args.len() == 4 && args[0] == "bisect" && args[1] == "start" {
+            let (good, bad) = bisect::endpoints(&self.ws.repo.root, &args[2], &args[3])?;
+            args[2] = good;
+            args[3] = bad;
+        }
         let preview = crate::preview(&self.ws.repo, &args)?;
         self.confirm = Some(Confirmation {
             message: clean(&format!(
@@ -1237,13 +1272,20 @@ impl App {
             if args.get(1).is_some_and(|s| s == "cleanup") {
                 self.monitor.pause();
             }
+            let (tx, rx) = mpsc::channel();
             self.job(true, move |cancel| {
-                Ok(Response::Report(bisect::execute(
+                Ok(Response::Report(bisect::execute_with_progress(
                     &repo.root,
                     &args[1..],
                     cancel,
+                    |n, id| {
+                        let _ = tx.send(format!("Testing #{n} · {} · Esc to stop", short_id(id)));
+                    },
                 )?))
-            })
+            });
+            if let Some(job) = &mut self.busy {
+                job.progress = Some(rx);
+            }
         } else {
             if matches!(args[0].as_str(), "wt-remove" | "wt-move" | "wt-repair") {
                 self.monitor.pause();
@@ -1281,10 +1323,12 @@ impl App {
             Ok(Response::Preview(Preview::from(&title, &text)))
         })
     }
-    fn result(&mut self) -> Result<()> {
-        let oid = bisect::result_oid(&self.ws.repo.root)?.context("No unique result yet")?;
-        self.inspect(vec!["show".into(), oid], 0);
-        Ok(())
+    fn result(&mut self) {
+        let root = self.ws.repo.root.clone();
+        self.deferred = None;
+        self.job(false, move |_| {
+            Ok(Response::Candidates(bisect::result_oids(&root)?))
+        })
     }
     fn file(&mut self, verb: &str) -> Result<()> {
         let (path, source, line) = if self.place.tab == Tab::Page {
@@ -1421,6 +1465,7 @@ impl App {
     fn bisect(&mut self, action: &str) -> Result<()> {
         let args = vec!["bisect".to_string(), action.into()];
         match action {
+            "result" => self.result(),
             "log" | "status" => self.inspect(args, 0),
             "start" => {
                 ensure!(
@@ -1452,7 +1497,18 @@ impl App {
                 (7..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
                 "No commit on this line"
             );
-            self.inspect(vec!["show".into(), oid.into()], 0);
+            if self.place.cmd == ["bisect", "result"] {
+                let query = format!("rev:{oid}");
+                self.record();
+                self.place = Place {
+                    tab: Tab::History,
+                    query,
+                    ..Default::default()
+                };
+                self.populate();
+            } else {
+                self.inspect(vec!["show".into(), oid.into()], 0);
+            }
         } else {
             match self.target() {
                 Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
@@ -1569,6 +1625,11 @@ impl App {
         }
         if let Some(e) = &mut self.editor {
             match k.code {
+                Tab if e.mode == Mode::Command => e.complete(),
+                Down | Up if e.mode == Mode::Command => {
+                    let len = e.choices().len().max(1);
+                    e.choice = (e.choice + if k.code == Down { 1 } else { len - 1 }) % len;
+                }
                 Esc => self.save_editor(false)?,
                 Char('s') if ctrl && e.mode == Mode::Draft => self.save_editor(true)?,
                 Enter if e.mode == Mode::Draft => e.insert("\n"),
@@ -1580,7 +1641,10 @@ impl App {
                         self.save_editor(true)?
                     }
                 }
-                _ => e.edit(k.code, ctrl),
+                _ => {
+                    e.choice = 0;
+                    e.edit(k.code, ctrl)
+                }
             }
             return Ok(());
         }
@@ -1733,7 +1797,7 @@ impl App {
             }
             Char('g' | 'b' | 's' | 't' | 'R' | 'o') if self.place.tab == self::Tab::Bisect => {
                 match k.code {
-                    Char('o') => self.result()?,
+                    Char('o') => self.result(),
                     _ => self.bisect(match k.code {
                         Char('g') => "good",
                         Char('b') => "bad",
@@ -1773,6 +1837,14 @@ impl App {
 
     fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
         use MouseEventKind::*;
+        if let Some(e) = &mut self.editor
+            && matches!(m.kind, Down(MouseButton::Left))
+            && self.areas.choices.contains(Position::new(m.column, m.row))
+        {
+            e.choice = self.areas.first_choice + usize::from(m.row - self.areas.choices.y);
+            e.complete();
+            return Ok(());
+        }
         if self.confirm.is_some()
             || self.editor.is_some()
             || self.busy.as_ref().is_some_and(|j| j.write)
@@ -1860,6 +1932,7 @@ impl App {
             Event::Key(k) => self.key(screen, k)?,
             Event::Paste(text) => {
                 if let Some(e) = &mut self.editor {
+                    e.choice = 0;
                     e.insert(&clean(&text))
                 }
             }

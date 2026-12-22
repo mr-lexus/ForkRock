@@ -1,4 +1,93 @@
-use super::{Editor, KeyCode};
+use super::{Editor, KeyCode, Mode};
+
+const ACTIONS: &[(&str, &str)] = &[
+    ("changes", "Review files"),
+    ("history", "Inspect commits"),
+    ("worktrees", "Switch checkout"),
+    ("bisect", "Find the first bad commit"),
+    ("commit", "Write a message"),
+    ("help", "Keyboard and commands"),
+    ("search ", "History query"),
+    ("graph", "Toggle commit graph"),
+    ("parent ", "Merge parent number"),
+    ("more", "Load another page"),
+    ("queries", "Named and recent searches"),
+    ("save ", "Name this search"),
+    ("load ", "Run a named search"),
+    ("file ", "PATH [REV]"),
+    ("blame ", "PATH [REV]"),
+    ("lines ", "PATH FIRST LAST [REV]"),
+    ("versions ", "PATH [REV]"),
+    ("image ", "PATH [REV]"),
+    ("link ", "REMOTE ACTION"),
+    ("compare ", "A B"),
+    ("contains ", "OID"),
+    ("show ", "OID"),
+    ("why ", "PATH"),
+    ("stage ", "PATH"),
+    ("unstage ", "PATH"),
+    ("split", "Toggle split diff"),
+    ("discard ", "PATH"),
+    ("review ", "Decision"),
+    ("note", "Add review note"),
+    ("notes", "Review notes"),
+    ("since", "Changes since review"),
+    ("projects", "Open project list"),
+    ("open ", "Project name, path or number"),
+    ("project ", "Project tools"),
+    ("wt-add ", "DEST BASE [BRANCH]"),
+    ("wt-lock ", "PATH"),
+    ("wt-move ", "PATH DEST"),
+    ("wt-remove ", "PATH"),
+    ("op compare ", "DEST PATH"),
+    ("copy ", "DEST PATH staged|unstaged INDEX"),
+    ("move ", "DEST PATH staged|unstaged INDEX"),
+    ("drafts", "Saved commit messages"),
+    ("ai ", "PROFILE --model NAME"),
+    ("workflow", "Commit message rules"),
+    ("branch ", "NAME [BASE]"),
+    ("switch ", "BRANCH"),
+    ("tag ", "NAME [REV]"),
+    ("stash-list", "Show stashes"),
+    ("remote-list", "Show remotes"),
+    ("fetch ", "REMOTE"),
+    ("push ", "REMOTE REF [EXPECTED_OID]"),
+    ("merge ", "REV"),
+    ("rebase ", "REV"),
+    ("rebase-i ", "REV"),
+    ("cherry-pick ", "REV"),
+    ("revert ", "REV"),
+    ("conflict ", "PATH"),
+    ("resolve ", "PATH ours|theirs|manual|delete"),
+    ("recovery", "Operation journal"),
+    ("reflog", "Recent ref changes"),
+    ("theme", "Toggle theme"),
+    ("mouse", "Toggle mouse capture"),
+    ("keys", "Show custom bindings"),
+    ("map ", "KEY ACTION-KEY"),
+    ("refresh", "Reload Git state"),
+];
+
+impl Editor {
+    pub(super) fn choices(&self) -> Vec<(&'static str, &'static str)> {
+        if self.mode != Mode::Command || self.text.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        ACTIONS
+            .iter()
+            .copied()
+            .filter(|(cmd, _)| cmd.starts_with(&self.text))
+            .collect()
+    }
+
+    pub(super) fn complete(&mut self) {
+        if let Some((cmd, _)) = self.choices().get(self.choice) {
+            self.text = cmd.to_string();
+            self.cursor = self.text.len();
+            self.choice = 0;
+        }
+    }
+}
 
 impl Editor {
     pub(super) fn insert(&mut self, s: &str) {

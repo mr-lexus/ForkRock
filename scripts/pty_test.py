@@ -1,0 +1,236 @@
+"""Unix PTY regression test, Python 3.11+. No SSH, tmux or user configuration."""
+import argparse
+import codecs
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import runpy
+import select
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+# Use the same digest, target and metadata checks as the tmux scenario under -I.
+common = runpy.run_path(str(Path(__file__).with_name("terminal_test.py")))
+install, require = common["install"], common["require"]
+
+
+class Pane:
+    """Track only cursor addressing and clears used in our single-cell test data."""
+    sequence = re.compile(r"\x1b\[([?0-9;]*)([a-zA-Z])")
+
+    def __init__(self, master):
+        self.fd = master
+        self.decoder = codecs.getincrementaldecoder("utf-8")()
+        self.pending = ""
+        self.modes = {}
+        self.resize(132, 35)
+
+    def resize(self, cols, rows):
+        self.cols, self.rows = cols, rows
+        self.row, self.col = 0, 0
+        self.grid = [[" "] * cols for _ in range(rows)]
+        termios.tcsetwinsize(self.fd, (rows, cols))
+
+    def feed(self, chunk):
+        data = self.pending + self.decoder.decode(chunk)
+        self.pending = ""
+        i = 0
+        while i < len(data):
+            if data[i] == "\x1b":
+                match = self.sequence.match(data, i)
+                if not match:
+                    self.pending = data[i:]
+                    return
+                parameter, action = match.groups()
+                if action == "n" and parameter == "6":
+                    self.send(f"\x1b[{self.row + 1};{self.col + 1}R")
+                elif action in ("H", "f"):
+                    row, col = (parameter or "1;1").split(";")
+                    self.row, self.col = int(row) - 1, int(col) - 1
+                elif action == "J" and parameter == "2":
+                    self.grid = [[" "] * self.cols for _ in range(self.rows)]
+                elif parameter.startswith("?") and action in ("h", "l"):
+                    self.modes[parameter[1:]] = action == "h"
+                i = match.end()
+            else:
+                if self.row < self.rows and self.col < self.cols:
+                    self.grid[self.row][self.col] = data[i]
+                self.col += 1
+                i += 1
+
+    def send(self, keys):
+        data = keys.encode()
+        require(os.write(self.fd, data) == len(data), "Partial PTY input")
+
+    def wait(self, label, check):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if select.select([self.fd], [], [], 0.06)[0]:
+                self.feed(os.read(self.fd, 65536))
+            else:
+                rows = ["".join(row) for row in self.grid]
+                if check(rows):
+                    print("OK", label)
+                    return
+        raise RuntimeError(f"{label}: {[''.join(row).strip() for row in self.grid]!r}")
+
+    def contains(self, *words):
+        self.wait(" / ".join(words), lambda rows: all(word in "\n".join(rows) for word in words))
+
+    def split(self, percent):
+        col = self.cols * percent // 100
+        self.wait(f"divider {percent}% at column {col + 1}", lambda rows: rows[2][col - 1:col + 1] == "┐┌")
+
+
+def exercise(pane, state):
+    def width(expected):
+        profiles = [p for p in state.glob("*.json") if len(p.stem) == 64]
+        require(len(profiles) == 1, "Missing or ambiguous project profile")
+        require(json.loads(profiles[0].read_text())["widths"]["Changes"] == expected,
+                f"Expected saved Changes width {expected}%")
+
+    def mouse(button, x, y, release=False):
+        pane.send(f"\x1b[<{button};{x};{y}" + ("m" if release else "M"))
+
+    pane.contains("FORKROCK", "alpha.txt", "disk-change")
+    require(all(pane.modes.get(mode) for mode in ("1049", "1006", "1004", "2004")),
+            "Missing alternate screen, SGR mouse, focus or paste mode")
+    pane.split(38)
+    for key, expected in ((">", 43), ("<", 38), ("<", 33), ("=", 38)):
+        pane.send("\x17" + key)
+        pane.split(expected)
+        width(expected)
+
+    # Drag to 50%. Releasing over another tab must not navigate.
+    mouse(0, 51, 6)
+    mouse(32, 67, 6)
+    pane.split(50)
+    mouse(0, 20, 2, release=True)
+    pane.contains("alpha.txt", "disk-change")
+    width(50)
+    # Cancelling an unfinished drag must restore the last saved ratio.
+    for action in ("focus loss", "escape", "resize"):
+        mouse(0, 67, 6)
+        mouse(32, 80, 6)
+        pane.split(59)
+        if action == "resize":
+            pane.resize(120, 26)
+        else:
+            pane.send("\x1b[O" if action == "focus loss" else "\x1b")
+        pane.split(50)
+        mouse(0, 20, 2, release=True)
+        if action == "resize":
+            pane.resize(132, 35)
+            pane.split(50)
+        elif action == "focus loss":
+            pane.send("\x1b[I")
+        pane.contains("alpha.txt", "disk-change")
+        width(50)
+        print("OK drag cancelled on", action)
+
+    # Real SGR mouse events on the tab strip, then keyboard-only navigation.
+    for x, label in ((18, "Commits"), (32, "Checkouts"), (46, "cleanup"), (5, "alpha.txt")):
+        mouse(0, x, 2)
+        mouse(0, x, 2, release=True)
+        pane.contains(label)
+    pane.split(50)
+    pane.send(":mouse\r")
+    pane.wait("mouse off", lambda rows: pane.modes.get("1006") is False)
+    pane.send("\x17z")
+    pane.wait("full list", lambda rows: "alpha.txt" in rows[3] and "┐┌" not in rows[2])
+    pane.send("\x17z")
+    pane.split(50)
+    pane.send("\x17l\x17z")
+    pane.wait("full diff", lambda rows: "disk-change" in "\n".join(rows) and "┐┌" not in rows[2])
+    pane.send("\x17z\x17h")
+    pane.split(50)
+    pane.resize(86, 22)
+    pane.wait("narrow list", lambda rows: "alpha.txt" in rows[3] and "┐┌" not in rows[2])
+    pane.send("\x17l")
+    pane.contains("disk-change")
+    pane.send("\x17h")
+    pane.wait("narrow list restored", lambda rows: "alpha.txt" in rows[3] and "disk-change" not in "\n".join(rows))
+    pane.resize(132, 35)
+    pane.split(50)
+    # Pasted normal-mode keys are data. They cannot stage or exit.
+    pane.send("\x1b[200~sq\x1b[201~")
+    pane.send("2")
+    pane.contains("Commits", "history-tip")
+    pane.send("1")
+    pane.contains("alpha.txt", "disk-change")
+    pane.send(":mouse\r")
+    pane.wait("mouse on", lambda rows: pane.modes.get("1006") is True)
+    pane.send("q")
+    pane.wait("terminal controls restored", lambda rows: pane.modes.get("25") and
+              all(pane.modes.get(flag) is False for flag in ("1049", "1006", "1004", "2004")))
+
+
+def smoke(args, home):
+    version = install(args, home)
+    env = {
+        "HOME": str(home), "PATH": f"{home}/bin:{os.environ['PATH']}",
+        "FORKROCK_STATE_DIR": str(home / "state"), "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ALLOW_PROTOCOL": "file",
+        "GIT_TERMINAL_PROMPT": "0", "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8",
+    }
+    repo = home / "repo"
+    repo.mkdir()
+
+    def run(*cmd):
+        return subprocess.check_output(cmd, cwd=repo, env=env, timeout=15).strip()
+
+    require(run("forkrock", "--version") == f"forkrock {version}".encode(), "Wrong package version")
+    run("git", "init", "--template=", "-q", "-b", "main")
+    tracked = repo / "alpha.txt"
+    tracked.write_text("original\n")
+    run("git", "add", "alpha.txt")
+    run("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "history-tip")
+    tracked.write_text("disk-change\n")
+
+    def snapshot():
+        return (run("git", "rev-parse", "HEAD"), (repo / ".git/index").read_bytes(), tracked.read_bytes())
+
+    before = snapshot()
+    master, slave = pty.openpty()
+    try:
+        pane = Pane(master)
+        saved = termios.tcgetattr(slave)
+        launch = ("import os,sys; os.login_tty(int(sys.argv[1])); "
+                  "os.execlp('forkrock', 'forkrock', '--trust')")
+        child = subprocess.Popen([sys.executable, "-I", "-c", launch, str(slave)],
+                                 pass_fds=(slave,), cwd=repo, env=env)
+        try:
+            exercise(pane, home / "state")
+            require(child.wait(timeout=5) == 0, "Nonzero exit")
+            require(termios.tcgetattr(slave) == saved, "TTY flags were not restored")
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    finally:
+        os.close(slave)
+        os.close(master)
+    require(before == snapshot(), "HEAD, index or files changed")
+    print("OK termios, exit status, HEAD, index and file")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", help="Trusted tar.gz path or '-' for stdin")
+    parser.add_argument("--sha256", required=True, help="Expected tar.gz digest")
+    parser.add_argument("--revision", required=True, help="Expected full Git commit")
+    parser.add_argument("--run", help="Expected Actions run ID")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="fr-pty-") as home:
+        smoke(args, Path(home).resolve())
+
+
+if __name__ == "__main__":
+    main()

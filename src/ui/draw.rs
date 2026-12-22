@@ -17,6 +17,8 @@ pub(super) struct Areas {
     pub divider: Option<u16>,
     pub tabs: Rect,
     pub prompt: Rect,
+    pub choices: Rect,
+    pub first_choice: usize,
     /// Hit targets are offsets in Preview.lines, even when two revisions share a screen row.
     detail_rows: Vec<[Option<usize>; 2]>,
     gutter: Option<u16>,
@@ -354,11 +356,42 @@ impl App {
                 3
             };
             let popup = Rect::new(1, area.height - h - 1, area.width - 2, h);
+            let choices = editor.choices();
+            if !choices.is_empty() {
+                let count = choices.len().min(6).min(popup.y.saturating_sub(2) as usize);
+                let first = offset(editor.choice, choices.len(), count);
+                let menu = Rect::new(
+                    popup.x + 1,
+                    popup.y - count as u16,
+                    popup.width - 2,
+                    count as u16,
+                );
+                self.areas.choices = menu;
+                self.areas.first_choice = first;
+                frame.render_widget(Clear, menu);
+                for (i, (cmd, hint)) in choices.iter().enumerate().skip(first).take(count) {
+                    let active = editor.choice == i;
+                    let option = Line::from(vec![
+                        Span::styled(format!("  {cmd:<18}"), bold(p.accent)),
+                        Span::styled(*hint, style(p.fg)),
+                    ]);
+                    frame.render_widget(
+                        Paragraph::new(option).style(Style::new().bg(if active {
+                            p.select
+                        } else {
+                            p.panel
+                        })),
+                        row(menu, (i - first) as u16),
+                    );
+                }
+            }
             let title = format!(
                 " {} · {} ",
                 editor.mode.title(),
                 if editor.mode == Mode::Draft {
                     "Ctrl+S review  Esc save"
+                } else if !choices.is_empty() {
+                    "↑↓ choose  Tab fill  Enter run"
                 } else {
                     "Enter  Esc"
                 }

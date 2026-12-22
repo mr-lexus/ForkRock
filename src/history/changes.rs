@@ -260,47 +260,29 @@ impl Repo<'_> {
         patches: bool,
         copies: bool,
     ) -> Result<HashMap<String, Vec<Edge>>> {
-        let mut result = HashMap::new();
-        // One batch for ordinary commits. Ask for explicit parent pairs for merges:
-        // git log -m can omit a parent whose tree did not change.
-        for batch in commits.chunks(512) {
+        let mut result = HashMap::<String, Vec<Edge>>::new();
+        // Every input stream contains each commit at most once. Git accepts
+        // explicit parent pairs on stdin, so an unchanged merge side is still
+        // distinguishable from a missing parent, even for octopus merges.
+        let columns = commits
+            .iter()
+            .map(|c| c.parents.len())
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        for column in 0..columns {
             let mut input = String::new();
-            for c in batch {
+            for c in commits {
                 self.check()?;
-                if c.boundary {
+                if c.boundary || (column != 0 && column >= c.parents.len()) {
                     continue;
                 }
-                if c.parents.len() < 2 {
-                    input.push_str(c.id);
-                    input.push('\n');
-                } else {
-                    let mut edges = vec![];
-                    for p in &c.parents {
-                        let mut raw = vec![
-                            "diff-tree",
-                            "-r",
-                            "--no-commit-id",
-                            if copies { "-C" } else { "-M" },
-                        ];
-                        let mut patch = raw.clone();
-                        raw.extend(RAW);
-                        raw.extend([*p, c.id, "--"]);
-                        let mut changes = raw_list(
-                            &String::from_utf8(self.bytes(&raw)?)
-                                .context("Путь Git не в UTF-8. Неполная выдача")?,
-                        )?;
-                        if patches && !changes.is_empty() {
-                            patch.extend(PATCH);
-                            patch.extend([*p, c.id, "--"]);
-                            set_patches(&mut changes, &self.text(&patch)?)?;
-                        }
-                        edges.push(Edge {
-                            parent: Some(p.to_string()),
-                            changes,
-                        });
-                    }
-                    result.insert(c.id.to_owned(), edges);
+                input.push_str(c.id);
+                if c.parents.len() > 1 {
+                    input.push(' ');
+                    input.push_str(c.parents[column]);
                 }
+                input.push('\n');
             }
             if input.is_empty() {
                 continue;
@@ -348,19 +330,20 @@ impl Repo<'_> {
                     }
                 }
             }
-            for c in batch {
-                if let Some(changes) = files.remove(c.id) {
+            for c in commits {
+                if c.boundary || (column != 0 && column >= c.parents.len()) {
+                    continue;
+                }
+                let changes = files.remove(c.id).unwrap_or_default();
+                if !changes.is_empty() || c.parents.len() > 1 {
                     ensure!(
                         !patches || changes.iter().all(|f| !f.patch.is_empty()),
                         "Неполная выдача патчей Git"
                     );
-                    result.insert(
-                        c.id.to_owned(),
-                        vec![Edge {
-                            parent: c.parents.first().map(|s| s.to_string()),
-                            changes,
-                        }],
-                    );
+                    result.entry(c.id.to_owned()).or_default().push(Edge {
+                        parent: c.parents.get(column).map(|p| p.to_string()),
+                        changes,
+                    });
                 }
             }
         }
