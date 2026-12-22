@@ -13,6 +13,7 @@ const USAGE: &str = "ForkRock · terminal Git client
 Usage: forkrock [PATH]
        forkrock [--repo PATH] --trust project ACTION [ARGS...]
        forkrock [--repo PATH] --trust [--yes] link REMOTE ACTION [ARGS...]
+       forkrock [--repo PATH] --trust [--yes] image PATH [:disk|:index|REV]
        forkrock [--repo PATH] --trust ai PROFILE [OPTIONS]
        forkrock [--repo PATH] --trust --yes ai --approve HASH PROFILE [OPTIONS]
        forkrock ai login|logout|status chatgpt
@@ -82,6 +83,9 @@ fn open_preview(repo: &Repo) -> String {
     )
 }
 fn preview(repo: &Repo, args: &[String]) -> Result<String> {
+    if args[0] == "image" {
+        return forkrock::media::preview(repo, &args[1..]);
+    }
     if args[0] == "link" {
         return links::preview(repo, &args[1..]);
     }
@@ -259,6 +263,16 @@ fn run() -> Result<()> {
                             "Preview · no request sent\n{preview}\nAfter review, use --yes ai --approve {} followed by the same arguments.",
                             forkrock::profile::hash(preview.as_bytes())
                         );
+                    }
+                }
+                "image" => {
+                    ensure!(trusted, "Review the repository before using --trust");
+                    let repo = Repo::discover(&cwd)?;
+                    let info = forkrock::media::preview(&repo, &tail)?;
+                    if confirmed {
+                        println!("{}", clean(&forkrock::media::display(&repo, &tail, &info)?));
+                    } else {
+                        println!("{info}\nRepeat with --yes before image to open the viewer.")
                     }
                 }
                 "link" => {

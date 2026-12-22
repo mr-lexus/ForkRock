@@ -1200,7 +1200,11 @@ impl App {
             "State changed. Review again."
         );
         let repo = self.ws.repo.clone();
-        if args[0] == "link" {
+        if args[0] == "image" {
+            let report = screen
+                .suspend(|| forkrock::media::display(&repo, &args[1..], &confirmation.preview))?;
+            self.page("Image", &report);
+        } else if args[0] == "link" {
             let report = forkrock::links::execute(&repo, &args[1..], &confirmation.preview)?;
             self.page("Browser", &report);
         } else if args[0] == "open" {
