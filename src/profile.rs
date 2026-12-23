@@ -26,6 +26,18 @@ pub struct Profile {
     pub keys: BTreeMap<String, String>,
     /// Last successful choice for diverged branches, shared by linked worktrees.
     pub sync_preference: Option<SyncPreference>,
+    /// Fetch approval and freshness belong to one effective URL per remote.
+    pub fetch: BTreeMap<String, FetchPreference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FetchPreference {
+    pub fingerprint: String,
+    pub automatic: bool,
+    pub last_success: Option<u64>,
+    /// No-prune fetches keep obsolete refs. Do not treat them as current.
+    pub missing: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

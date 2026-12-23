@@ -39,12 +39,9 @@ pub(super) struct Journal {
 }
 
 impl Journal {
-    pub fn begin(root: &Path, op: &str) -> Result<Self> {
-        no_option(op)?;
-        ensure!(
-            op.chars().all(|c| c.is_ascii_alphabetic() || c == '-'),
-            "Unknown operation"
-        );
+    // Non-pruning background fetches serialize with writes in every worktree,
+    // without producing an operations snapshot every five minutes.
+    pub fn lock(root: &Path) -> Result<(PathBuf, File)> {
         let base = store(root)?;
         fs::create_dir_all(&base)?;
         #[cfg(unix)]
@@ -60,6 +57,16 @@ impl Journal {
             .open(base.join("active.lock"))?;
         fs2::FileExt::try_lock_exclusive(&lock)
             .context("Another ForkRock operation is active in this repository")?;
+        Ok((base, lock))
+    }
+
+    pub fn begin(root: &Path, op: &str) -> Result<Self> {
+        no_option(op)?;
+        ensure!(
+            op.chars().all(|c| c.is_ascii_alphabetic() || c == '-'),
+            "Unknown operation"
+        );
+        let (base, lock) = Self::lock(root)?;
         let dir = base.join(format!(
             "{}-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),

@@ -15,6 +15,7 @@ mod refs;
 mod selection;
 mod series;
 use journal::Journal;
+pub use refs::network::FetchSource;
 pub use selection::{CommitPlan, Pick, prepare_commit};
 
 pub fn help() -> &'static str {
