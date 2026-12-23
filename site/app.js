@@ -57,7 +57,36 @@ const pages = [
 
 let page = 0;
 const selected = pages.map(() => 0);
+// The sample starts with two tracked edits, a staged test and one new file.
+const picked = new Set(pages[0].filter(([status]) => status === "M"));
+const summary = $("#summary");
+const commit = $("#commit");
+
+function updateSelection() {
+  $("#label").textContent = "For commit · " + picked.size + "/" + pages[0].length;
+  commit.disabled = !picked.size || !summary.value.trim();
+}
+
+function showCommit() {
+  if (commit.disabled) return;
+  const files = pages[0].filter(file => picked.has(file));
+  const remaining = pages[0].filter(file => file[0] === "A" && !picked.has(file));
+  $("#filename").textContent = "Пример коммита · feat/routes";
+  details([
+    summary.value.trim(), "",
+    ...files.map(([, title]) => "+ " + title),
+    ...(remaining.length ? ["", "Remaining staged", ...remaining.map(([, title]) => "  " + title)] : []),
+    "", "Git не запускался.",
+  ]);
+}
+commit.addEventListener("click", showCommit);
+summary.addEventListener("input", () => {
+  updateSelection();
+  selectRow(selected[0]);
+});
+
 function details(lines) {
+  $("#code").scrollTo(0, 0);
   $("#code").replaceChildren(...lines.map((text) => {
     const row = document.createElement("span");
     row.textContent = text;
@@ -88,9 +117,11 @@ function showPage(index, focus = false) {
     tab.setAttribute("aria-selected", i === page);
     tab.tabIndex = i === page ? 0 : -1;
   });
-  const title = tabs[page].textContent.slice(2).trim();
-  $("#label").textContent = title + " · " + pages[page].length;
-  $("#rows").replaceChildren(...pages[page].map(([key, title], i) => {
+  $("#composer").hidden = page !== 0;
+  if (page === 0) updateSelection();
+  else $("#label").textContent = tabs[page].textContent.slice(2).trim() + " · " + pages[page].length;
+  $("#rows").replaceChildren(...pages[page].map((file, i) => {
+    const [key, title] = file;
     const button = document.createElement("button");
     const id = document.createElement("i");
     id.textContent = key;
@@ -98,7 +129,23 @@ function showPage(index, focus = false) {
     label.textContent = title;
     button.append(id, label);
     button.addEventListener("click", () => selectRow(i));
-    return button;
+    if (page !== 0) return button;
+    const row = document.createElement("div");
+    row.className = "file";
+    const pick = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = picked.has(file);
+    check.setAttribute("aria-label", "Включить " + title + " в пример коммита");
+    check.addEventListener("change", () => {
+      if (check.checked) picked.add(file);
+      else picked.delete(file);
+      updateSelection();
+      selectRow(i);
+    });
+    pick.append(check);
+    row.append(pick, button);
+    return row;
   }));
   selectRow(selected[page]);
   if (focus) tabs[page].focus({preventScroll: true});
@@ -114,7 +161,7 @@ function toggleSize() {
 }
 function showHelp() {
   $("#filename").textContent = "Справка";
-  details(["1–4   сменить вкладку", "← →   предыдущая / следующая", "↑ ↓   выбрать строку", "Esc   вернуться", "", "Это интерактивный пример.", "Все данные вымышлены.", "Команды Git не выполняются."]);
+  details(["1–4   сменить вкладку", "← →   предыдущая / следующая", "↑ ↓   выбрать строку", "x     отметить файл", "c     ввести заголовок", "Ctrl+S   показать пример коммита", "Esc   вернуться", "", "Команды Git не выполняются."]);
 }
 
 tabs.forEach((tab, i) => tab.addEventListener("click", () => showPage(i)));
@@ -125,6 +172,14 @@ $$("[data-demo]").forEach((el) => el.addEventListener("click", () => {
   demo.scrollIntoView({block: "center"});
 }));
 document.addEventListener("keydown", (event) => {
+  if (event.target === summary) {
+    if (event.key === "Escape") selectRow(selected[0], true);
+    else if (event.ctrlKey && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      showCommit();
+    }
+    return;
+  }
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === "Escape" && document.body.classList.contains("zoom")) {
     toggleSize();
@@ -141,6 +196,11 @@ document.addEventListener("keydown", (event) => {
   else if (event.key === "ArrowLeft") showPage(page - 1, true);
   else if (event.key === "ArrowDown" || event.key === "j") selectRow(selected[page] + 1, true);
   else if (event.key === "ArrowUp" || event.key === "k") selectRow(selected[page] - 1, true);
+  else if (page === 0 && event.key === "x") $$("#rows input")[selected[0]].click();
+  else if (page === 0 && event.key === "c") {
+    summary.focus();
+    summary.select();
+  }
   else if (event.key === "?") showHelp();
   else if (event.key === "Escape") selectRow(selected[page], true);
   else return;

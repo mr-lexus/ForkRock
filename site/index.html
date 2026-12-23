@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090f17">
-  <meta name="description" content="ForkRock — терминальный Git-клиент на Rust. Просмотр изменений, поиск по истории, рабочие копии и git bisect.">
+  <meta name="description" content="ForkRock — терминальный Git-клиент на Rust. Коммиты по файлам и строкам, значки Nerd Fonts, история, рабочие копии и git bisect.">
   <meta name="referrer" content="no-referrer">
   <title>ForkRock — Git в вашем терминале</title>
   <link rel="icon" type="image/svg+xml" href="./mark.svg">
@@ -18,6 +18,7 @@
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
     <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></symbol>
     <symbol id="git" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 6-12 2-12 9"/></symbol>
+    <symbol id="commit-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M2 12h5m10 0h5"/></symbol>
     <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
     <symbol id="keys" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"/></symbol>
     <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m8 0h8"/></symbol>
@@ -41,7 +42,7 @@
         <div class="intro">
           <div class="eyebrow"><svg><use href="#terminal"/></svg> Git-клиент на Rust</div>
           <h1>Git в вашем<br><em>терминале.</em></h1>
-          <p>Проверяйте правки, переключайтесь между рабочими копиями и находите коммит, после которого сломался тест.</p>
+          <p>Собирайте коммиты из нужных правок, переключайтесь между рабочими копиями и находите версию, в которой сломался тест.</p>
           <div class="actions">
             <a class="button" href="#install"><svg><use href="#down"/></svg>Установить</a>
             <a class="quiet" href="#guide">Как начать <svg><use href="#arrow"/></svg></a>
@@ -57,7 +58,7 @@
               <button id="enlarge" aria-label="Развернуть демонстрацию" title="Развернуть или свернуть" aria-pressed="false"><svg><use href="#expand"/></svg></button>
             </div>
             <div class="app">
-              <div class="project"><strong>FORKROCK</strong><span>atlas</span> / <b>feat/routes</b><span class="counts">I 1 &nbsp; D 2 &nbsp; ? 1</span></div>
+              <div class="project"><strong>FORKROCK</strong><span>atlas</span><b><svg aria-hidden="true"><use href="#git"/></svg>feat/routes</b><span class="counts">I 1 &nbsp; D 2 &nbsp; ? 1</span></div>
               <div class="tabs" role="tablist" aria-label="Режимы ForkRock">
                 <button role="tab" aria-selected="true" aria-controls="panes"><span>1</span> Changes</button>
                 <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>2</span> History</button>
@@ -65,13 +66,20 @@
                 <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>4</span> Bisect</button>
               </div>
               <div id="panes" role="tabpanel" aria-label="Пример проекта atlas">
-                <div class="pane files"><b class="pane-title" id="label">Changes · 4</b><div id="rows"></div></div>
+                <div class="pane files">
+                  <b class="pane-title" id="label">For commit</b>
+                  <div id="rows"></div>
+                  <div id="composer" hidden>
+                    <input id="summary" aria-label="Заголовок пробного коммита" maxlength="72" placeholder="Summary" value="Filter routes" autocomplete="off" spellcheck="false">
+                    <button id="commit" title="Показать пример коммита без запуска Git"><svg aria-hidden="true"><use href="#commit-icon"/></svg>Commit to feat/routes</button>
+                  </div>
+                </div>
                 <div class="pane diff"><b class="pane-title" id="filename">src/routes.rs</b><pre id="code" aria-live="polite"></pre></div>
               </div>
               <div class="status"><strong>NORMAL</strong><span id="hint">↑ ↓ выбор &nbsp; 1–4 вкладки</span><button id="help" aria-label="Справка по демонстрации">? help</button></div>
             </div>
           </section>
-          <div class="caption"><svg><use href="#keys"/></svg> Попробуйте клавиши <kbd>1</kbd>–<kbd>4</kbd> или нажмите на вкладку</div>
+          <div class="caption"><svg><use href="#keys"/></svg> Пример без запуска Git. Выберите файлы или вкладку <kbd>1</kbd>–<kbd>4</kbd></div>
         </div>
       </div>
     </section>
@@ -79,8 +87,8 @@
     <section class="shell tools" id="features" aria-label="Возможности">
       <article>
         <svg class="illustration" viewBox="0 0 48 40" aria-hidden="true"><path d="M5 8h19M5 19h13M5 30h19M34 14v12m-6-6h12"/><path class="fade" d="M3 3h42v34H3z"/></svg>
-        <h2>Коммиты по строкам</h2>
-        <p>Выберите нужные строки в diff. Остальные изменения останутся в рабочей папке.</p>
+        <h2>Коммиты по выбору</h2>
+        <p>Отметьте файлы или строки в режиме For commit. Правки, которые вы отдельно подготовили в Git, останутся в индексе.</p>
         <button data-demo="0">Открыть Changes <svg><use href="#arrow"/></svg></button>
       </article>
       <article>
@@ -123,6 +131,7 @@
         <div class="eyebrow"><svg><use href="#down"/></svg> Установка</div>
         <h2>Начните с Git.</h2>
         <p>ForkRock использует системный Git 2.45 или новее. Для локальной работы не нужны аккаунт и подключение к хостингу.</p>
+        <p>Для значков выберите в терминале шрифт <code>JetBrainsMono Nerd Font Mono</code>. Команда <code>:icons plain</code> включает текстовые обозначения. В узком окне ForkRock сокращает подписи, оставляя место для путей.</p>
         <a id="release-link" class="quiet" href="https://github.com/mr-lexus/ForkRock/releases">Релизы на GitHub <svg><use href="#out"/></svg></a>
       </div>
       <div class="installer">
@@ -146,9 +155,9 @@
     <section class="shell guide" id="guide">
       <h2>Первые шаги</h2>
       <ol>
-        <li><div><h3>Откройте проект</h3><p>Перейдите в папку вашего проекта и введите <code>forkrock</code>. Доверяйте только знакомым репозиториям. Git может запускать их фильтры и hooks.</p></div></li>
-        <li><div><h3>Посмотрите изменения</h3><p>Нажмите <kbd>1</kbd> и выберите файл. Перейдите к истории клавишей <kbd>2</kbd>. Откройте рабочие копии через <kbd>3</kbd>.</p></div></li>
-        <li><div><h3>Проверьте старую версию</h3><p>Откройте Bisect клавишей <kbd>4</kbd>. Перед запуском тестов проверьте код. Отдельная папка использует ваши системные права.</p></div></li>
+        <li><div><h3>Откройте проект</h3><p>В папке проекта введите <code>forkrock</code>. Доверяйте только знакомым репозиториям. Git может запускать их фильтры и hooks.</p><p>Выберите в верхней строке проект (<kbd>F2</kbd>), ветку (<kbd>F3</kbd>) или синхронизацию (<kbd>F4</kbd>).</p></div></li>
+        <li><div><h3>Соберите коммит</h3><p>В Changes отметьте файлы мышью или клавишей <kbd>x</kbd>. Для работы с индексом Git переключите режим клавишей <kbd>m</kbd>.</p><p>Нажмите <kbd>c</kbd>, введите заголовок и проверьте патч. Кнопка <code>Commit to …</code> или <kbd>Ctrl+S</kbd> сразу создаёт локальный коммит.</p></div></li>
+        <li><div><h3>Проверьте старую версию</h3><p>Откройте историю клавишей <kbd>2</kbd>, рабочие копии через <kbd>3</kbd> или Bisect через <kbd>4</kbd>.</p><p>Перед запуском тестов проверьте код. Отдельная папка использует ваши системные права.</p></div></li>
       </ol>
       <div id="manuals">
         <a href="./changes.html">Снимок экрана Changes ↗</a>
