@@ -263,6 +263,7 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
     print("OK termios, exit status, HEAD, index and file")
     commit_smoke(home, env, pane_type)
     commit_smoke(home, env, pane_type, mouse=True)
+    resolve_smoke(home, env, pane_type)
 
 
 def session(repo, env, pane_type, scenario, *, trusted=True):
@@ -428,6 +429,73 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
     require(git("ls-files", "--others") == extra.name.encode() and
             extra.read_bytes() == b"not selected\n", "Untracked file was modified or added")
     print(f"OK one {mode} commit, preserved staged and untracked files, termios and exit")
+
+
+def resolve_smoke(home, env, pane_type):
+    """Reopen an interrupted merge and finish only after reviewing the index."""
+    repo = home / "resolve-test"
+    repo.mkdir()
+    env = dict(env, FORKROCK_STATE_DIR=str(home / "resolve-state"), GIT_EDITOR="true")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, timeout=15).strip()
+
+    git("init", "--template=", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    target = repo / "path with spaces"
+
+    def commit(line):
+        target.write_text(line + "\n")
+        git("add", target.name)
+        git("commit", "-qm", line)
+        return git("rev-parse", "HEAD")
+
+    commit("base")
+    git("checkout", "-qb", "topic")
+    other = commit("from-topic")
+    git("checkout", "-q", "main")
+    own = commit("from-main")
+    merge = subprocess.run(["git", "merge", "--no-edit", "topic"], cwd=repo, env=env,
+                           capture_output=True, timeout=15)
+    require(merge.returncode == 1 and git("ls-files", "-u"), "No merge conflict")
+    original = target.read_bytes()
+
+    def resolve(pane):
+        pane.contains("Resolve", "merge", target.name, "from-main", "from-topic", "3 Both")
+        pane.click("3 Both")
+        pane.contains("Result", "from-main", "from-topic")
+        pane.click("Review & apply")
+        pane.contains("Apply selected blocks", "Y Confirm")
+        pane.send("\x1b")
+        pane.contains("Review & apply", "A Abort")
+        require(target.read_bytes() == original and git("ls-files", "-u"), "Preview wrote a file")
+        pane.send("\r")
+        pane.contains("Apply selected blocks", "Y Confirm")
+        pane.click("Y Confirm")
+        pane.contains("Conflicts cleared", "i Review index")
+        require(not git("ls-files", "-u") and git("rev-parse", "HEAD") == own, "Premature merge")
+        pane.quit()
+
+    def finish(pane):
+        pane.contains("Resolve", "merge", "i Review index")
+        pane.send("c")
+        pane.contains("review the current index first")
+        pane.click("i Review index")
+        pane.contains("Staged changes", "+from-topic", "c Continue")
+        pane.click("c Continue")
+        pane.contains("Continue with the entire reviewed index", "Y Confirm")
+        pane.send("Y")
+        pane.contains("Clean working tree", "For commit")
+        pane.quit()
+
+    session(repo, env, pane_type, resolve)
+    session(repo, env, pane_type, finish)
+    require(git("rev-parse", "HEAD^1") == own and git("rev-parse", "HEAD^2") == other,
+            "The reviewed merge did not keep both parents")
+    require(target.read_bytes() == b"from-main\nfrom-topic\n" and not git("status", "--porcelain"),
+            "Wrong merge result")
+    print("OK resolve preview, restart, index review and merge")
 
 
 def main():
