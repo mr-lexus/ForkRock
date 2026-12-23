@@ -26,6 +26,23 @@ fn count_or_tab_and_text_selection() -> Result<()> {
             .success()
     );
     let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    for (width, height) in [(40, 10), (80, 24), (132, 35)] {
+        let frame = screen(&mut app, width, height)?;
+        assert!(frame.contains("Actions"));
+        assert!(!frame.contains("Bisect") && !frame.contains("Find a regression"));
+    }
+    app.context_menu()?;
+    let menu = app.menu.as_ref().unwrap();
+    let action = menu
+        .items
+        .iter()
+        .position(|(label, _)| label.contains("Find a regression · Bisect"))
+        .unwrap();
+    app.choose_menu(action)?;
+    assert_eq!(app.place.tab, Tab::Bisect);
+    assert!(screen(&mut app, 80, 24)?.contains("Back"));
+    app.restore(true)?;
+    assert_eq!(app.place.tab, Tab::Changes);
     let now = Instant::now();
     app.page("sample", "火\té  слова\r\nsecond\r\nthird");
     assert!(app.digit('1', now));

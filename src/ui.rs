@@ -34,7 +34,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TABS: [&str; 4] = ["Changes", "History", "Worktrees", "Bisect"];
 const BISECT_ACTIONS: [&str; 12] = [
     "status", "start", "good", "bad", "skip", "run", "test", "log", "result", "resume", "reset",
     "cleanup",
@@ -50,9 +49,6 @@ enum Tab {
     Page,
 }
 impl Tab {
-    fn index(self) -> usize {
-        self as usize
-    }
     fn from_index(index: usize) -> Self {
         [Self::Changes, Self::History, Self::Worktrees, Self::Bisect][index.min(3)]
     }
@@ -729,7 +725,7 @@ impl App {
                 self.preview = Preview::from(
                     "ForkRock",
                     if self.place.tab == Tab::Changes {
-                        "No matching changes.\n\n2  Inspect history\n3  Open worktrees\n4  Find a regression"
+                        "No matching changes.\n\n2  Inspect history\n3  Open worktrees\nF4  Synchronize branch"
                     } else {
                         "No matches"
                     },
@@ -1620,7 +1616,7 @@ impl App {
             self.bad = e.oid
         }
         self.notice = format!(
-            "Good {}   Bad {}   ·  4 Bisect",
+            "Good {}   Bad {}   ·  Actions → Bisect  4",
             short_id(&self.good),
             short_id(&self.bad)
         );
@@ -1686,7 +1682,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 branches · F4 sync · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 branches · F4 sync · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
