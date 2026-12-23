@@ -5,6 +5,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("actions", "Context actions"),
     ("repos", "Choose a project"),
     ("branches", "Switch or create a branch"),
+    ("branch-list", "Manage local and remote branches · F6"),
     ("sync", "Synchronize current branch"),
     ("icons", "Nerd Fonts / text"),
     ("history", "Inspect commits"),

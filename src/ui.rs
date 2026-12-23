@@ -1,3 +1,4 @@
+mod branches;
 mod commit_files;
 mod draw;
 mod explorer;
@@ -47,6 +48,7 @@ enum Tab {
     Changes,
     History,
     Worktrees,
+    Branches,
     Bisect,
     Page,
 }
@@ -58,6 +60,7 @@ impl Tab {
 #[derive(Clone, Default)]
 struct Place {
     history: explorer::Browser,
+    scope: Option<branches::LogScope>,
     selected_oid: Option<String>,
     split: bool,
     history_limit: usize,
@@ -80,13 +83,16 @@ impl Place {
         let name = match self.tab {
             Tab::Changes => format!("{:?}", self.layer),
             Tab::History => {
-                if self.query.is_empty() {
+                if let Some(scope) = &self.scope {
+                    scope.title.clone()
+                } else if self.query.is_empty() {
                     "Commits".into()
                 } else {
                     self.query.clone()
                 }
             }
             Tab::Worktrees => "Checkouts".to_string(),
+            Tab::Branches => "Branches".into(),
             Tab::Bisect => "Bisect".into(),
             Tab::Page => "Details".into(),
         };
@@ -100,6 +106,7 @@ impl Place {
 
 #[derive(Clone)]
 enum Target {
+    Branch(Arc<branches::Branch>),
     File(Change),
     Commit(history::Entry),
     Tree(Worktree),
@@ -127,6 +134,7 @@ impl Preview {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    BranchName,
     Command,
     Search,
     Filter,
@@ -140,6 +148,7 @@ enum Mode {
 impl Mode {
     fn title(self) -> &'static str {
         match self {
+            Mode::BranchName => "Local branch name",
             Mode::Command => "Command",
             Mode::Search => "Search history",
             Mode::Filter => "Filter list",
@@ -174,6 +183,7 @@ struct Suggestion {
     text: String,
 }
 enum Response {
+    Branches(Vec<Arc<branches::Branch>>),
     CommitFiles(explorer::Listing),
     Candidates(Vec<String>),
     Log(Vec<history::Entry>),
@@ -209,6 +219,8 @@ impl<T> Drop for Task<T> {
 }
 
 struct App {
+    branches: Vec<Arc<branches::Branch>>,
+    branch_input: Option<branches::BranchInput>,
     menu: Option<Menu>,
     navigation: navigation::Pending,
     icons: bool,
@@ -301,6 +313,8 @@ impl App {
         let monitor = Monitor::start(&ws);
         let draft_key = draft_key(&ws);
         let mut app = Self {
+            branches: Vec::new(),
+            branch_input: None,
             menu: None,
             navigation: Default::default(),
             icons: selection::icons_enabled()?,
@@ -386,6 +400,9 @@ impl App {
                 }
             },
             Tab::Worktrees => "  Enter switch   Space W previous   :wt-add   :alias NAME   :pin",
+            Tab::Branches => {
+                "  Enter actions   / filter   n new   s switch   H history   C compare   F5 fetch"
+            }
             Tab::Bisect => "  Enter select   g good   b bad   s skip   R run   t test   o result",
             Tab::Page if self.place.cmd == ["bisect", "result"] => {
                 "  j/k choose   Enter or double-click to open History   Ctrl+O back"
@@ -445,6 +462,8 @@ impl App {
         self.monitor = Monitor::start(&ws);
         self.previous = Some(std::mem::replace(&mut self.ws, ws));
         self.profile = profile;
+        self.branches.clear();
+        self.branch_input = None;
         self.refresh_selection();
         self.log.clear();
         Ok(())
@@ -503,6 +522,7 @@ impl App {
     }
     fn rows(&mut self) {
         let rows: Vec<Row> = match self.place.tab {
+            Tab::Branches => self.branch_rows(),
             Tab::Changes => self
                 .ws
                 .status
@@ -612,6 +632,17 @@ impl App {
             return;
         }
         self.preview = Preview::default();
+        if self.place.tab == Tab::Branches {
+            if !self
+                .rows
+                .iter()
+                .any(|r| matches!(r.target, Target::Branch(_)))
+            {
+                self.rows.clear();
+            }
+            self.load_branches();
+            return;
+        }
         if self.place.tab == Tab::History {
             self.log.clear();
             self.rows.clear();
@@ -620,17 +651,29 @@ impl App {
                 return;
             }
             let query = self.place.query.clone();
+            let scope = self.place.scope.clone();
             let limit = self.place.history_limit.max(1000);
             let graph = self.place.graph;
             let root = self.ws.repo.root.clone();
             self.job(false, move |cancel| {
-                let mut entries = history::log(
-                    &root,
-                    &query,
-                    graph,
-                    if query.is_empty() { limit } else { usize::MAX },
-                    cancel,
-                )?;
+                let mut entries = if let Some(scope) = scope {
+                    history::tip_log(
+                        &root,
+                        &scope.tip,
+                        scope.exclude.as_deref(),
+                        limit,
+                        graph,
+                        cancel,
+                    )?
+                } else {
+                    history::log(
+                        &root,
+                        &query,
+                        graph,
+                        if query.is_empty() { limit } else { usize::MAX },
+                        cancel,
+                    )?
+                };
                 history::mark_publication(&root, &mut entries, cancel)?;
                 Ok(Response::Log(entries))
             });
@@ -664,6 +707,7 @@ impl App {
         let repo = self.ws.repo.clone();
         let layer = self.place.layer;
         match self.target() {
+            Some(Target::Branch(_)) => {}
             Some(Target::File(change)) => {
                 self.stamp = Some(file_stamp(&repo, &change));
                 self.job(false, move |_| {
@@ -778,6 +822,7 @@ impl App {
                 }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
+                    Response::Branches(branches) => self.install_branches(branches),
                     Response::CommitFiles(listing) => self.show_commit_files(listing),
                     Response::Candidates(ids) => match ids.as_slice() {
                         [] => bail!("No bisect result yet"),
@@ -874,7 +919,9 @@ impl App {
                             }
                             self.place.anchor = None;
                             self.soon();
-                        } else if head && self.place.tab == Tab::History {
+                        } else if (head && self.place.tab == Tab::History)
+                            || self.place.tab == Tab::Branches
+                        {
                             self.place.selected_oid = self.current_oid();
                             self.populate()
                         }
@@ -1036,6 +1083,7 @@ impl App {
             return Ok(());
         }
         match mode {
+            Mode::BranchName => self.submit_branch_name(text.trim())?,
             Mode::Command => self.command(text.trim())?,
             Mode::Filter
                 if self.place.tab == Tab::History && self.history_panel() == Panel::Files =>
@@ -1108,6 +1156,7 @@ impl App {
             "changes" => self.tab(Tab::Changes),
             "repos" => self.projects_menu()?,
             "branches" => self.branches_menu()?,
+            "branch-list" => self.tab(Tab::Branches),
             "sync" => self.sync_menu()?,
             "icons" => self.set_icons(tail)?,
             "actions" => self.context_menu()?,
@@ -1705,6 +1754,7 @@ impl App {
             }
         } else {
             match self.target() {
+                Some(Target::Branch(_)) => self.branch_actions()?,
                 Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
                 Some(Target::Bisect(cmd)) => self.bisect(cmd)?,
                 _ if self.place.tab == Tab::History && self.history_panel() == Panel::Files => {
@@ -1725,7 +1775,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 branches · F4 sync · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
@@ -2018,6 +2068,10 @@ impl App {
             Char('q') => self.quit = true,
             F(2) => self.projects_menu()?,
             F(3) => self.branches_menu()?,
+            F(6) => self.tab(self::Tab::Branches),
+            Char('n' | 's' | 'H' | 'C') if self.place.tab == self::Tab::Branches => {
+                self.branch_key(k.code)?
+            }
             F(4) => self.sync_menu()?,
             F(10) | Char(';') => self.context_menu()?,
             Char('m') if self.place.tab == self::Tab::Changes => self.change_mode(),

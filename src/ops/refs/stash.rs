@@ -36,7 +36,16 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
         }
         ensure!(args.last() != Some(&"--"), "Missing stash paths");
         j.dirty(root)?;
-        bytes(root, &args)?;
+        // A whole-tree stash -u uses a magic root pathspec internally. Forcing
+        // literal pathspecs here makes Git record untracked files but leave them
+        // on disk. Keep literal handling whenever the caller supplied paths.
+        if !files && args.contains(&"--include-untracked") {
+            let mut cmd = git(root);
+            cmd.args(&args);
+            check(run(cmd, None)?, "stash")?;
+        } else {
+            bytes(root, &args)?;
+        }
         let new = entries(root)?;
         ensure!(
             new.len() == old.len() + 1 && new[1..] == old,

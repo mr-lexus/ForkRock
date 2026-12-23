@@ -174,12 +174,7 @@ impl App {
                 let label = format!("{} → HEAD · {}", short_id(&from), short_id(&to));
                 self.show_range_files(from, to, label);
             }
-            HistoryAction::Branch(oid) => {
-                self.open_editor(Mode::Command, format!("branch  {oid}"));
-                if let Some(editor) = self.editor.as_mut() {
-                    editor.cursor = "branch ".len();
-                }
-            }
+            HistoryAction::Branch(oid) => self.new_branch_from(oid),
             HistoryAction::Inspect(args) => self.inspect(args, 0),
             HistoryAction::Mark(oid, good) => {
                 ensure!(

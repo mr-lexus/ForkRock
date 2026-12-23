@@ -25,6 +25,7 @@ pub(super) enum Sync {
 pub(super) enum Pending {
     #[default]
     None,
+    Branch(branches::FollowUp),
     Pull(Arc<Upstream>),
     Publish {
         branch: String,
@@ -42,7 +43,7 @@ pub(super) struct Upstream {
     destination: String,
 }
 
-fn git_text(repo: &Repo, args: &[&str]) -> Result<String> {
+pub(super) fn git_text(repo: &Repo, args: &[&str]) -> Result<String> {
     let output = forkrock::repository::output(&repo.root, args)?;
     String::from_utf8(output).context("Git names must be valid UTF-8 for this action")
 }
@@ -155,8 +156,12 @@ impl App {
         ensure!(!self.ws.repo.bare, "Open a worktree to switch branches");
         let mut items = vec![
             (
+                format!("{}Manage local and remote branches  F6", self.icon("  ")),
+                Action::Tab(Tab::Branches),
+            ),
+            (
                 format!("{}New branch from HEAD…", self.icon("  ")),
-                Action::Input(Mode::Command, "branch ".into()),
+                Action::Branch(branches::BranchAction::New),
             ),
             (
                 format!("{}Compare with current branch…", self.icon("  ")),
@@ -239,7 +244,7 @@ impl App {
         Ok(())
     }
 
-    fn switch_branch(&mut self, name: String) -> Result<()> {
+    pub(super) fn switch_branch(&mut self, name: String) -> Result<()> {
         self.ws.validate()?;
         if self.ws.status.branch == name {
             self.tab(Tab::Changes);
@@ -257,11 +262,11 @@ impl App {
                             self.icon("  "),
                             plain_text(&name)
                         ),
-                        Action::Run(vec!["switch".into(), name]),
+                        Action::Run(vec!["switch".into(), name.clone()]),
                     ),
                     (
-                        format!("{}Stash edits and untracked files first", self.icon("  ")),
-                        Action::Run(vec!["stash-push".into(), "untracked".into()]),
+                        format!("{}Leave edits here · stash, then switch", self.icon("  ")),
+                        Action::Branch(branches::BranchAction::Leave(name)),
                     ),
                     (
                         format!("{}Open another worktree", self.icon("  ")),
@@ -566,6 +571,7 @@ impl App {
             return Ok(());
         }
         match pending {
+            Pending::Branch(next) => self.follow_branch(next, args)?,
             Pending::Pull(target) => {
                 self.reload_navigation()?;
                 let status = &self.ws.status;
@@ -628,7 +634,9 @@ impl App {
                 "switch" => {
                     self.reload_navigation()?;
                     self.tab(Tab::Changes);
+                    self.switched_branch()?;
                 }
+                "branch-rename" | "branch-delete" => self.branch_updated(args)?,
                 _ => {}
             },
         }
@@ -687,6 +695,90 @@ mod tests {
         assert_eq!(crate::preview(&app.ws.repo, &prompt.args)?, prompt.preview);
         ops::execute(&app.ws.repo.root, &prompt.args)?;
         app.after_navigation(&prompt.args, true)
+    }
+
+    #[test]
+    fn branch_panel_history_and_preserved_stash() -> Result<()> {
+        if !crate::ui::tests::isolated_ui_test(
+            "ui::navigation::tests::branch_panel_history_and_preserved_stash",
+        )? {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        git(root, &["init", "-b", "main"])?;
+        git(root, &["config", "user.name", "Test"])?;
+        git(root, &["config", "user.email", "user@example.invalid"])?;
+        git(root, &["commit", "--allow-empty", "-m", "base"])?;
+        git(root, &["branch", "topic"])?;
+        git(root, &["remote", "add", "origin", "."])?;
+        git(root, &["update-ref", "refs/remotes/origin/review", "HEAD"])?;
+        git(
+            root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/review",
+            ],
+        )?;
+        git(root, &["commit", "--allow-empty", "-m", "main only"])?;
+        let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+        app.tab(Tab::Branches);
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.rows.is_empty() && Instant::now() < until {
+            app.tick()?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.rows.len(), 3);
+        assert_eq!(app.rows[0].title, "main");
+        let wide = crate::ui::tests::screen(&mut app, 130, 30)?;
+        for label in [
+            "Branches",
+            "Current",
+            "origin/review",
+            "View history",
+            "Compare with",
+        ] {
+            assert!(wide.contains(label), "{label}: {wide}");
+        }
+        for width in 40..86 {
+            let frame = crate::ui::tests::screen(&mut app, width, 12)?;
+            assert!(frame.contains("Actions"), "width {width}");
+        }
+        app.place.item = 1;
+        app.branch_key(KeyCode::Char('H'))?;
+        let spec = app.place.scope.as_ref().unwrap();
+        assert_eq!(spec.title, "topic");
+        assert_eq!(
+            history::tip_log(root, &spec.tip, None, 1, false, &AtomicBool::new(false))?[0].title,
+            "base"
+        );
+        assert_eq!(git(root, &["branch", "--show-current"])?, "main");
+        std::fs::write(root.join("note"), "staged")?;
+        git(root, &["add", "note"])?;
+        std::fs::write(root.join("note"), "disk")?;
+        std::fs::write(root.join("other"), "new")?;
+        app.reload_navigation()?;
+        app.switch_branch("topic".into())?;
+        app.choose_menu(1)?;
+        apply(&mut app, "stash-push")?;
+        apply(&mut app, "switch")?;
+        let saved = app.profile.branch_stashes["main"][0].clone();
+        assert!(!root.join("note").exists());
+        std::fs::write(root.join("third"), "unrelated")?;
+        git(root, &["stash", "push", "-u"])?;
+        app.reload_navigation()?;
+        app.switch_branch("main".into())?;
+        apply(&mut app, "switch")?;
+        app.choose_menu(0)?;
+        assert_eq!(app.confirm.as_ref().unwrap().args[1], saved);
+        apply(&mut app, "stash-apply")?;
+        assert_eq!(git(root, &["show", ":note"])?, "staged");
+        assert_eq!(std::fs::read_to_string(root.join("note"))?, "disk");
+        assert_eq!(std::fs::read_to_string(root.join("other"))?, "new");
+        assert!(!root.join("third").exists());
+        assert_eq!(git(root, &["stash", "list"])?.lines().count(), 2);
+        Ok(())
     }
 
     #[test]

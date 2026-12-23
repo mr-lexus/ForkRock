@@ -2,7 +2,7 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 use std::process::Command;
 
-fn screen(app: &mut App, w: u16, h: u16) -> Result<String> {
+pub(super) fn screen(app: &mut App, w: u16, h: u16) -> Result<String> {
     let mut term = Terminal::new(TestBackend::new(w, h))?;
     term.draw(|frame| app.draw(frame))?;
     Ok(term

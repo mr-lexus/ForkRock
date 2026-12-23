@@ -750,6 +750,16 @@ impl Repo<'_> {
     }
 
     pub fn search(&self, input: &str, graph: bool, limit: usize) -> Result<Vec<Entry>> {
+        self.search_scoped(input, graph, limit, None)
+    }
+
+    pub(super) fn search_scoped(
+        &self,
+        input: &str,
+        graph: bool,
+        limit: usize,
+        range: Option<(&str, Option<&str>)>,
+    ) -> Result<Vec<Entry>> {
         let query = parse(input)?;
         self.check()?;
         if limit == 0 {
@@ -775,7 +785,20 @@ impl Repo<'_> {
             None
         };
         for terms in &query.clauses {
-            let scope = self.scope(terms, query.all, &trees)?;
+            let scope = if let Some((tip, exclude)) = range {
+                Scope {
+                    roots: BTreeSet::from([self.resolve(tip)?]),
+                    exclude: exclude
+                        .map(|oid| self.resolve(oid))
+                        .transpose()?
+                        .into_iter()
+                        .collect(),
+                    history: true,
+                    ..Default::default()
+                }
+            } else {
+                self.scope(terms, query.all, &trees)?
+            };
             if scope.local {
                 let all_trees = terms.iter().any(|t| t.field == "wt");
                 let dirs = if all_trees {
