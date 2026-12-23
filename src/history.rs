@@ -8,7 +8,10 @@ mod search;
 use crate::{git::git, repository::clean};
 use anyhow::{Context, Result, bail, ensure};
 use command_group::CommandGroup;
-pub use commit::{CommitFile, commit_files};
+pub use commit::{
+    CommitFile, CommitView, Publication, browse_commits, commit_files, mark_publication,
+    range_files,
+};
 pub use query::{Query, parse};
 use std::{
     io::{Read, Write},
@@ -22,6 +25,7 @@ use std::{
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
     pub oid: String,
+    pub publication: Option<Publication>,
     pub title: String,
     pub detail: String,
     pub graph: String,

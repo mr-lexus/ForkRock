@@ -954,6 +954,7 @@ impl Repo<'_> {
                             c.time,
                             Entry {
                                 oid: c.id.into(),
+                                publication: None,
                                 title: label(c.title),
                                 detail,
                                 graph: prefix,
