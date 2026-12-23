@@ -1,5 +1,7 @@
+mod desktop;
 mod split;
 use super::*;
+pub(super) use desktop::file_icon;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -16,6 +18,12 @@ pub(super) struct Areas {
     pub top: usize,
     pub divider: Option<u16>,
     pub tabs: Rect,
+    pub buttons: Vec<(Rect, Action)>,
+    pub menu: Rect,
+    pub menu_first: usize,
+    pub review_ready: bool,
+    pub draft_field: Rect,
+    pub draft_first: usize,
     pub prompt: Rect,
     pub choices: Rect,
     pub first_choice: usize,
@@ -81,6 +89,78 @@ fn bold(c: Color) -> Style {
 fn row(area: Rect, y: u16) -> Rect {
     Rect::new(area.x, area.y + y, area.width, 1)
 }
+// Store the source line start along with each visual row so continuations
+// keep the diff colour. Byte offsets also let long reviews scroll past 64K.
+pub(super) fn wrap_rows(text: &str, width: usize) -> Vec<(usize, std::ops::Range<usize>)> {
+    let mut rows = Vec::new();
+    let mut base = 0;
+    for line in text.split('\n') {
+        let mut start = 0;
+        let mut len = 0;
+        for (i, c) in line.char_indices() {
+            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if len > 0 && len + w > width {
+                rows.push((base, base + start..base + i));
+                start = i;
+                len = 0;
+            }
+            len += w;
+        }
+        rows.push((base, base + start..base + line.len()));
+        base += line.len() + 1;
+    }
+    rows
+}
+pub(super) fn trust_prompt(frame: &mut Frame, path: &str) -> (Rect, Rect) {
+    let area = frame.area();
+    let p = Palette::new(false);
+    let width = area.width.saturating_sub(4).min(100);
+    let inner = width.saturating_sub(4) as usize;
+    let text = format!(
+        "{path}\n\nGit filters and hooks in this project can run code with your permissions.\nTrust this repository and its linked worktrees for this session?"
+    );
+    let wrapped = wrap_rows(&text, inner);
+    let needed = wrapped.len() + 6;
+    frame.render_widget(Block::default().style(style(p.fg).bg(p.bg)), area);
+    if width < 36 || needed > area.height as usize {
+        frame.render_widget(
+            Paragraph::new("ForkRock · enlarge terminal to review this repository · Esc exit")
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+        return (Rect::default(), Rect::default());
+    }
+    let h = needed as u16;
+    let panel = Rect::new((area.width - width) / 2, (area.height - h) / 2, width, h);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" ForkRock · Open repository ")
+            .border_style(bold(p.accent))
+            .style(style(p.fg).bg(p.panel)),
+        panel,
+    );
+    frame.render_widget(
+        Paragraph::new(
+            wrapped
+                .into_iter()
+                .map(|(_, r)| Line::from(&text[r]))
+                .collect::<Vec<_>>(),
+        ),
+        Rect::new(panel.x + 2, panel.y + 2, width - 4, h - 6),
+    );
+    let trust = Rect::new(panel.x + 2, panel.bottom() - 3, 20, 1);
+    let exit = Rect::new(trust.right() + 1, trust.y, 11, 1);
+    frame.render_widget(
+        Paragraph::new(" [Y] Trust and open ").style(bold(p.bg).bg(p.accent)),
+        trust,
+    );
+    frame.render_widget(
+        Paragraph::new(" [Esc] Exit").style(style(p.fg).bg(p.select)),
+        exit,
+    );
+    (trust, exit)
+}
 fn plain(s: &str) -> String {
     clean(s).replace(['\n', '\t'], " ")
 }
@@ -115,50 +195,7 @@ impl App {
             );
             return;
         }
-        let repo = &self.ws.repo;
-        let state = &self.ws.status;
-        let short = repo.root.file_name().unwrap_or_default().to_string_lossy();
-        let (a, b, c) = state.counts();
-        let branch = if state.branch == "(detached)" {
-            format!("detached {}", short_id(&state.oid))
-        } else {
-            plain(&state.branch)
-        };
-        let title = Line::from(vec![
-            Span::styled(" FORKROCK ", bold(p.bg).bg(p.accent)),
-            Span::styled(format!("  {}  /  ", plain(&short)), bold(p.fg)),
-            Span::styled(branch, bold(p.accent)),
-            Span::styled(
-                format!("   {}  {}    ", plain(&state.upstream), plain(&state.delta)),
-                style(p.muted),
-            ),
-            Span::styled(format!("I {a}   D {b}   ? {c}  "), style(p.fg)),
-            Span::styled(repo.operation().unwrap_or(""), bold(p.bad)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(title).style(style(p.fg).bg(p.panel)),
-            row(area, 0),
-        );
-        self.areas.tabs = row(area, 1);
-        let mut tabs = Vec::new();
-        for (i, name) in TABS.iter().enumerate() {
-            let selected = self.place.tab.index() == i;
-            tabs.push(Span::styled(
-                format!(" {} {:<10}", i + 1, name),
-                if selected {
-                    bold(p.accent).bg(p.select)
-                } else {
-                    style(p.muted)
-                },
-            ));
-        }
-        if self.place.graph {
-            tabs.push(Span::styled("  graph ", style(p.good)))
-        }
-        if self.busy.is_some() {
-            tabs.push(Span::styled("  Working · Esc stops", bold(p.accent)))
-        }
-        frame.render_widget(Paragraph::new(Line::from(tabs)), row(area, 1));
+        self.toolbar(frame, area, &p);
         let body = Rect::new(0, 2, area.width, area.height - 4);
         let only_detail = self.place.tab == Tab::Page
             || (self.place.focus && (body.width < 98 || self.place.zoom));
@@ -178,11 +215,35 @@ impl App {
                     format!(" {} · {} ", self.place.caption(), self.rows.len()),
                     bold(p.fg),
                 ));
-            let list = Rect::new(0, 2, split, body.height);
+            let mut list = Rect::new(0, 2, split, body.height);
+            if self.place.tab == Tab::Changes && list.height >= 10 {
+                let form_h = if list.height >= 16
+                    && self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft)
+                {
+                    8
+                } else if list.height >= 17 {
+                    6
+                } else {
+                    4
+                };
+                list.height -= form_h;
+                let form = Rect::new(0, list.bottom(), split, form_h);
+                self.commit_box(frame, form, &p);
+            }
             let inner = block.inner(list);
             self.areas.list = inner;
             self.areas.top = offset(self.place.item, self.rows.len(), inner.height as usize);
             frame.render_widget(block, list);
+            if self.place.tab == Tab::Changes {
+                self.changes_title(frame, list, &p);
+            }
+            let full_labels = self.place.tab == Tab::Changes
+                && self
+                    .rows
+                    .iter()
+                    .skip(self.areas.top)
+                    .take(inner.height as usize)
+                    .all(|r| UnicodeWidthStr::width(r.title.as_str()) + 20 <= inner.width as usize);
             if self.rows.is_empty() {
                 let no_data = if self.busy.is_some() {
                     " Reading…"
@@ -201,9 +262,26 @@ impl App {
                 .take(inner.height as usize)
             {
                 let on = i == self.place.item;
+                if let Target::File(c) = &item.target {
+                    let line = row(inner, (i - self.areas.top) as u16);
+                    self.draw_change(frame, line, &p, c, on, full_labels);
+                    continue;
+                }
                 let marker = if on { "› " } else { "  " };
                 let label = Line::from(vec![
                     Span::styled(marker, bold(p.accent)),
+                    Span::styled(
+                        self.icon(match &item.target {
+                            Target::Commit(_) => " ",
+                            Target::Tree(t) if t.lock.is_some() => " ",
+                            Target::Tree(_) => " ",
+                            Target::Bisect("good") => " ",
+                            Target::Bisect("bad") => " ",
+                            Target::Bisect("run" | "test" | "start") => " ",
+                            _ => " ",
+                        }),
+                        style(p.accent),
+                    ),
                     Span::styled(
                         plain(&item.key),
                         style(if item.key.contains('?') {
@@ -249,6 +327,11 @@ impl App {
             let inner = block.inner(detail);
             self.areas.detail = inner;
             frame.render_widget(block, detail);
+            if self.place.tab == Tab::Changes {
+                self.areas
+                    .buttons
+                    .push((Rect::new(detail.x + 2, detail.y, 5, 1), Action::Layer));
+            }
             let lines = &self.preview.lines;
             if columns {
                 split::render(frame, &p, lines, &mut self.place, &mut self.areas);
@@ -342,7 +425,7 @@ impl App {
         } else if self.prefix == Some('w') {
             " h/l focus   < > resize   = reset   z zoom "
         } else {
-            " : commands   ? help   Tab focus   Space actions   Esc back   q quit "
+            " F2 repos   F3 branches   F4 sync   ; actions   : commands   ? help   Tab focus   Esc back   q quit "
         };
         let status = Line::from(vec![
             Span::styled(mode, bold(p.bg).bg(p.accent)),
@@ -360,12 +443,16 @@ impl App {
             Span::styled(label, style(p.muted)),
         ]);
         frame.render_widget(Paragraph::new(status), row(area, area.height - 1));
+        if self.menu.is_some() {
+            self.draw_menu(frame, area, &p);
+            return;
+        }
+        if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
+            self.draw_composer(frame, body, &p);
+            return;
+        }
         if let Some(editor) = &self.editor {
-            let h = if editor.mode == Mode::Draft {
-                8.min(area.height - 3)
-            } else {
-                3
-            };
+            let h = 3;
             let popup = Rect::new(1, area.height - h - 1, area.width - 2, h);
             let choices = editor.choices();
             if !choices.is_empty() {
@@ -399,9 +486,7 @@ impl App {
             let title = format!(
                 " {} · {} ",
                 editor.mode.title(),
-                if editor.mode == Mode::Draft {
-                    "Ctrl+S review  Esc save"
-                } else if !choices.is_empty() {
+                if !choices.is_empty() {
                     "↑↓ choose  Tab fill  Enter run"
                 } else {
                     "Enter  Esc"
@@ -433,6 +518,7 @@ impl App {
             );
         }
         if let Some(confirm) = &self.confirm {
+            self.areas.buttons.clear();
             let popup = Rect::new(2, 1, area.width - 4, area.height - 2);
             frame.render_widget(Clear, popup);
             let block = Block::default()
@@ -447,6 +533,21 @@ impl App {
                     .scroll((confirm.scroll, 0))
                     .block(block),
                 popup,
+            );
+            let y = popup.bottom() - 1;
+            self.button(
+                frame,
+                Rect::new(popup.x + 2, y, 13, 1),
+                " Y Confirm ",
+                bold(p.bg).bg(p.accent),
+                Action::Confirm,
+            );
+            self.button(
+                frame,
+                Rect::new(popup.x + 16, y, 14, 1),
+                " Esc Cancel ",
+                bold(p.fg).bg(p.select),
+                Action::Cancel,
             );
         }
     }

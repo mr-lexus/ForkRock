@@ -1,4 +1,10 @@
+mod commit_files;
 mod draw;
+mod menu;
+mod navigation;
+mod selection;
+use menu::{Action, Menu};
+use selection::{Choices, Composer};
 mod editor;
 mod motion;
 mod review;
@@ -169,6 +175,7 @@ struct Suggestion {
     text: String,
 }
 enum Response {
+    CommitFiles(commit_files::Listing),
     Candidates(Vec<String>),
     Log(Vec<history::Entry>),
     Preview(Preview),
@@ -203,6 +210,11 @@ impl<T> Drop for Task<T> {
 }
 
 struct App {
+    menu: Option<Menu>,
+    navigation: navigation::Pending,
+    icons: bool,
+    choices: Choices,
+    composer: Composer,
     ws: Workspace,
     monitor: Monitor,
     profile: Profile,
@@ -289,6 +301,11 @@ impl App {
         let monitor = Monitor::start(&ws);
         let draft_key = draft_key(&ws);
         let mut app = Self {
+            menu: None,
+            navigation: Default::default(),
+            icons: selection::icons_enabled()?,
+            choices: Default::default(),
+            composer: Default::default(),
             ws,
             profile,
             monitor,
@@ -324,6 +341,7 @@ impl App {
         if app.ws.repo.bare {
             app.place.tab = Tab::Worktrees;
         }
+        app.refresh_selection();
         app.populate();
         Ok(app)
     }
@@ -353,7 +371,7 @@ impl App {
     fn hints(&self) -> &'static str {
         match self.place.tab {
             Tab::Changes => {
-                "  s stage   u unstage   d layer   v lines   ]c hunk   r reviewed   c commit"
+                "  x pick   X all   m mode   c commit   d layer   v lines   ]c hunk   s stage   u unstage   r reviewed"
             }
             Tab::History => {
                 "  / filter   Space / search   g graph   G good   B bad   Enter inspect"
@@ -419,6 +437,7 @@ impl App {
         self.monitor = Monitor::start(&ws);
         self.previous = Some(std::mem::replace(&mut self.ws, ws));
         self.profile = profile;
+        self.refresh_selection();
         self.log.clear();
         Ok(())
     }
@@ -602,6 +621,7 @@ impl App {
             });
         } else {
             self.rows();
+            self.default_layer();
             // Do not start a potentially expensive diff on a stale snapshot.
             // The first successful active update will schedule a fresh one.
             if self.place.tab != Tab::Changes || self.ws.unavailable.is_none() {
@@ -612,6 +632,17 @@ impl App {
     fn job(&mut self, write: bool, action: impl FnOnce(&AtomicBool) -> JobResult + Send + 'static) {
         self.busy = Some(Task::start(write, action));
         self.dirty = true;
+    }
+    fn default_layer(&mut self) {
+        if self.place.layer != Layer::Total
+            && let Some(Target::File(c)) = self.target()
+        {
+            if c.staged() && !c.unstaged() {
+                self.place.layer = Layer::Index;
+            } else if !c.staged() {
+                self.place.layer = Layer::Disk;
+            }
+        }
     }
     fn preview_now(&mut self) {
         self.deferred = None;
@@ -719,6 +750,7 @@ impl App {
             self.activate_tab();
         }
         self.poll_ai()?;
+        self.poll_composer()?;
         if let Some(job) = &self.busy {
             if let Some(updates) = &job.progress
                 && let Some(message) = updates.try_iter().last()
@@ -734,6 +766,7 @@ impl App {
                 }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
+                    Response::CommitFiles(listing) => self.show_commit_files(listing)?,
                     Response::Candidates(ids) => match ids.as_slice() {
                         [] => bail!("No bisect result yet"),
                         [oid] => self.inspect(vec!["show".into(), oid.clone()], 0),
@@ -777,11 +810,12 @@ impl App {
         if self.busy.as_ref().is_some_and(|j| j.write) {
             return Ok(());
         }
-        // Keep the selected path and range pinned while a contextual command is typed.
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|e| matches!(e.mode, Mode::Note | Mode::Command))
+        // Pin the selected path and range until the menu or command closes.
+        if self.menu.is_some()
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| matches!(e.mode, Mode::Note | Mode::Command))
         {
             return Ok(());
         }
@@ -803,6 +837,9 @@ impl App {
                         let selected = self.target();
                         self.ws.status = status;
                         self.ws.members = trees;
+                        if changed {
+                            self.refresh_selection();
+                        }
                         if self.editor.is_none() {
                             self.draft_key = draft_key(&self.ws);
                         }
@@ -841,6 +878,9 @@ impl App {
     }
 
     fn open_editor(&mut self, mode: Mode, text: String) {
+        if mode == Mode::Draft {
+            self.prepare_composer();
+        }
         self.editor = Some(Editor {
             choice: 0,
             mode,
@@ -937,6 +977,10 @@ impl App {
     }
 
     fn begin_commit(&mut self) {
+        if self.place.tab != Tab::Changes {
+            self.tab(Tab::Changes);
+        }
+        self.place.focus = false;
         self.draft_key = draft_key(&self.ws);
         self.open_editor(
             Mode::Draft,
@@ -950,6 +994,7 @@ impl App {
     fn save_editor(&mut self, submit: bool) -> Result<()> {
         let Editor { mode, text, .. } = self.editor.take().context("No active editor")?;
         if mode == Mode::Draft {
+            self.composer = Composer::default();
             if !self.profile.save_draft(
                 &Profile::path(&self.ws.repo)?,
                 &self.draft_key,
@@ -958,16 +1003,7 @@ impl App {
                 self.notice = "Draft conflict · both texts saved, :drafts to compare".into();
                 return Ok(());
             }
-            if !submit {
-                self.notice = "Draft saved".into();
-                return Ok(());
-            }
-            ensure!(
-                self.draft_key == draft_key(&self.ws),
-                "Changed branch. Draft saved in original checkout."
-            );
-            ensure!(!text.trim().is_empty(), "Empty commit message");
-            self.request(vec!["commit".into(), text])?;
+            self.notice = "Draft saved".into();
             return Ok(());
         }
         if !submit {
@@ -1037,6 +1073,16 @@ impl App {
                 self.inspect(vec!["show".into(), format!("{oid}^{number}")], 0);
             }
             "changes" => self.tab(Tab::Changes),
+            "repos" => self.projects_menu()?,
+            "branches" => self.branches_menu()?,
+            "sync" => self.sync_menu()?,
+            "icons" => self.set_icons(tail)?,
+            "actions" => self.context_menu()?,
+            "project" if tail.starts_with("init ") => self.request(vec![
+                "project".into(),
+                "init".into(),
+                tail[5..].trim().trim_matches(['\'', '"']).to_owned(),
+            ])?,
             "link" if tail.is_empty() => self.page("Browser links", forkrock::links::help()),
             "projects" => self.page("Projects · :open NUMBER", &projects::list()?),
             "open" => {
@@ -1258,6 +1304,7 @@ impl App {
             .context("Non-UTF-8 path · use Git for this action")?
             .to_string();
         let mut args = vec![verb.into(), path];
+        selection::include_rename(&mut args, &c)?;
         if self.place.focus {
             ensure!(c.old.is_none(), "Use a full file operation for a rename");
             ensure!(
@@ -1272,30 +1319,13 @@ impl App {
                     == Preview::from("", &self.ws.repo.diff(&c, self.place.layer)?).lines,
                 "Stale diff. Refresh first."
             );
-            let (start, end) = self.selection();
-            let headers = self
-                .preview
-                .lines
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| l.starts_with("@@ ").then_some(i))
-                .collect::<Vec<_>>();
-            let index = headers
-                .iter()
-                .rposition(|i| *i <= start)
-                .context("Select a hunk")?;
+            let (index, lines) = self.patch_range()?;
             args.push(index.to_string());
-            if self.place.anchor.is_some() {
-                ensure!(
-                    verb != "discard"
-                        && start > headers[index]
-                        && end < headers.get(index + 1).copied().unwrap_or(usize::MAX),
-                    "Select lines within a single hunk"
-                );
+            if let Some((start, end)) = lines {
+                ensure!(verb != "discard", "Discard needs a whole hunk");
                 args[0] = format!("{verb}-lines");
-                let offset = headers[index] + 1;
-                args.push((start - offset).to_string());
-                args.push((end - offset).to_string());
+                args.push(start.to_string());
+                args.push(end.to_string());
             } else {
                 args[0] = format!("{verb}-hunk")
             }
@@ -1303,6 +1333,7 @@ impl App {
         self.request(args)
     }
     fn request(&mut self, mut args: Vec<String>) -> Result<()> {
+        self.navigation = Default::default();
         if args[0] == "ai" {
             ensure!(self.ai_task.is_none(), "AI already running · :stop-ai");
             ensure!(
@@ -1355,6 +1386,7 @@ impl App {
             let result = screen.suspend(|| projects::execute(&repo, &args[1..]));
             self.monitor.refresh();
             self.page("Project", &result?);
+            self.after_navigation(&args, true)?;
         } else if args[0] == "ai" {
             self.start_ai(args[1..].to_vec(), confirmation.preview)?;
         } else if args[0] == "bisect" {
@@ -1393,7 +1425,28 @@ impl App {
                 })?;
             }
             self.place.anchor = None;
-            self.page("Operation", &report?);
+            if report.is_err() {
+                self.after_navigation(&args, false)?;
+            }
+            let report = report?;
+            if self.place.tab == Tab::Changes
+                && matches!(
+                    args[0].as_str(),
+                    "stage"
+                        | "unstage"
+                        | "stage-hunk"
+                        | "unstage-hunk"
+                        | "stage-lines"
+                        | "unstage-lines"
+                )
+            {
+                self.notice = report;
+                self.reload_navigation()?;
+                self.populate();
+                return Ok(());
+            }
+            self.page("Operation", &report);
+            self.after_navigation(&args, true)?;
         }
         Ok(())
     }
@@ -1420,7 +1473,15 @@ impl App {
         })
     }
     fn file(&mut self, verb: &str) -> Result<()> {
-        let (path, source, line) = if self.place.tab == Tab::Page {
+        let (path, source, line) = if self.place.tab == Tab::Page
+            && self.place.cmd.first().is_some_and(|s| s == "patch")
+        {
+            ensure!(
+                verb != "lines",
+                "Open the file before selecting a line range"
+            );
+            (self.place.cmd[3].clone(), self.place.cmd[2].clone(), 0)
+        } else if self.place.tab == Tab::Page {
             let cmd = &self.place.cmd;
             ensure!(
                 cmd.first()
@@ -1503,6 +1564,7 @@ impl App {
         if self.place.tab == Tab::Page {
             match self.place.cmd.first()?.as_str() {
                 "show" => self.preview.lines.first()?.split_whitespace().next(),
+                "patch" => self.place.cmd.get(1).map(String::as_str),
                 "versions" | "blame" | "lines" => self
                     .preview
                     .lines
@@ -1603,6 +1665,7 @@ impl App {
                 Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
                 Some(Target::Bisect(cmd)) => self.bisect(cmd)?,
                 Some(Target::Commit(e)) if e.path.is_some() => self.file("file")?,
+                Some(Target::Commit(e)) if !e.oid.is_empty() => self.commit_files(&e.oid)?,
                 _ => self.place.focus = true,
             }
         }
@@ -1610,7 +1673,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nc draft · Ctrl+S review · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   3 Worktrees   4 Bisect\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 branches · F4 sync · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · 4 Bisect → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
@@ -1639,6 +1702,7 @@ impl App {
                 .min(self.rows.len() - 1);
             if self.place.item != index {
                 self.place.item = index;
+                self.default_layer();
                 self.place.top = 0;
                 self.place.cursor = 0;
                 self.place.horizontal = 0;
@@ -1712,6 +1776,25 @@ impl App {
             }
             return Ok(());
         }
+        if self.menu.is_some() {
+            return self.menu_key(k);
+        }
+        if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
+            match k.code {
+                Char('s') if ctrl && k.kind == KeyEventKind::Press => {
+                    return self.submit_draft(screen);
+                }
+                PageDown => {
+                    self.composer.scroll = self.composer.scroll.saturating_add(5);
+                    return Ok(());
+                }
+                PageUp => {
+                    self.composer.scroll = self.composer.scroll.saturating_sub(5);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         if let Some(e) = &mut self.editor {
             match k.code {
                 Tab if e.mode == Mode::Command => e.complete(),
@@ -1720,7 +1803,6 @@ impl App {
                     e.choice = (e.choice + if k.code == Down { 1 } else { len - 1 }) % len;
                 }
                 Esc => self.save_editor(false)?,
-                Char('s') if ctrl && e.mode == Mode::Draft => self.save_editor(true)?,
                 Enter if e.mode == Mode::Draft => e.insert("\n"),
                 Enter => {
                     if e.mode == Mode::Command && e.text == "mouse" {
@@ -1857,6 +1939,13 @@ impl App {
         let count = std::mem::take(&mut self.count).max(1) as isize;
         match k.code {
             Char('q') => self.quit = true,
+            F(2) => self.projects_menu()?,
+            F(3) => self.branches_menu()?,
+            F(4) => self.sync_menu()?,
+            F(10) | Char(';') => self.context_menu()?,
+            Char('m') if self.place.tab == self::Tab::Changes => self.change_mode(),
+            Char('x') if self.place.tab == self::Tab::Changes => self.pick_current()?,
+            Char('X') if self.place.tab == self::Tab::Changes => self.pick_list()?,
             Char('?') => self.help(),
             Char(' ') => self.prefix = Some(' '),
             Char(':') => self.open_editor(Mode::Command, String::new()),
@@ -1917,16 +2006,7 @@ impl App {
             Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
             Char('c') => self.begin_commit(),
             Char('D') => self.place.split = !self.place.split,
-            Char('d') if self.place.tab == self::Tab::Changes => {
-                self.place.layer = match self.place.layer {
-                    Layer::Disk => Layer::Index,
-                    Layer::Index => Layer::Total,
-                    Layer::Total => Layer::Disk,
-                };
-                self.place.anchor = None;
-                self.place.cursor = 0;
-                self.preview_now()
-            }
+            Char('d') if self.place.tab == self::Tab::Changes => self.next_layer(),
             Char('s') => self.selected_action("stage")?,
             Char('u') => self.selected_action("unstage")?,
             Char('r') => self.review(String::new(), "reviewed")?,
@@ -1943,6 +2023,62 @@ impl App {
 
     fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
         use MouseEventKind::*;
+        if self.busy.as_ref().is_some_and(|j| j.write) {
+            return Ok(());
+        }
+        if self.menu.is_some() {
+            return self.menu_mouse(m);
+        }
+        if let Some(prompt) = &mut self.confirm {
+            match m.kind {
+                ScrollDown => prompt.scroll = prompt.scroll.saturating_add(3),
+                ScrollUp => prompt.scroll = prompt.scroll.saturating_sub(3),
+                _ => {}
+            }
+            return Ok(());
+        }
+        let pos = Position::new(m.column, m.row);
+        if matches!(m.kind, Down(MouseButton::Left))
+            && self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft)
+            && (self.areas.list.contains(pos)
+                || m.row < 2
+                || (m.row == 2 && self.areas.list.width > 0 && m.column <= self.areas.list.right()))
+        {
+            self.save_editor(false)?;
+        }
+        if let Some(editor) = &mut self.editor
+            && editor.mode == Mode::Draft
+        {
+            let field = self.areas.draft_field;
+            match m.kind {
+                ScrollDown => self.composer.scroll = self.composer.scroll.saturating_add(3),
+                ScrollUp => self.composer.scroll = self.composer.scroll.saturating_sub(3),
+                Down(MouseButton::Left) if field.contains(Position::new(m.column, m.row)) => {
+                    let line = self.areas.draft_first + (m.row - field.y) as usize;
+                    let mut start = 0;
+                    for _ in 0..line.min(editor.text.matches('\n').count().max(2)) {
+                        if let Some(i) = editor.text[start..].find('\n') {
+                            start += i + 1
+                        } else {
+                            editor.text.push('\n');
+                            start = editor.text.len()
+                        }
+                    }
+                    let mut col = m.column.saturating_sub(field.x + 1) as usize;
+                    editor.cursor = start;
+                    for c in editor.text[start..].chars().take_while(|c| *c != '\n') {
+                        let width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                        if col < width {
+                            break;
+                        }
+                        col -= width;
+                        editor.cursor += c.len_utf8();
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         if let Some(e) = &mut self.editor
             && matches!(m.kind, Down(MouseButton::Left))
             && self.areas.choices.contains(Position::new(m.column, m.row))
@@ -1951,10 +2087,7 @@ impl App {
             e.complete();
             return Ok(());
         }
-        if self.confirm.is_some()
-            || self.editor.is_some()
-            || self.busy.as_ref().is_some_and(|j| j.write)
-        {
+        if self.editor.is_some() {
             return Ok(());
         }
         let (x, y) = (m.column, m.row);
@@ -1973,12 +2106,14 @@ impl App {
             return Ok(());
         }
         if matches!(m.kind, Down(MouseButton::Left)) {
-            if self.areas.tabs.contains(pos) {
-                let i = x as usize / 13;
-                if i < 4 {
-                    self.tab(Tab::from_index(i))
-                }
-                return Ok(());
+            if let Some((_, action)) = self
+                .areas
+                .buttons
+                .iter()
+                .rev()
+                .find(|(rect, _)| rect.contains(pos))
+            {
+                return self.action(action.clone());
             }
             if self.areas.divider.is_some_and(|d| d == x || d == x + 1) {
                 self.drag = Some(self.width());
@@ -1997,6 +2132,12 @@ impl App {
                     self.place.anchor = None;
                     if item != self.place.item {
                         self.step(item as isize - self.place.item as isize)
+                    }
+                    if self.place.tab == Tab::Changes && x < self.areas.list.x + 4 {
+                        if !double {
+                            self.pick_current()?;
+                        }
+                        return Ok(());
                     }
                     if double {
                         self.enter()?
@@ -2028,7 +2169,22 @@ impl App {
             self.step(if m.kind == ScrollUp { -3 } else { 3 });
             self.place.focus = focused;
         } else if matches!(m.kind, Down(MouseButton::Right)) {
-            self.open_editor(Mode::Command, String::new());
+            if self.areas.list.contains(pos) {
+                let item = (y - self.areas.list.y) as usize + self.areas.top;
+                if item >= self.rows.len() {
+                    return Ok(());
+                }
+                self.place.focus = false;
+                self.step(item as isize - self.place.item as isize);
+            } else if self.areas.detail.contains(pos) {
+                self.place.focus = true;
+                if self.place.anchor.is_none()
+                    && let Some(n) = self.areas.detail_line(x, y)
+                {
+                    self.place.cursor = n;
+                }
+            }
+            self.context_menu()?;
         }
         Ok(())
     }
@@ -2059,6 +2215,39 @@ impl App {
                     self.pending_tab = None;
                     self.count = 0;
                 }
+                if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                    && self.drag.is_none()
+                    && self.menu.is_none()
+                    && let Some((_, action)) = self
+                        .areas
+                        .buttons
+                        .iter()
+                        .rev()
+                        .find(|(rect, _)| rect.contains(Position::new(m.column, m.row)))
+                {
+                    match action {
+                        Action::Submit => {
+                            let result = self.submit_draft(screen);
+                            self.last_click = Some((Instant::now(), m.column, m.row));
+                            return result;
+                        }
+                        Action::Confirm if self.confirm.is_some() => return self.confirmed(screen),
+                        Action::Cancel if self.confirm.is_some() => {
+                            return self.action(Action::Cancel);
+                        }
+                        Action::Draft
+                            if self.last_click.is_some_and(|(t, x, y)| {
+                                x == m.column
+                                    && y == m.row
+                                    && t.elapsed() < Duration::from_millis(380)
+                            }) =>
+                        {
+                            self.last_click = None;
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 self.mouse(m)?;
             }
             Event::FocusLost | Event::Resize(..) => self.interrupt_gesture(),
@@ -2071,26 +2260,31 @@ impl App {
 pub fn run(repo: Repo, trusted: bool) -> Result<()> {
     let mut screen = Screen::start()?;
     if !trusted {
-        let text = format!(
-            "ForkRock\n\n{}\n\nGit filters and hooks in this project can run code with your permissions.\nTrust this repository and its linked worktrees for this session?\n\n[Y] Trust and open     [Esc] Exit",
-            plain_text(&repo.root.display().to_string())
-        );
+        let path = plain_text(&repo.root.display().to_string());
         loop {
+            let mut trust = ratatui::layout::Rect::default();
+            let mut exit = trust;
             screen.terminal.draw(|frame| {
-                frame.render_widget(
-                    ratatui::widgets::Paragraph::new(text.as_str())
-                        .wrap(ratatui::widgets::Wrap { trim: false }),
-                    frame.area().inner(ratatui::layout::Margin::new(2, 1)),
-                )
+                (trust, exit) = draw::trust_prompt(frame, &path);
             })?;
-            if let Some(Event::Key(key)) = screen.next_event(Duration::from_secs(1))?
-                && key.kind == KeyEventKind::Press
-            {
-                match key.code {
-                    KeyCode::Char('Y') => break,
+            match screen.next_event(Duration::from_secs(1))? {
+                Some(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
+                    KeyCode::Char('Y') if trust.width > 0 => break,
                     KeyCode::Esc | KeyCode::Char('n' | 'q') => return Ok(()),
                     _ => {}
+                },
+                Some(Event::Mouse(mouse))
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+                {
+                    let pos = Position::new(mouse.column, mouse.row);
+                    if trust.contains(pos) {
+                        break;
+                    }
+                    if exit.contains(pos) {
+                        return Ok(());
+                    }
                 }
+                _ => {}
             }
         }
     }
