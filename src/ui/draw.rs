@@ -1,6 +1,7 @@
 mod branches;
 mod desktop;
 mod explorer;
+mod resolve;
 mod split;
 use super::*;
 pub(super) use desktop::file_icon;
@@ -198,6 +199,11 @@ impl App {
                 Paragraph::new("ForkRock · enlarge terminal to at least 40 × 10"),
                 area,
             );
+            return;
+        }
+        if self.resolver.is_some() {
+            self.draw_resolver(frame, area, &p);
+            self.draw_confirmation(frame, area, &p);
             return;
         }
         self.toolbar(frame, area, &p);
@@ -565,6 +571,9 @@ impl App {
                 popup,
             );
         }
+        self.draw_confirmation(frame, area, &p);
+    }
+    fn draw_confirmation(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         if let Some(confirm) = &self.confirm {
             self.areas.buttons.clear();
             let popup = Rect::new(2, 1, area.width - 4, area.height - 2);

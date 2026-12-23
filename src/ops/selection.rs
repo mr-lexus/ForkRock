@@ -143,8 +143,12 @@ fn group(status: &Status, picks: &[Pick]) -> Result<BTreeMap<String, FilePick>> 
 
 // A stat tuple alone misses same-size rewrites and symlink target changes.
 // Only paths selected from the working tree are read.
-fn fingerprint(root: &Path, path: &str) -> Result<String> {
+pub(super) fn fingerprint(root: &Path, path: &str) -> Result<String> {
     let path = file_path(root, path)?;
+    file_fingerprint(&path)
+}
+
+pub(super) fn file_fingerprint(path: &Path) -> Result<String> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_symlink() => Ok(format!("link {:?}", fs::read_link(path)?)),
         Ok(meta) if meta.is_file() => {

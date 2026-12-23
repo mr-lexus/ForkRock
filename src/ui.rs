@@ -12,6 +12,7 @@ use menu::{Action, Menu};
 use selection::{Choices, Composer};
 mod editor;
 mod motion;
+mod resolve;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -245,6 +246,7 @@ struct App {
     previous: Option<Workspace>,
     editor: Option<Editor>,
     confirm: Option<Confirmation>,
+    resolver: Option<resolve::Resolver>,
     areas: Areas,
     drag: Option<u16>,
     last_click: Option<(Instant, u16, u16)>,
@@ -340,6 +342,7 @@ impl App {
             previous: None,
             editor: None,
             confirm: None,
+            resolver: None,
             areas: Areas::default(),
             drag: None,
             last_click: None,
@@ -365,6 +368,9 @@ impl App {
         }
         app.refresh_selection();
         app.populate();
+        if app.resolving() {
+            app.enter_resolver(0, None);
+        }
         Ok(app)
     }
     fn save(&mut self, f: impl FnOnce(&mut Profile)) -> Result<()> {
@@ -504,6 +510,9 @@ impl App {
             self.place.tab = Tab::Worktrees;
         }
         self.populate();
+        if self.resolving() && self.ws.unavailable.is_none() {
+            self.enter_resolver(0, None);
+        }
         Ok(())
     }
     fn tab(&mut self, tab: Tab) {
@@ -898,6 +907,8 @@ impl App {
                     self.dirty = true;
                 }
                 Update::Active(Ok((status, trees))) => {
+                    let recovered = self.ws.unavailable.is_some();
+                    let had_conflicts = self.ws.status.changes.iter().any(resolve::unmerged);
                     let head = self.ws.status.oid != status.oid;
                     let changed = self.ws.status != status;
                     let list = self.ws.members != trees;
@@ -938,6 +949,15 @@ impl App {
                         {
                             self.place.selected_oid = self.current_oid();
                             self.populate()
+                        }
+                        if self.resolver.is_none()
+                            && self.confirm.is_none()
+                            && self.editor.is_none()
+                            && ((recovered && self.resolving())
+                                || (!had_conflicts
+                                    && self.ws.status.changes.iter().any(resolve::unmerged)))
+                        {
+                            self.enter_resolver(0, None);
                         }
                         self.dirty = true;
                     }
@@ -1057,6 +1077,10 @@ impl App {
     }
 
     fn begin_commit(&mut self) {
+        if self.resolving() {
+            self.enter_resolver(0, None);
+            return;
+        }
         if self.place.tab != Tab::Changes {
             self.tab(Tab::Changes);
         }
@@ -1459,6 +1483,9 @@ impl App {
     }
     fn confirmed(&mut self, screen: &mut Screen) -> Result<()> {
         let confirmation = self.confirm.take().context("No action")?;
+        if self.resolver.is_some() {
+            return self.confirmed_resolution(screen, confirmation);
+        }
         self.ws.validate()?;
         let args = confirmation.args;
         if matches!(args[0].as_str(), "ff" | "merge" | "rebase" | "squash")
@@ -1806,7 +1833,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · F7 compare · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · F7 compare · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: Tab commits/files/diff · Enter open · Ctrl+O back · G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
@@ -1920,6 +1947,16 @@ impl App {
                 Up | Char('k') => prompt.scroll = prompt.scroll.saturating_sub(1),
                 Down | Char('j') => prompt.scroll = prompt.scroll.saturating_add(1),
                 _ => {}
+            }
+            return Ok(());
+        }
+        if self.resolver.is_some() {
+            if ctrl && k.code == Char('c') {
+                self.quit = true;
+                return Ok(());
+            }
+            if !ctrl && k.kind == KeyEventKind::Press {
+                self.resolution_key(k.code)?;
             }
             return Ok(());
         }
@@ -2190,6 +2227,9 @@ impl App {
 
     fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
         use MouseEventKind::*;
+        if self.resolver.is_some() && self.confirm.is_none() {
+            return self.resolution_mouse(m);
+        }
         if self.busy.as_ref().is_some_and(|j| j.write) {
             return Ok(());
         }

@@ -628,6 +628,16 @@ impl App {
         );
     }
     pub(super) fn commit_box(&mut self, frame: &mut Frame, rect: Rect, p: &Palette) {
+        if self.resolving() {
+            self.button(
+                frame,
+                row(rect, 1),
+                " Resolve · F4 ",
+                bold(p.bg).bg(p.accent),
+                Action::Command("sync".into()),
+            );
+            return;
+        }
         let block = Block::default()
             .borders(Borders::ALL)
             .title(" Commit ")

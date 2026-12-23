@@ -9,7 +9,6 @@ pub(super) enum Nav {
     Switch(String),
     CompareBranches,
     Compare(String),
-    Conflict(String),
     Track(String),
     Publish { branch: String, remote: String },
     Sync(Arc<Upstream>, Sync),
@@ -124,10 +123,6 @@ fn direction(status: &Status) -> Direction {
         Some((a, 0)) => Direction::Push(a),
         Some((a, b)) => Direction::Compare(a, b),
     }
-}
-
-fn conflicted(change: &Change) -> bool {
-    change.xy.contains('U') || matches!(change.xy.as_str(), "AA" | "DD")
 }
 
 impl App {
@@ -284,13 +279,6 @@ impl App {
         Ok(())
     }
 
-    fn needs_resolution(&self) -> bool {
-        matches!(
-            self.ws.repo.operation(),
-            Some("merge" | "rebase" | "cherry-pick" | "revert")
-        ) || self.ws.status.changes.iter().any(conflicted)
-    }
-
     fn sync_direction(&self) -> Direction {
         if self.tracking_missing() {
             Direction::Fetch
@@ -310,7 +298,7 @@ impl App {
         if self.ws.repo.bare {
             return "Worktrees".into();
         }
-        if self.needs_resolution() {
+        if self.resolving() {
             return "Resolve".into();
         }
         match self.sync_direction() {
@@ -328,7 +316,7 @@ impl App {
             self.tab(Tab::Worktrees);
             return Ok(());
         }
-        if self.needs_resolution() {
+        if self.resolving() {
             return self.conflicts_menu();
         }
         let status = &self.ws.status;
@@ -475,41 +463,6 @@ impl App {
         Ok(())
     }
 
-    fn conflicts_menu(&mut self) -> Result<()> {
-        let op = self.ws.repo.operation();
-        let mut items = vec![(
-            format!("{}Review changed files", self.icon("  ")),
-            Action::Tab(Tab::Changes),
-        )];
-        for change in &self.ws.status.changes {
-            if conflicted(change)
-                && let Some(path) = change.path.to_str()
-            {
-                items.push((
-                    format!("{}Resolve {}…", self.icon("  "), plain_text(path)),
-                    Action::Nav(Nav::Conflict(path.into())),
-                ));
-            }
-        }
-        if let Some(op @ ("merge" | "rebase" | "cherry-pick" | "revert")) = op {
-            if items.len() == 1 {
-                items.push((
-                    format!("Continue {op}"),
-                    Action::Run(vec!["continue".into(), op.into()]),
-                ));
-            }
-            items.push((
-                format!("Review abort {op}…"),
-                Action::Run(vec!["abort".into(), op.into()]),
-            ));
-        }
-        self.menu(
-            op.map_or_else(|| "Conflicts".to_owned(), |op| format!("{op} in progress")),
-            items,
-        );
-        Ok(())
-    }
-
     pub(super) fn compare_upstream(&mut self, incoming: bool) -> Result<()> {
         self.ws.validate()?;
         ensure!(self.sync_counts().is_some(), "Fetch the upstream first");
@@ -541,30 +494,6 @@ impl App {
             Nav::Compare(reference) => self.start_compare(reference, compare::View::RememberBase),
             Nav::UpstreamOverview(reference) => {
                 self.start_compare(reference, compare::View::Overview)
-            }
-            Nav::Conflict(path) => {
-                let mut actions = vec![
-                    (
-                        format!("{}Inspect base, ours and theirs", self.icon("  ")),
-                        Action::Command(shell_words::join(["conflict", &path])),
-                    ),
-                    (
-                        format!("{}Open configured merge tool", self.icon("  ")),
-                        Action::Run(vec!["mergetool".into(), path.clone()]),
-                    ),
-                ];
-                for (choice, label) in [
-                    ("manual", "Mark the working file as resolved"),
-                    ("ours", "Use ours · stage 2"),
-                    ("theirs", "Use theirs · stage 3"),
-                ] {
-                    actions.push((
-                        format!("{}{label}", self.icon("  ")),
-                        Action::Run(vec!["resolve".into(), path.clone(), choice.into()]),
-                    ));
-                }
-                self.menu(format!("Resolve · {}", plain_text(&path)), actions);
-                Ok(())
             }
             Nav::Publish { branch, remote } => {
                 let status = &self.ws.status;
@@ -621,11 +550,30 @@ impl App {
             self.manual_fetch_result(args, success)?;
         }
         if !success {
-            if matches!(pending, Pending::Remember(_))
-                && matches!(self.ws.repo.operation(), Some("merge" | "rebase"))
-            {
+            if matches!(
+                args[0].as_str(),
+                "merge"
+                    | "ff"
+                    | "squash"
+                    | "rebase"
+                    | "rebase-i"
+                    | "cherry-pick"
+                    | "revert"
+                    | "continue"
+                    | "skip"
+                    | "stash-pop"
+                    | "stash-apply"
+                    | "stash-branch"
+            ) {
                 self.reload_navigation()?;
-                self.conflicts_menu()?;
+                if self.resolving() {
+                    let pref = if let Pending::Remember(method) = pending {
+                        Some(method)
+                    } else {
+                        None
+                    };
+                    self.enter_resolver(0, pref);
+                }
             }
             return Ok(());
         }
@@ -975,13 +923,16 @@ mod tests {
         app.navigation = Pending::Remember(SyncPreference::Merge);
         app.after_navigation(&["merge".into(), "topic".into()], false)?;
         assert_eq!(app.sync_label(), "Resolve");
-        app.choose_menu(1)?;
-        app.choose_menu(3)?;
+        assert!(app.resolver.is_some());
+        app.resolution_key(KeyCode::Char('o'))?;
+        app.resolution_key(KeyCode::Enter)?;
         let review = app.confirm.as_ref().unwrap();
         assert_eq!(review.args, ["resolve", path, "ours"]);
-        assert!(review.preview.contains("two words.txt") && review.preview.contains("\"ours\""));
+        assert!(review.message.contains("two words.txt") && review.preview.contains("ours"));
         assert!(app.profile.sync_preference.is_none());
-        apply(&mut app, "resolve")?;
+        let report = app.resolver.as_ref().unwrap().execute(&app.ws.repo, review);
+        app.confirm = None;
+        app.after_resolution("resolve", report)?;
         assert_eq!(git(root, &["ls-files", "-u"])?, "");
         assert_eq!(std::fs::read_to_string(root.join(path))?, "ours");
         Ok(())

@@ -95,6 +95,18 @@ impl Index {
         expected: &Option<String>,
         j: &mut Journal,
     ) -> Result<()> {
+        self.install_with(root, original, expected, j, || Ok(()))
+    }
+    /// Resolution updates the working file only after acquiring Git's real
+    /// index lock and checking the snapshot that produced the candidate.
+    pub fn install_with(
+        &self,
+        root: &Path,
+        original: &Option<Vec<u8>>,
+        expected: &Option<String>,
+        j: &mut Journal,
+        before_install: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let data = self.data()?;
         if original.as_ref() == Some(&data) {
             return Ok(());
@@ -123,6 +135,7 @@ impl Index {
                 head(root)? == *expected && journal::read_index(root)? == *original,
                 "HEAD or index changed before installation"
             );
+            before_install()?;
             fs::rename(&lock, &index).context("Cannot install Git index")?;
             Ok(())
         })();
