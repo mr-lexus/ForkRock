@@ -149,7 +149,7 @@ impl App {
         let brief = plan
             .map(|v| {
                 format!(
-                    "{} files · {} left staged",
+                    "{} selected · {} left staged",
                     v.files.len(),
                     v.remaining.len()
                 )
@@ -236,13 +236,19 @@ impl App {
         );
         let footer = Rect::new(0, body.bottom(), body.width, 2);
         frame.render_widget(Clear, footer);
+        let total = self.composer.rows.len();
+        let hint = if self.ai_task.is_some() {
+            " Ctrl+S commit   Esc save draft   AI working · :stop-ai ".to_owned()
+        } else if total > height {
+            format!(
+                " Ctrl+S commit   Esc save   PgUp/PgDn {}/{total}",
+                self.composer.scroll + height
+            )
+        } else {
+            " Ctrl+S commit   PgUp/PgDn review   Esc save draft ".to_owned()
+        };
         frame.render_widget(
-            Paragraph::new(if self.ai_task.is_some() {
-                " Ctrl+S commit   Esc save draft   AI working · :stop-ai "
-            } else {
-                " Ctrl+S commit   PgUp/PgDn review   Esc save draft "
-            })
-            .style(style(p.fg).bg(p.panel)),
+            Paragraph::new(hint).style(style(p.fg).bg(p.panel)),
             row(frame.area(), body.bottom() + 1),
         );
         let hint = if self.notice.is_empty() {

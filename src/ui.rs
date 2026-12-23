@@ -840,8 +840,14 @@ impl App {
                         if changed {
                             self.refresh_selection();
                         }
-                        if self.editor.is_none() {
-                            self.draft_key = draft_key(&self.ws);
+                        let current_key = draft_key(&self.ws);
+                        if self.draft_key != current_key {
+                            if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
+                                // An external checkout must never retarget an open draft.
+                                self.save_editor(false)?;
+                            } else {
+                                self.draft_key = current_key;
+                            }
                         }
                         if self.place.tab == Tab::Changes || self.place.tab == Tab::Worktrees {
                             self.rows();
@@ -992,20 +998,27 @@ impl App {
         );
     }
     fn save_editor(&mut self, submit: bool) -> Result<()> {
-        let Editor { mode, text, .. } = self.editor.take().context("No active editor")?;
-        if mode == Mode::Draft {
-            self.composer = Composer::default();
-            if !self.profile.save_draft(
+        if let Some(editor) = self.editor.as_ref().filter(|e| e.mode == Mode::Draft) {
+            let saved = self.profile.save_draft(
                 &Profile::path(&self.ws.repo)?,
                 &self.draft_key,
-                text.clone(),
-            )? {
-                self.notice = "Draft conflict · both texts saved, :drafts to compare".into();
-                return Ok(());
+                editor.text.clone(),
+            )?;
+            self.editor = None;
+            self.composer = Composer::default();
+            let current_key = draft_key(&self.ws);
+            self.notice = if !saved {
+                "Draft conflict · both texts saved, :drafts to compare"
+            } else if self.draft_key != current_key {
+                "Branch changed · draft saved on previous branch"
+            } else {
+                "Draft saved"
             }
-            self.notice = "Draft saved".into();
+            .into();
+            self.draft_key = current_key;
             return Ok(());
         }
+        let Editor { mode, text, .. } = self.editor.take().context("No active editor")?;
         if !submit {
             return Ok(());
         }
