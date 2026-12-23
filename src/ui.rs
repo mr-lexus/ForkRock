@@ -1,5 +1,6 @@
 mod commit_files;
 mod draw;
+mod fetch;
 mod menu;
 mod navigation;
 mod selection;
@@ -213,6 +214,7 @@ struct App {
     composer: Composer,
     ws: Workspace,
     monitor: Monitor,
+    fetch: fetch::Fetcher,
     profile: Profile,
     place: Place,
     rows: Vec<Row>,
@@ -305,6 +307,7 @@ impl App {
             ws,
             profile,
             monitor,
+            fetch: Default::default(),
             place: Place::default(),
             rows: vec![],
             log: vec![],
@@ -426,6 +429,7 @@ impl App {
     fn install(&mut self, ws: Workspace) -> Result<()> {
         let profile = Profile::load(&ws.repo)?;
         if ws.repo.common != self.ws.repo.common {
+            self.fetch = Default::default();
             self.good.clear();
             self.bad.clear();
         }
@@ -746,6 +750,7 @@ impl App {
             self.activate_tab();
         }
         self.poll_ai()?;
+        self.poll_fetch()?;
         self.poll_composer()?;
         if let Some(job) = &self.busy {
             if let Some(updates) = &job.progress
@@ -1085,6 +1090,7 @@ impl App {
             "repos" => self.projects_menu()?,
             "branches" => self.branches_menu()?,
             "sync" => self.sync_menu()?,
+            "fetch" if tail.is_empty() => self.fetch_menu()?,
             "icons" => self.set_icons(tail)?,
             "actions" => self.context_menu()?,
             "project" if tail.starts_with("init ") => self.request(vec![
@@ -1377,7 +1383,13 @@ impl App {
             "State changed. Review again."
         );
         let repo = self.ws.repo.clone();
-        if args[0] == "image" {
+        if args[0] == "fetch"
+            && let navigation::Pending::EnableFetch(source) = &self.navigation
+        {
+            let source = source.clone();
+            self.navigation = Default::default();
+            self.approve_fetch(source)?;
+        } else if args[0] == "image" {
             let report = screen
                 .suspend(|| forkrock::media::display(&repo, &args[1..], &confirmation.preview))?;
             self.page("Image", &report);
@@ -1951,6 +1963,7 @@ impl App {
             F(2) => self.projects_menu()?,
             F(3) => self.branches_menu()?,
             F(4) => self.sync_menu()?,
+            F(5) => self.fetch_menu()?,
             F(10) | Char(';') => self.context_menu()?,
             Char('m') if self.place.tab == self::Tab::Changes => self.change_mode(),
             Char('x') if self.place.tab == self::Tab::Changes => self.pick_current()?,

@@ -1,5 +1,6 @@
-//! Repository, branch and network menus. Menu rows describe intent; all Git writes
-//! go through the same review, destination checks and journal as typed commands.
+//! Repository, branch and network menus. Interactive writes use the same
+//! review and journal as typed commands. Background Fetch has its own consent.
+use super::fetch::FetchAction;
 use super::*;
 use forkrock::profile::SyncPreference;
 
@@ -12,6 +13,8 @@ pub(super) enum Nav {
     Track(String),
     Publish { branch: String, remote: String },
     Sync(Arc<Upstream>, Sync),
+    Fetch(FetchAction),
+    CompareUpstream(bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -25,7 +28,8 @@ pub(super) enum Sync {
 pub(super) enum Pending {
     #[default]
     None,
-    Pull(Arc<Upstream>),
+    Pull(Arc<Upstream>, Option<SyncPreference>),
+    EnableFetch(ops::FetchSource),
     Publish {
         branch: String,
         remote: String,
@@ -100,6 +104,11 @@ enum Direction {
     Compare(u64, u64),
 }
 
+fn counts(status: &Status) -> Option<(u64, u64)> {
+    let (a, b) = status.delta.strip_prefix('+')?.split_once(" -")?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
 fn direction(status: &Status) -> Direction {
     if status.oid.is_empty() || status.branch == "(detached)" {
         return Direction::Fetch;
@@ -107,12 +116,7 @@ fn direction(status: &Status) -> Direction {
     if status.upstream.is_empty() {
         return Direction::Publish;
     }
-    let counts = status
-        .delta
-        .strip_prefix('+')
-        .and_then(|d| d.split_once(" -"))
-        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-    match counts {
+    match counts(status) {
         Some((0, 0)) | None => Direction::Fetch,
         Some((0, b)) => Direction::Pull(b),
         Some((a, 0)) => Direction::Push(a),
@@ -274,14 +278,36 @@ impl App {
         Ok(())
     }
 
+    fn needs_resolution(&self) -> bool {
+        matches!(
+            self.ws.repo.operation(),
+            Some("merge" | "rebase" | "cherry-pick" | "revert")
+        ) || self.ws.status.changes.iter().any(conflicted)
+    }
+
+    fn sync_direction(&self) -> Direction {
+        if self.tracking_missing() {
+            Direction::Fetch
+        } else {
+            direction(&self.ws.status)
+        }
+    }
+
+    pub(super) fn sync_counts(&self) -> Option<(u64, u64)> {
+        if self.tracking_missing() {
+            return None;
+        }
+        counts(&self.ws.status)
+    }
+
     pub(super) fn sync_label(&self) -> String {
         if self.ws.repo.bare {
             return "Worktrees".into();
         }
-        if self.ws.status.changes.iter().any(conflicted) {
+        if self.needs_resolution() {
             return "Resolve".into();
         }
-        match direction(&self.ws.status) {
+        match self.sync_direction() {
             Direction::Fetch => "Fetch".into(),
             Direction::Publish => "Publish".into(),
             Direction::Push(n) => format!("Push ↑{n}"),
@@ -296,16 +322,14 @@ impl App {
             self.tab(Tab::Worktrees);
             return Ok(());
         }
-        if matches!(self.ws.repo.operation(), Some("merge" | "rebase"))
-            || self.ws.status.changes.iter().any(conflicted)
-        {
+        if self.needs_resolution() {
             return self.conflicts_menu();
         }
         let status = &self.ws.status;
         let mut items = Vec::new();
         let remotes = git_text(&self.ws.repo, &["remote"])?;
         let mut title = format!("Sync · {}", plain_text(&status.branch));
-        let state = direction(status);
+        let state = self.sync_direction();
         let upstream = if !status.upstream.is_empty() {
             match Upstream::read(&self.ws.repo, &status.branch)? {
                 Some(up) => Some(Arc::new(up)),
@@ -319,6 +343,9 @@ impl App {
         };
         if let Some(target) = &upstream {
             title = format!("{} · {}", self.sync_label(), plain_text(&status.upstream));
+            if self.tracking_missing() {
+                title = format!("Upstream unavailable · {}", plain_text(&status.upstream));
+            }
             let action = |verb| Action::Nav(Nav::Sync(target.clone(), verb));
             match state {
                 Direction::Pull(n) => items.push((
@@ -380,13 +407,28 @@ impl App {
         let mut names = remotes.lines().collect::<Vec<_>>();
         names.sort_by_key(|name| !upstream.as_ref().is_some_and(|up| up.remote == *name));
         for name in names {
+            let action = if self.fetch_failed(name) {
+                "Retry Fetch"
+            } else {
+                "Fetch"
+            };
+            let automatic = if self.profile.fetch.get(name).is_some_and(|p| p.automatic) {
+                " · every 5 min"
+            } else {
+                ""
+            };
             items.push((
-                format!("{}Fetch {}", self.icon("  "), plain_text(name)),
-                Action::Run(vec!["fetch".into(), name.into()]),
+                format!(
+                    "{}{action} {} · last {}{automatic}",
+                    self.icon("  "),
+                    plain_text(name),
+                    self.fetch_age(name)
+                ),
+                Action::Nav(Nav::Fetch(FetchAction::Options(name.into()))),
             ));
         }
         if let Some(up) = upstream
-            && !status.delta.is_empty()
+            && self.sync_counts().is_some()
         {
             items.push((
                 format!(
@@ -462,8 +504,24 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn compare_upstream(&mut self, incoming: bool) -> Result<()> {
+        self.ws.validate()?;
+        ensure!(self.sync_counts().is_some(), "Fetch the upstream first");
+        let up = Upstream::read(&self.ws.repo, &self.ws.status.branch)?
+            .context("Set an upstream with F4")?;
+        let mut sides = ["HEAD".to_owned(), up.tracking];
+        if !incoming {
+            sides.reverse();
+        }
+        let [left, right] = sides;
+        self.inspect(vec!["compare".into(), left, right], 0);
+        Ok(())
+    }
+
     pub(super) fn navigate(&mut self, nav: Nav) -> Result<()> {
         match nav {
+            Nav::Fetch(action) => self.fetch_action(action),
+            Nav::CompareUpstream(incoming) => self.compare_upstream(incoming),
             Nav::Switch(name) => self.switch_branch(name),
             Nav::CompareBranches => self.branch_choices(None),
             Nav::Track(branch) => {
@@ -526,26 +584,22 @@ impl App {
                     Some(up.as_ref()) == Upstream::read(&self.ws.repo, &status.branch)?.as_ref(),
                     "Upstream changed. Reopen Sync"
                 );
-                match (action, direction(status)) {
+                match (action, self.sync_direction()) {
                     (Sync::Push, Direction::Push(_)) => {
                         self.request(vec!["push".into(), up.remote.clone(), up.push_spec()])
                     }
-                    (Sync::Pull, Direction::Pull(_)) => {
+                    (Sync::Pull, Direction::Pull(_))
+                    | (Sync::Integrate(_), Direction::Compare(..)) => {
                         self.request(vec![
                             "fetch".into(),
                             up.remote.clone(),
                             up.destination.clone(),
                         ])?;
-                        self.navigation = Pending::Pull(up);
-                        Ok(())
-                    }
-                    (Sync::Integrate(method), Direction::Compare(..)) => {
-                        let op = match method {
-                            SyncPreference::Merge => "merge",
-                            SyncPreference::Rebase => "rebase",
+                        let method = match action {
+                            Sync::Integrate(method) => Some(method),
+                            _ => None,
                         };
-                        self.request(vec![op.into(), up.tracking.clone()])?;
-                        self.navigation = Pending::Remember(method);
+                        self.navigation = Pending::Pull(up, method);
                         Ok(())
                     }
                     _ => bail!("Branch state changed. Reopen Sync"),
@@ -556,6 +610,9 @@ impl App {
 
     pub(super) fn after_navigation(&mut self, args: &[String], success: bool) -> Result<()> {
         let pending = std::mem::take(&mut self.navigation);
+        if args[0] == "fetch" {
+            self.manual_fetch_result(args, success)?;
+        }
         if !success {
             if matches!(pending, Pending::Remember(_))
                 && matches!(self.ws.repo.operation(), Some("merge" | "rebase"))
@@ -566,7 +623,8 @@ impl App {
             return Ok(());
         }
         match pending {
-            Pending::Pull(target) => {
+            Pending::EnableFetch(_) => bail!("Review automatic Fetch again"),
+            Pending::Pull(target, method) => {
                 self.reload_navigation()?;
                 let status = &self.ws.status;
                 ensure!(
@@ -575,11 +633,19 @@ impl App {
                     "Fetch completed, but the upstream changed. Review Sync"
                 );
                 // Never let an outdated behind count turn a pull into an implicit merge.
-                match direction(status) {
-                    Direction::Pull(_) => {
+                match (self.sync_direction(), method) {
+                    (Direction::Pull(_), None) => {
                         self.request(vec!["ff".into(), target.tracking.clone()])?
                     }
-                    Direction::Compare(..) => self.sync_menu()?,
+                    (Direction::Compare(..), Some(method)) => {
+                        let op = match method {
+                            SyncPreference::Merge => "merge",
+                            SyncPreference::Rebase => "rebase",
+                        };
+                        self.request(vec![op.into(), target.tracking.clone()])?;
+                        self.navigation = Pending::Remember(method);
+                    }
+                    (Direction::Compare(..) | Direction::Pull(_), _) => self.sync_menu()?,
                     _ => {
                         self.notice =
                             "Fetch completed · check the updated branch before continuing".into()
@@ -850,6 +916,7 @@ mod tests {
         assert_eq!(app.sync_label(), "Compare ↑1 ↓1");
         app.sync_menu()?;
         app.choose_menu(1)?;
+        apply(&mut app, "fetch")?;
         assert_eq!(
             app.confirm.as_ref().unwrap().args,
             ["rebase", "refs/remotes/origin/main"]
@@ -858,6 +925,7 @@ mod tests {
         assert!(Profile::load(&app.ws.repo)?.sync_preference.is_none());
         app.sync_menu()?;
         app.choose_menu(0)?;
+        apply(&mut app, "fetch")?;
         apply(&mut app, "merge")?;
         assert_eq!(
             Profile::load(&Repo::discover(&peer)?)?.sync_preference,
@@ -895,6 +963,7 @@ mod tests {
         app.switch(Repo::discover(&second)?)?;
         app.sync_menu()?;
         app.choose_menu(1)?;
+        apply(&mut app, "fetch")?;
         apply(&mut app, "rebase")?;
         advance()?;
         git(&second, &["fetch", "origin"])?;

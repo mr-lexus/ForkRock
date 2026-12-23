@@ -391,6 +391,18 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
         pane.contains("Trust and open", repo.name)
         pane.click("Trust and open")
         pane.contains("For commit", "2/4", skipped.name, "Summary", "Fetch")
+        pane.send("\x1b[15~")  # F5
+        pane.contains("Fetch once", "Enable automatic Fetch", "Manual Fetch")
+        pane.click("Enable automatic Fetch")
+        pane.contains("Allow automatic Fetch", "every 5 minutes")
+        pane.send("\x1b")
+        pane.contains("For commit", "Fetch F5", "↑0 ↓0")
+        pane.click("Fetch F5", 1)
+        pane.contains("Fetch once", "Enable automatic Fetch")
+        pane.click("Fetch once")
+        pane.contains("Fetched origin", "Fetch F5 · now", "↑0 ↓0")
+        require(index.read_bytes() == before and git("rev-parse", "HEAD") == head,
+                "Fetch changed the checkout")
         # Releasing the divider on the commit button must finish only the drag.
         pane.split(38)
         pane.send("\x1b[<0;51;6M\x1b[<32;67;6M")
