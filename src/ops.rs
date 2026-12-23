@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 use tempfile::{NamedTempFile, TempDir};
 
 mod changes;
+pub mod conflict;
 mod journal;
 mod refs;
 mod selection;

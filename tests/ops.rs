@@ -240,6 +240,139 @@ fn worktrees_transfer_and_ignored_guard() {
 }
 
 #[test]
+fn resolve_blocks_and_detect_stale_context() {
+    use forkrock::{
+        ops::conflict::{Choice, Conflict, Take},
+        repository::Repo,
+    };
+    isolated("resolve_blocks_and_detect_stale_context", |r| {
+        let p = "two words.txt";
+        git(r, &["config", "merge.conflictStyle", "diff3"]);
+        let commit = |line: &str| {
+            write(
+                r,
+                p,
+                &format!("first {line}\n1\n2\n3\n4\n5\n6\n7\n8\nsecond {line}\nend"),
+            );
+            git(r, &["add", "--", p]);
+            git(r, &["commit", "-qm", line]);
+        };
+        commit("base");
+        git(r, &["checkout", "-qb", "side"]);
+        commit("right");
+        git(r, &["checkout", "-q", "main"]);
+        commit("left");
+        denied(r, &["merge", "side"]);
+        let repo = Repo::discover(r).unwrap();
+        let mut file = Conflict::open(&repo, p).unwrap();
+        assert_eq!(file.blocks().len(), 2);
+        assert!(file.select(Choice::Manual).is_err());
+        file.choose(0, Some(Take::Both)).unwrap();
+        assert!(!file.ready());
+        assert!(file.apply().is_err());
+        file.choose(1, Some(Take::Right)).unwrap();
+        let merged = "first left\nfirst right\n1\n2\n3\n4\n5\n6\n7\n8\nsecond right\nend";
+        assert_eq!(file.preview(), merged);
+        let old = fs::read(r.join(p)).unwrap();
+        fs::write(r.join(".git/index.lock"), "peer").unwrap();
+        assert!(file.apply().is_err());
+        assert_eq!(fs::read(r.join(p)).unwrap(), old);
+        fs::remove_file(r.join(".git/index.lock")).unwrap();
+        write(r, p, "external edit");
+        assert!(file.apply().is_err());
+        assert_eq!(fs::read_to_string(r.join(p)).unwrap(), "external edit");
+        fs::write(r.join(p), old).unwrap();
+        write(r, "added", "protect");
+        git(r, &["add", "added"]);
+        assert!(file.apply().is_err());
+        let mut file = Conflict::open(&repo, p).unwrap();
+        file.choose(0, Some(Take::Both)).unwrap();
+        file.choose(1, Some(Take::Right)).unwrap();
+        let report = file.apply().unwrap();
+        assert!(report.contains("recovery"));
+        assert_eq!(git(r, &["ls-files", "-u"]), "");
+        assert_eq!(git(r, &["show", ":added"]), "protect");
+        assert_eq!(fs::read_to_string(r.join(p)).unwrap(), merged);
+        assert_eq!(git(r, &["show", &format!(":{p}")]), merged);
+        assert!(file.apply().is_err());
+    });
+}
+
+#[test]
+fn resolve_binary_and_modify_delete_without_touching_other_paths() {
+    use forkrock::{
+        ops::conflict::{Choice, Conflict},
+        repository::Repo,
+    };
+    isolated(
+        "resolve_binary_and_modify_delete_without_touching_other_paths",
+        |r| {
+            initial(r);
+            git(r, &["checkout", "-qb", "side"]);
+            git(r, &["rm", "one"]);
+            write(r, "two", "\0bbb");
+            git(r, &["commit", "-qam", "side"]);
+            git(r, &["checkout", "-q", "main"]);
+            write(r, "one", "keep\n");
+            write(r, "two", "\0aaa");
+            git(r, &["commit", "-qam", "ours"]);
+            denied(r, &["merge", "side"]);
+            let repo = Repo::discover(r).unwrap();
+            let mut a = Conflict::open(&repo, "one").unwrap();
+            assert!(a.select(Choice::Right).is_err());
+            a.select(Choice::Delete).unwrap();
+            a.apply().unwrap();
+            assert!(!r.join("one").exists());
+            let mut b = Conflict::open(&repo, "two").unwrap();
+            assert!(b.blocks().is_empty());
+            b.select(Choice::Right).unwrap();
+            assert!(b.preview().contains("binary"));
+            write(r, "two", "\0ccc");
+            assert!(b.apply().is_err());
+            assert_eq!(fs::read(r.join("two")).unwrap(), b"\0ccc");
+            let mut b = Conflict::open(&repo, "two").unwrap();
+            b.select(Choice::Right).unwrap();
+            b.apply().unwrap();
+            assert_eq!(fs::read(r.join("two")).unwrap(), b"\0bbb");
+            assert_eq!(git(r, &["ls-files", "-u"]), "");
+        },
+    );
+}
+
+#[test]
+fn resolve_rename_conflicts_path_by_path() {
+    use forkrock::{
+        ops::conflict::{Choice, Conflict},
+        repository::Repo,
+    };
+    isolated("resolve_rename_conflicts_path_by_path", |r| {
+        write(r, "old", "content\n");
+        git(r, &["add", "old"]);
+        git(r, &["commit", "-qm", "init"]);
+        git(r, &["checkout", "-qb", "side"]);
+        git(r, &["mv", "old", "renamed by side"]);
+        git(r, &["commit", "-qm", "side"]);
+        git(r, &["checkout", "-q", "main"]);
+        git(r, &["mv", "old", "renamed by main"]);
+        git(r, &["commit", "-qm", "ours"]);
+        denied(r, &["merge", "side"]);
+        let repo = Repo::discover(r).unwrap();
+        for p in ["old", "renamed by main"] {
+            let mut item = Conflict::open(&repo, p).unwrap();
+            item.select(Choice::Delete).unwrap();
+            item.apply().unwrap();
+        }
+        write(r, "renamed by side", "editor result\n");
+        let mut item = Conflict::open(&repo, "renamed by side").unwrap();
+        item.select(Choice::Manual).unwrap();
+        item.apply().unwrap();
+        assert_eq!(git(r, &["ls-files", "-u"]), "");
+        assert_eq!(git(r, &["ls-files"]), "renamed by side");
+        assert_eq!(git(r, &["show", ":renamed by side"]), "editor result");
+    });
+}
+
+#[test]
 fn refs_conflicts_and_stash() {
     isolated("refs_conflicts_and_stash", |r| {
         initial(r);
