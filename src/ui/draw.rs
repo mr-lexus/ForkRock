@@ -202,6 +202,9 @@ impl App {
         }
         self.toolbar(frame, area, &p);
         let mut body = Rect::new(0, 2, area.width, area.height - 4);
+        if let Some(c) = self.place.comparison.clone() {
+            self.compare_header(frame, &mut body, &p, &c);
+        }
         let browsing = self.place.tab == Tab::History;
         if browsing {
             body = self.draw_history(frame, body, &p);

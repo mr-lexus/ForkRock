@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub struct Profile {
     schema: u32,
     pub recent_branches: Vec<String>,
+    /// Full ref names selected manually, keyed by local branch.
+    pub comparison_bases: BTreeMap<String, String>,
     /// Full stash OIDs, never positions in the repository-wide stash reflog.
     pub branch_stashes: BTreeMap<String, Vec<String>>,
     pub known: BTreeMap<PathBuf, String>,

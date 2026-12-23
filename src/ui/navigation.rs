@@ -478,10 +478,7 @@ impl App {
                 );
                 self.branch_choices(Some(branch))
             }
-            Nav::Compare(reference) => {
-                self.inspect(vec!["compare".into(), "HEAD".into(), reference], 0);
-                Ok(())
-            }
+            Nav::Compare(reference) => self.start_compare(reference, None),
             Nav::Conflict(path) => {
                 let mut actions = vec![
                     (
@@ -637,6 +634,14 @@ impl App {
                     self.switched_branch()?;
                 }
                 "branch-rename" | "branch-delete" => self.branch_updated(args)?,
+                "squash" => {
+                    self.reload_navigation()?;
+                    self.tab(Tab::Changes);
+                    if !self.choices.index {
+                        self.change_mode();
+                    }
+                    self.notice = "Squash staged · review the Git index and commit with c".into();
+                }
                 _ => {}
             },
         }
@@ -695,6 +700,87 @@ mod tests {
         assert_eq!(crate::preview(&app.ws.repo, &prompt.args)?, prompt.preview);
         ops::execute(&app.ws.repo.root, &prompt.args)?;
         app.after_navigation(&prompt.args, true)
+    }
+
+    #[test]
+    fn compare_actions_are_bound_to_frozen_tips_and_manual_base() -> Result<()> {
+        use crate::ui::compare::Compare;
+        if !crate::ui::tests::isolated_ui_test(
+            "ui::navigation::tests::compare_actions_are_bound_to_frozen_tips_and_manual_base",
+        )? {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        git(root, &["init", "-b", "topic"])?;
+        git(root, &["config", "user.name", "Test"])?;
+        git(root, &["config", "user.email", "user@example.invalid"])?;
+        git(root, &["commit", "--allow-empty", "-m", "base"])?;
+        git(root, &["switch", "-c", "develop"])?;
+        git(root, &["commit", "--allow-empty", "-m", "one incoming"])?;
+        git(root, &["switch", "topic"])?;
+        git(root, &["commit", "--allow-empty", "-m", "one outgoing"])?;
+        let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+        app.compare_action(Compare::Open)?;
+        assert!(app.profile.comparison_bases.is_empty());
+        let pick = app
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|(label, _)| label.contains("develop"))
+            .unwrap();
+        app.choose_menu(pick)?;
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.busy.is_some() && Instant::now() < until {
+            app.tick()?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        let view = crate::ui::tests::screen(&mut app, 130, 32)?;
+        for label in [
+            "Only in topic · 1",
+            "Only in develop · 1",
+            "one incoming",
+            "one outgoing",
+            "Merge preview",
+        ] {
+            assert!(view.contains(label), "missing {label} in {view}");
+        }
+        assert_eq!(
+            Profile::load(&app.ws.repo)?.comparison_bases["topic"],
+            "refs/heads/develop"
+        );
+        app.compare_action(Compare::Other)?;
+        let selected = app.place.scope.as_ref().unwrap();
+        assert_eq!(selected.tip, git(root, &["rev-parse", "develop"])?);
+        assert_eq!(
+            selected.exclude.as_ref().unwrap(),
+            &git(root, &["rev-parse", "topic"])?
+        );
+        app.restore(true)?;
+        app.compare_action(Compare::Integrate("merge"))?;
+        while app.busy.is_some() && Instant::now() < until {
+            app.tick()?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            app.confirm
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("Merge develop into topic")
+        );
+        app.action(Action::Cancel)?;
+        git(root, &["branch", "-f", "develop", "HEAD"])?;
+        let c = app.place.comparison.clone().unwrap();
+        assert!(
+            app.review_integration(c, Some("merge"), String::new())
+                .is_err()
+        );
+        assert!(app.confirm.is_none());
+        assert_eq!(git(root, &["branch", "--show-current"])?, "topic");
+        Ok(())
     }
 
     #[test]

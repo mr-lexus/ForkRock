@@ -485,6 +485,23 @@ impl App {
         let old = &args[1];
         self.save(|p| {
             p.recent_branches.retain(|s| s != old);
+            if let Some(base) = p.comparison_bases.remove(old)
+                && let Some(new) = args.get(2)
+            {
+                p.comparison_bases.insert(new.clone(), base);
+            }
+            let reference = format!("refs/heads/{old}");
+            p.comparison_bases.retain(|_, r| {
+                if *r != reference {
+                    return true;
+                }
+                if let Some(new) = args.get(2) {
+                    *r = format!("refs/heads/{new}");
+                    true
+                } else {
+                    false
+                }
+            });
             if let Some(new) = args.get(2)
                 && let Some(mut pending) = p.branch_stashes.remove(old)
             {
