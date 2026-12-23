@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Profile {
     schema: u32,
+    pub recent_branches: Vec<String>,
+    /// Full stash OIDs, never positions in the repository-wide stash reflog.
+    pub branch_stashes: BTreeMap<String, Vec<String>>,
     pub known: BTreeMap<PathBuf, String>,
     pub pinned: BTreeSet<PathBuf>,
     pub queries: BTreeMap<String, String>,

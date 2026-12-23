@@ -363,18 +363,18 @@ impl App {
         self.areas.tabs = row(area, 1);
         let mut x = 0;
         let primary = [
-            (Tab::Changes, " ", "Changes", "Files"),
-            (Tab::History, " ", "History", "Log"),
-            (Tab::Worktrees, " ", "Worktrees", "WT"),
+            (Tab::Changes, " ", "1 Changes", "1 File"),
+            (Tab::History, " ", "2 History", "2 Log"),
+            (Tab::Branches, " ", "Branches", "Refs"),
+            (Tab::Worktrees, " ", "3 Worktrees", "3 WT"),
         ];
-        for (i, (tab, glyph, name, short)) in primary.into_iter().enumerate() {
-            let icon = self.icon(glyph);
+        for (tab, glyph, name, short) in primary {
             let label = if w >= 64 {
-                format!("{icon}{} {name}", i + 1)
-            } else if w >= 52 {
-                format!("{} {name}", i + 1)
+                format!("{}{name}", self.icon(glyph))
+            } else if w >= 56 {
+                name.to_string()
             } else {
-                format!("{icon}{} {short}", i + 1)
+                short.to_string()
             };
             let width = label.width() as u16 + 2;
             let active = self.place.tab == tab;
@@ -412,7 +412,7 @@ impl App {
             };
             let s = format!("{}{label}", self.icon(glyph));
             let size = s.width() as u16 + 2;
-            if end - x < size {
+            if end.saturating_sub(x) < size {
                 break;
             }
             end -= size;

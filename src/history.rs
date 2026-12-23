@@ -281,6 +281,18 @@ impl Repo<'_> {
     }
 }
 
+/// A bounded walk of a branch tip or an exact two-dot range, without query parsing of ref names.
+pub fn tip_log(
+    root: &Path,
+    tip: &str,
+    exclude: Option<&str>,
+    limit: usize,
+    graph: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<Entry>> {
+    Repo { root, cancel }.search_scoped("", graph, limit, Some((tip, exclude)))
+}
+
 pub fn log(
     root: &Path,
     query: &str,

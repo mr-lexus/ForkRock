@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Branch(branches::BranchAction),
     Tab(Tab),
     Command(String),
     Input(Mode, String),
@@ -78,6 +79,9 @@ impl App {
         )
     }
     pub(super) fn context_menu(&mut self) -> Result<()> {
+        if self.place.tab == Tab::Branches {
+            return self.branch_actions();
+        }
         if self.place.tab == Tab::History || self.place.cmd.first().is_some_and(|s| s == "patch") {
             return self.history_menu();
         }
@@ -182,6 +186,7 @@ impl App {
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
         self.notice.clear();
         match action {
+            Action::Branch(b) => self.branch_action(b)?,
             Action::Tab(t) => self.tab(t),
             Action::Command(s) => self.command(&s)?,
             Action::Input(m, t) => self.open_editor(m, t),

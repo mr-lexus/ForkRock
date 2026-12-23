@@ -1,3 +1,4 @@
+mod branches;
 mod desktop;
 mod split;
 use super::*;
@@ -237,6 +238,9 @@ impl App {
             if self.place.tab == Tab::Changes {
                 self.changes_title(frame, list, &p);
             }
+            if self.place.tab == Tab::Branches {
+                self.branch_header(frame, list, &p);
+            }
             let full_labels = self.place.tab == Tab::Changes
                 && self
                     .rows
@@ -262,6 +266,17 @@ impl App {
                 .take(inner.height as usize)
             {
                 let on = i == self.place.item;
+                if let Target::Branch(b) = &item.target {
+                    self.draw_branch(
+                        frame,
+                        row(inner, (i - self.areas.top) as u16),
+                        &p,
+                        item,
+                        b,
+                        on,
+                    );
+                    continue;
+                }
                 if let Target::File(c) = &item.target {
                     let line = row(inner, (i - self.areas.top) as u16);
                     self.draw_change(frame, line, &p, c, on, full_labels);
@@ -304,7 +319,16 @@ impl App {
                 );
             }
         }
-        if !only_list {
+        if !only_list && self.place.tab == Tab::Branches {
+            if !only_detail {
+                self.areas.divider = Some(split);
+            }
+            self.branch_panel(
+                frame,
+                Rect::new(split, body.y, body.width - split, body.height),
+                &p,
+            );
+        } else if !only_list {
             if !only_detail {
                 self.areas.divider = Some(split);
             }
@@ -425,7 +449,7 @@ impl App {
         } else if self.prefix == Some('w') {
             " h/l focus   < > resize   = reset   z zoom "
         } else {
-            " F2 repos   F3 branches   F4 sync   ; actions   : commands   ? help   Tab focus   Esc back   q quit "
+            " F2 repos   F3 switch   F4 sync   F5 fetch   F6 branches   ; actions   : commands   ? help   Tab focus   Esc back   q quit "
         };
         let status = Line::from(vec![
             Span::styled(mode, bold(p.bg).bg(p.accent)),
