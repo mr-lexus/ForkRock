@@ -100,6 +100,20 @@ class Pane:
         col = self.cols * percent // 100
         self.wait(f"divider {percent}% at column {col + 1}", lambda rows: rows[2][col - 1:col + 1] == "┐┌")
 
+    def locate(self, label, y=None):
+        rows = [(i, "".join(row)) for i, row in enumerate(self.grid, 1) if y is None or i == y]
+        require(sum(row.count(label) for _, row in rows) == 1, f"Expected a single {label!r}")
+        return next((row.index(label) + 1, i) for i, row in rows if label in row)
+
+    def click(self, label, y=None, *, double=False):
+        x, y = self.locate(label, y)
+        self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m" * (2 if double else 1))
+
+    def quit(self):
+        self.send("q")
+        self.wait("terminal controls restored", lambda rows: self.modes.get("25") and
+                  all(self.modes.get(flag) is False for flag in ("1049", "1006", "1004", "2004")))
+
 
 def exercise(pane, state):
     def width(expected):
@@ -180,9 +194,7 @@ def exercise(pane, state):
     pane.contains("alpha.txt", "disk-change")
     pane.send(":mouse\r")
     pane.wait("mouse on", lambda rows: pane.modes.get("1006") is True)
-    pane.send("q")
-    pane.wait("terminal controls restored", lambda rows: pane.modes.get("25") and
-              all(pane.modes.get(flag) is False for flag in ("1049", "1006", "1004", "2004")))
+    pane.quit()
 
 
 def smoke(args, home, pane_type=Pane, before_exercise=None):
@@ -212,7 +224,20 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
     def snapshot():
         return (run("git", "rev-parse", "HEAD"), (repo / ".git/index").read_bytes(), tracked.read_bytes())
 
+    def original(pane):
+        if before_exercise:
+            before_exercise(pane)
+        exercise(pane, home / "state")
+
     before = snapshot()
+    session(repo, env, pane_type, original)
+    require(before == snapshot(), "HEAD, index or files changed")
+    print("OK termios, exit status, HEAD, index and file")
+    commit_smoke(home, env, pane_type)
+    commit_smoke(home, env, pane_type, mouse=True)
+
+
+def session(repo, env, pane_type, scenario, *, trusted=True):
     master, slave = pty.openpty()
     try:
         pane = pane_type(master)
@@ -222,17 +247,17 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
 import os, subprocess, sys, termios
 os.login_tty(int(sys.argv[1]))
 saved = termios.tcgetattr(0)
-code = subprocess.call(["forkrock", "--trust"])
+code = subprocess.call(["forkrock", *sys.argv[2:]])
 if termios.tcgetattr(0) != saved:
     sys.exit(42)
 sys.exit(0 if code == 0 else 1)
 """
-        child = subprocess.Popen([sys.executable, "-I", "-c", launch, str(slave)],
-                                 pass_fds=(slave,), cwd=repo, env=env)
+        cmd = [sys.executable, "-I", "-c", launch, str(slave)]
+        if trusted:
+            cmd.append("--trust")
+        child = subprocess.Popen(cmd, pass_fds=(slave,), cwd=repo, env=env)
         try:
-            if before_exercise:
-                before_exercise(pane)
-            exercise(pane, home / "state")
+            scenario(pane)
             code = child.wait(timeout=5)
             require(code != 42, "TTY flags were not restored")
             require(code == 0, f"Nonzero exit from terminal session ({code})")
@@ -243,8 +268,138 @@ sys.exit(0 if code == 0 else 1)
     finally:
         os.close(slave)
         os.close(master)
-    require(before == snapshot(), "HEAD, index or files changed")
-    print("OK termios, exit status, HEAD, index and file")
+
+
+def commit_smoke(home, env, pane_type, *, mouse=False):
+    """Use a separate repository and profile for the test that writes a commit."""
+    mode = "mouse" if mouse else "keyboard"
+    repo = home / f"{mode}-test"
+    repo.mkdir()
+    env = dict(env, FORKROCK_STATE_DIR=str(home / f"{mode}-state"))
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, timeout=15).strip()
+
+    git("init", "--template=", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    selected = repo / "alpha-long-filename-for-ui.rs"
+    skipped = repo / "beta.txt"
+    staged = repo / "side.txt"
+    extra = repo / "untracked.md"
+    selected.write_text("start\n")
+    skipped.write_text("keep\n")
+    staged.write_text("original\n")
+    git("add", selected.name, skipped.name, staged.name)
+    git("commit", "-qm", "base")
+    selected.write_text("first-disk-edit\n")
+    if mouse:
+        remote = str(home / "origin.git")
+        git("init", "--template=", "-q", "--bare", "-b", "main", remote)
+        git("remote", "add", "origin", remote)
+        git("push", "-q", "--set-upstream", "origin", "main")
+        skipped.write_text("keep this edit on disk\n")
+    staged.write_text("reserved-for-later\n")
+    git("add", staged.name)
+    extra.write_text("not selected\n")
+    head = git("rev-parse", "HEAD")
+    index = repo / ".git/index"
+    before = index.read_bytes()
+
+    checked, empty = "\uf14a", "\uf096"
+
+    def keyboard_commit(pane):
+        pane.contains("For commit", "1/3", "first-disk-edit")
+        for cols, rows, label in ((180, 45, "Modified"), (120, 32, " M "), (80, 24, "Modified")):
+            pane.resize(cols, rows)
+            width = cols * 38 // 100 if cols >= 98 else cols
+            pane.wait(f"adaptive statuses at {cols}x{rows}", lambda lines:
+                      selected.name in lines[3][:width] and label in lines[3][:width]
+                      and checked in lines[3] and empty in lines[4] and empty in lines[5])
+        pane.resize(132, 35)
+        pane.contains("For commit", "first-disk-edit")
+        pane.send(":icons plain\r")
+        pane.wait("plain markers", lambda lines: "[x]" in lines[3] and "[ ]" in lines[4])
+        pane.send(":icons nerd\r")
+        pane.wait("Nerd Font markers", lambda lines: checked in lines[3] and empty in lines[4])
+        for key, command, title in (("\x1bOQ", "repos", "Repositories"),
+                                    ("\x1bOR", "branches", "Branches"),
+                                    ("\x1bOS", "sync", "Sync · main")):
+            for shortcut in (key, f":{command}\r"):
+                pane.send(shortcut)
+                pane.contains(title, "Type to filter")
+                pane.send("\x1b")
+                pane.wait(f"close {command}", lambda lines: "Type to filter" not in "\n".join(lines))
+
+        pane.click(checked, 4)
+        pane.contains("0/3")
+        pane.click("For commit", 3)
+        pane.wait("Git index shows only the existing staged file", lambda lines:
+                  "Git index" in lines[2] and "1/3" in lines[2] and checked in lines[4])
+        pane.click("Git index", 3)
+        pane.contains("For commit", "0/3")
+        pane.send("x")
+        pane.wait("restore private choice", lambda lines: "1/3" in lines[2] and checked in lines[3])
+        require(index.read_bytes() == before, "Changing selection mode rewrote the Git index")
+
+        pane.send("c")
+        pane.contains("Commit message", "Commit (1)", "Remaining staged (1)", "first-disk-edit")
+        pane.send("only selected work")
+        pane.contains("only selected work")
+        selected.write_text("updated-after-review\n")
+        pane.send("\x13")
+        pane.contains("Commit stopped", "draft saved")
+        require(git("rev-parse", "HEAD") == head and index.read_bytes() == before,
+                "Stale preview wrote HEAD or index")
+        pane.send("1")
+        pane.contains("For commit", "updated-after-review", "only selected work")
+        pane.send("c")
+        pane.contains("Commit message", "only selected work", "Remaining staged (1)", "updated-after-review")
+        pane.send("\x13")
+        pane.contains("Commit created")
+        pane.quit()
+
+    def mouse_commit(pane):
+        pane.contains("Trust and open", repo.name)
+        pane.click("Trust and open")
+        pane.contains("For commit", "2/4", skipped.name, "Summary", "Fetch")
+        # Releasing the divider on the commit button must finish only the drag.
+        pane.split(38)
+        pane.send("\x1b[<0;51;6M\x1b[<32;67;6M")
+        pane.split(50)
+        x, y = pane.locate("Commit to main")
+        pane.send(f"\x1b[<0;{x};{y}m")
+        pane.contains("NORMAL", "first-disk-edit")
+        pane.click(checked, 5)
+        pane.wait("unchecked disk edit", lambda lines: "1/4" in lines[2] and
+                  skipped.name in lines[4] and empty in lines[4] and checked in lines[3])
+        require(index.read_bytes() == before, "Mouse selection changed the index")
+        pane.click("Summary")
+        pane.contains("Commit message", "Commit (1)", "Remaining staged (1)", "first-disk-edit")
+        pane.send("commit by mouse")
+        pane.contains("commit by mouse", "Commit to main")
+        pane.click("Commit to main", double=True)
+        pane.contains("Commit created", "Push ↑1", "NORMAL")
+        pane.quit()
+
+    session(repo, env, pane_type, mouse_commit if mouse else keyboard_commit, trusted=not mouse)
+    expected = b"first-disk-edit" if mouse else b"updated-after-review"
+    message = b"commit by mouse" if mouse else b"only selected work"
+    require(git("rev-parse", "HEAD^") == head and git("log", "-1", "--format=%s") == message,
+            f"Expected one {mode} commit with the exact message")
+    require(git("diff", "--name-only", "HEAD^", "HEAD") == selected.name.encode() and
+            git("show", f"HEAD:{selected.name}") == expected, "Wrong commit contents")
+    require(git("diff", "--cached", "--name-only") == staged.name.encode() and
+            git("show", f":{staged.name}") == b"reserved-for-later", "Existing staged edit was lost")
+    require(git("diff", "--name-only") == (skipped.name.encode() if mouse else b""),
+            "The commit left unexpected working-tree edits")
+    if mouse:
+        require(git("--git-dir", remote, "rev-parse", "refs/heads/main") == head, "Unexpected push")
+        require(skipped.read_bytes() == b"keep this edit on disk\n", "Unchecked edit was lost")
+        print("OK remote branch and unchecked edit unchanged")
+    require(git("ls-files", "--others") == extra.name.encode() and
+            extra.read_bytes() == b"not selected\n", "Untracked file was modified or added")
+    print(f"OK one {mode} commit, preserved staged and untracked files, termios and exit")
 
 
 def main():

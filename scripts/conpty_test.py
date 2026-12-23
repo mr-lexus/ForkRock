@@ -78,9 +78,20 @@ def screen():
         data = c.create_unicode_buffer(width * height)
         checked(native("ReadConsoleOutputCharacterW", BOOL, HANDLE, PTR, DWORD, Coord, PTR)(
             console, data, len(data), Coord(0, 0), c.byref(count)))
-        if count.value != len(data):
-            return []  # resize while sampling
-        return [data[i:i + width].rstrip() for i in range(0, len(data), width)]
+        if count.value == len(data):
+            return [data[i:i + width].rstrip() for i in range(0, len(data), width)]
+        # A visible saved draft may contain wide characters. A stable screen
+        # need not have one UTF-16 code unit per column. Read by coordinates
+        # so the first wide character cannot shift all later rows.
+        rows = []
+        for y in range(height):
+            checked(native("ReadConsoleOutputCharacterW", BOOL, HANDLE, PTR, DWORD, Coord, PTR)(
+                console, data, width, Coord(0, y), c.byref(count)))
+            if not count.value:
+                return []
+            rows.append(data[:count.value].rstrip())
+        checked(native("GetConsoleScreenBufferInfo", BOOL, HANDLE, PTR)(console, c.byref(info)))
+        return rows if (info.size.x, info.size.y) == (width, height) else []
     finally:
         close(console)
 
@@ -231,9 +242,13 @@ def exercise(t, profile, head, unchanged):
     t.send(" palpha.txt" + key(51, 4, 35, 16) + "L42\r")
     t.wait("file alpha.txt", "42 change-42")
     t.send(" b")
-    t.wait("blame alpha.txt", "42 " + head[:10])
+    line_42 = "42 " + head[:10]
+    t.wait("blame alpha.txt", line_42)
     t.send("\x1b[H")
-    t.wait("blame alpha.txt", "1 ", check=lambda r: "42 " not in r[-4])
+    # A short commit ID can end in "42". Verify the first row and make
+    # sure the previous record has scrolled out of view.
+    t.wait("blame alpha.txt", check=lambda r: "alpha.txt:1 │ disk-change" in r[3]
+           and line_42 not in "\n".join(r))
     t.send(key(79, 24, 15, 8))
     t.wait("file alpha.txt", "42 change-42")
     t.send(esc)
