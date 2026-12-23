@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090f17">
-  <meta name="description" content="ForkRock — терминальный Git-клиент на Rust. Коммиты по файлам и строкам, значки Nerd Fonts, история, рабочие копии и git bisect.">
+  <meta name="description" content="ForkRock — терминальный Git-клиент на Rust. Коммиты по файлам и строкам, значки Nerd Fonts, история, ветки и рабочие копии.">
   <meta name="referrer" content="no-referrer">
   <title>ForkRock — Git в вашем терминале</title>
   <link rel="icon" type="image/svg+xml" href="./mark.svg">
@@ -42,7 +42,7 @@
         <div class="intro">
           <div class="eyebrow"><svg><use href="#terminal"/></svg> Git-клиент на Rust</div>
           <h1>Git в вашем<br><em>терминале.</em></h1>
-          <p>Собирайте коммиты из нужных правок, переключайтесь между рабочими копиями и находите версию, в которой сломался тест.</p>
+          <p>Собирайте коммиты из нужных правок, сравнивайте версии файлов и переключайтесь между рабочими копиями.</p>
           <div class="actions">
             <a class="button" href="#install"><svg><use href="#down"/></svg>Установить</a>
             <a class="quiet" href="#guide">Как начать <svg><use href="#arrow"/></svg></a>
@@ -59,11 +59,22 @@
             </div>
             <div class="app">
               <div class="project"><strong>FORKROCK</strong><span>atlas</span><b><svg aria-hidden="true"><use href="#git"/></svg>feat/routes</b><span class="counts">I 1 &nbsp; D 2 &nbsp; ? 1</span></div>
-              <div class="tabs" role="tablist" aria-label="Режимы ForkRock">
-                <button role="tab" aria-selected="true" aria-controls="panes"><span>1</span> Changes</button>
-                <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>2</span> History</button>
-                <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>3</span> Worktrees</button>
-                <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>4</span> Bisect</button>
+              <div class="toolbar">
+                <div class="tabs" role="tablist" aria-label="Режимы ForkRock">
+                  <button role="tab" aria-selected="true" aria-controls="panes"><span>1</span> Changes</button>
+                  <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>2</span> History</button>
+                  <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>3</span> Worktrees</button>
+                </div>
+                <button id="help" title="Справка по демонстрации">Help</button>
+                <button id="view" title="Развернуть или свернуть демонстрацию">View</button>
+                <button id="find" title="Найти в списке">Find</button>
+                <button id="actions" aria-expanded="false" aria-controls="commands" title="Действия"><span aria-hidden="true">☰</span> Actions</button>
+                <div id="commands" role="group" aria-label="Действия" hidden>
+                  <button id="write">Commit <kbd>c</kbd></button>
+                  <button id="open-bisect" aria-haspopup="dialog" aria-controls="bisect">Bisect <kbd>4</kbd></button>
+                  <button data-command="find">Find <kbd>/</kbd></button>
+                  <button data-command="help">Help <kbd>?</kbd></button>
+                </div>
               </div>
               <div id="panes" role="tabpanel" aria-label="Пример проекта atlas">
                 <div class="pane files">
@@ -76,10 +87,10 @@
                 </div>
                 <div class="pane diff"><b class="pane-title" id="filename">src/routes.rs</b><pre id="code" aria-live="polite"></pre></div>
               </div>
-              <div class="status"><strong>NORMAL</strong><span id="hint">↑ ↓ выбор &nbsp; 1–4 вкладки</span><button id="help" aria-label="Справка по демонстрации">? help</button></div>
+              <div class="status"><strong>NORMAL</strong><span id="hint">↑ ↓ выбор &nbsp; 1–3 вкладки &nbsp; ; действия</span><input id="query" type="search" aria-label="Поиск в списке" placeholder="Поиск в списке" hidden></div>
             </div>
           </section>
-          <div class="caption"><svg><use href="#keys"/></svg> Пример без запуска Git. Выберите файлы или вкладку <kbd>1</kbd>–<kbd>4</kbd></div>
+          <div class="caption"><svg><use href="#keys"/></svg> Пример без запуска Git. Выберите файлы или вкладку <kbd>1</kbd>–<kbd>3</kbd></div>
         </div>
       </div>
     </section>
@@ -105,26 +116,28 @@
       </article>
     </section>
 
-    <section class="bisect">
-      <div class="shell split">
-        <div>
-          <div class="eyebrow"><svg><use href="#git"/></svg> git bisect</div>
-          <h2>Когда появился баг?</h2>
-          <p>Отметьте две версии — исправную и проблемную. ForkRock предложит коммит между ними для проверки в отдельной рабочей копии.</p>
-          <p>Проверяйте версии вручную или запустите серию тестов одной командой.</p>
-        </div>
-        <div class="experiment">
-          <div class="mini-head">Пример поиска <button id="restart">Начать заново ↻</button></div>
-          <div id="nodes" aria-hidden="true"></div>
-          <div id="progress" role="status"></div>
-          <div class="choices">
-            <button value="good">Good <small>работает</small></button>
-            <button value="bad">Bad <small>есть баг</small></button>
-            <button value="skip">Skip <small>пропуск</small></button>
-          </div>
-        </div>
+    <dialog class="experiment" id="bisect" aria-labelledby="bisect-title">
+      <div class="mini-head">
+        <span class="eyebrow" id="bisect-title"><svg aria-hidden="true"><use href="#git"/></svg>git bisect</span>
+        <button id="close-bisect">Закрыть ×</button>
       </div>
-    </section>
+      <p>В этом примере первая версия работает, а в последней есть ошибка. Выберите результат проверки для каждого предложенного коммита. Git не запускается.</p>
+      <div id="nodes" aria-hidden="true"></div>
+      <div id="progress" role="status"></div>
+      <div class="choices">
+        <button value="good">Good <small>работает</small></button>
+        <button value="bad">Bad <small>есть баг</small></button>
+        <button value="skip">Skip <small>пропуск</small></button>
+      </div>
+      <details>
+        <summary>Журнал проверок</summary>
+        <pre id="bisect-log"></pre>
+      </details>
+      <div class="mini-head">
+        <button id="restart">Начать заново ↻</button>
+        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/bisect.md">Инструкция ↗</a>
+      </div>
+    </dialog>
 
     <section class="shell split setup" id="install">
       <div>
@@ -157,7 +170,7 @@
       <ol>
         <li><div><h3>Откройте проект</h3><p>В папке проекта введите <code>forkrock</code>. Доверяйте только знакомым репозиториям. Git может запускать их фильтры и hooks.</p><p>Выберите в верхней строке проект (<kbd>F2</kbd>), ветку (<kbd>F3</kbd>) или синхронизацию (<kbd>F4</kbd>).</p></div></li>
         <li><div><h3>Соберите коммит</h3><p>В Changes отметьте файлы мышью или клавишей <kbd>x</kbd>. Для работы с индексом Git переключите режим клавишей <kbd>m</kbd>.</p><p>Нажмите <kbd>c</kbd>, введите заголовок и проверьте патч. Кнопка <code>Commit to …</code> или <kbd>Ctrl+S</kbd> сразу создаёт локальный коммит.</p></div></li>
-        <li><div><h3>Проверьте старую версию</h3><p>Откройте историю клавишей <kbd>2</kbd>, рабочие копии через <kbd>3</kbd> или Bisect через <kbd>4</kbd>.</p><p>Перед запуском тестов проверьте код. Отдельная папка использует ваши системные права.</p></div></li>
+        <li><div><h3>Сравните версии</h3><p>Нажмите <kbd>2</kbd>, выберите коммит и откройте список его файлов. Клавиша <kbd>3</kbd> показывает рабочие копии.</p><p>Откройте меню Actions правой кнопкой мыши или клавишей <kbd>;</kbd>. Здесь собраны действия для выбранной строки.</p></div></li>
       </ol>
       <div id="manuals">
         <a href="./changes.html">Снимок экрана Changes ↗</a>
@@ -165,7 +178,6 @@
         <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/interface.md">Управление ↗</a>
         <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/operations.md">Изменения и коммиты ↗</a>
         <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/history.md">История и поиск ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/bisect.md">Поиск регрессии ↗</a>
         <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/ai.md">Профили AI ↗</a>
       </div>
     </section>
