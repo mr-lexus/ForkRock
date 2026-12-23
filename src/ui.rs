@@ -4,6 +4,7 @@ mod compare;
 mod draw;
 mod explorer;
 use explorer::Panel;
+mod fetch;
 mod menu;
 mod navigation;
 mod selection;
@@ -185,7 +186,7 @@ struct Suggestion {
     text: String,
 }
 enum Response {
-    Compared(Arc<history::Comparison>, Option<bool>),
+    Compared(Arc<history::Comparison>, compare::View),
     Forecast(Arc<history::Comparison>, Option<&'static str>, String),
     Branches(Vec<Arc<branches::Branch>>),
     CommitFiles(explorer::Listing),
@@ -232,6 +233,7 @@ struct App {
     composer: Composer,
     ws: Workspace,
     monitor: Monitor,
+    fetch: fetch::Fetcher,
     profile: Profile,
     place: Place,
     rows: Vec<Row>,
@@ -327,6 +329,7 @@ impl App {
             ws,
             profile,
             monitor,
+            fetch: Default::default(),
             place: Place::default(),
             rows: vec![],
             log: vec![],
@@ -462,6 +465,7 @@ impl App {
     fn install(&mut self, ws: Workspace) -> Result<()> {
         let profile = Profile::load(&ws.repo)?;
         if ws.repo.common != self.ws.repo.common {
+            self.fetch = Default::default();
             self.good.clear();
             self.bad.clear();
         }
@@ -813,6 +817,7 @@ impl App {
             self.activate_tab();
         }
         self.poll_ai()?;
+        self.poll_fetch()?;
         self.poll_composer()?;
         if let Some(job) = &self.busy {
             if let Some(updates) = &job.progress
@@ -1168,6 +1173,7 @@ impl App {
             "branch-list" => self.tab(Tab::Branches),
             "compare" if tail.is_empty() => self.compare_action(compare::Compare::Open)?,
             "sync" => self.sync_menu()?,
+            "fetch" if tail.is_empty() => self.fetch_menu()?,
             "icons" => self.set_icons(tail)?,
             "actions" => self.context_menu()?,
             "project" if tail.starts_with("init ") => self.request(vec![
@@ -1466,7 +1472,13 @@ impl App {
             "State changed. Review again."
         );
         let repo = self.ws.repo.clone();
-        if args[0] == "image" {
+        if args[0] == "fetch"
+            && let navigation::Pending::EnableFetch(source) = &self.navigation
+        {
+            let source = source.clone();
+            self.navigation = Default::default();
+            self.approve_fetch(source)?;
+        } else if args[0] == "image" {
             let report = screen
                 .suspend(|| forkrock::media::display(&repo, &args[1..], &confirmation.preview))?;
             self.page("Image", &report);
@@ -2078,7 +2090,7 @@ impl App {
                         .first()
                         .is_some_and(|s| s == "branch-compare") =>
                 {
-                    self.start_compare(self.place.cmd[1].clone(), None)?;
+                    self.start_compare(self.place.cmd[1].clone(), compare::View::Overview)?;
                 }
                 Char('r') => {
                     self.populate();
@@ -2102,6 +2114,7 @@ impl App {
                 self.branch_key(k.code)?
             }
             F(4) => self.sync_menu()?,
+            F(5) => self.fetch_menu()?,
             F(10) | Char(';') => self.context_menu()?,
             Char('m') if self.place.tab == self::Tab::Changes => self.change_mode(),
             Char('x') if self.place.tab == self::Tab::Changes => self.pick_current()?,

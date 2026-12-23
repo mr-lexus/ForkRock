@@ -273,6 +273,53 @@ fn refs_conflicts_and_stash() {
 }
 
 #[test]
+fn background_fetch_only_refreshes_reviewed_tracking_refs() {
+    isolated(
+        "background_fetch_only_refreshes_reviewed_tracking_refs",
+        |r| {
+            use forkrock::ops::FetchSource;
+            use std::sync::atomic::AtomicBool;
+            initial(r);
+            let server = r.parent().unwrap().join("server with spaces.git");
+            let remote = server.to_str().unwrap();
+            git(r, &["init", "--bare", "--template=", "-b", "main", remote]);
+            git(r, &["remote", "add", "origin", remote]);
+            git(r, &["push", "-u", "origin", "main"]);
+            let oid = git(r, &["rev-parse", "HEAD"]);
+            git(r, &["config", "fetch.prune", "true"]);
+            git(r, &["update-ref", "refs/remotes/origin/old", &oid]);
+            git(&server, &["branch", "feature/name"]);
+            git(&server, &["tag", "remote-only"]);
+            write(r, ".git/FETCH_HEAD", "retain me\n");
+            write(r, "one", "staged\n");
+            git(r, &["add", "one"]);
+            write(r, "one", "working copy\n");
+            let index = fs::read(r.join(".git/index")).unwrap();
+            let source = FetchSource::read(r, "origin").unwrap();
+            assert!(source.refresh(r, &AtomicBool::new(true)).is_err());
+            assert_eq!(
+                git(r, &["branch", "-r", "--list", "origin/feature/name"]),
+                ""
+            );
+            for _ in 0..2 {
+                let missing = source.refresh(r, &AtomicBool::new(false)).unwrap();
+                assert_eq!(missing.into_iter().collect::<Vec<_>>(), ["origin/old"]);
+            }
+            assert_eq!(git(r, &["rev-parse", "origin/feature/name"]), oid);
+            assert_eq!(git(r, &["rev-parse", "origin/old"]), oid);
+            assert_eq!(git(r, &["rev-parse", "HEAD"]), oid);
+            assert_eq!(git(r, &["tag"]), "");
+            assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+            assert_eq!(fs::read(r.join(".git/FETCH_HEAD")).unwrap(), b"retain me\n");
+            assert_eq!(fs::read(r.join("one")).unwrap(), b"working copy\n");
+            git(r, &["remote", "set-url", "origin", "other"]);
+            let err = source.refresh(r, &AtomicBool::new(false)).unwrap_err();
+            assert!(err.to_string().contains("destination changed"));
+        },
+    )
+}
+
+#[test]
 fn explicit_push_lease_and_fetch() {
     isolated("explicit_push_lease_and_fetch", |r| {
         initial(r);

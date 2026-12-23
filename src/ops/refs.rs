@@ -3,7 +3,7 @@
 use super::*;
 
 mod integrate;
-mod network;
+pub(super) mod network;
 mod stash;
 
 pub(super) fn branch(root: &Path, name: &str) -> Result<String> {

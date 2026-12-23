@@ -274,6 +274,65 @@ impl App {
         frame.render_widget(Paragraph::new(s).centered().style(paint), rect);
         self.areas.buttons.push((rect, action));
     }
+    fn sync_buttons(&self, width: u16) -> Vec<(String, Action)> {
+        let name = self.remote_name();
+        let failed = self.fetch_failed(name);
+        let label = if self.fetch_running() {
+            "Fetching…"
+        } else if failed {
+            if width >= 64 { "Retry Fetch" } else { "Retry" }
+        } else {
+            "Fetch"
+        };
+        let fetch = if width >= 80 {
+            format!(
+                "{}{} F5 · {}  ",
+                self.icon(" "),
+                label,
+                self.fetch_age(name)
+            )
+        } else if width >= 52 {
+            format!("{label} F5  ")
+        } else {
+            format!("{label} ")
+        };
+        let mut buttons = vec![(fetch, Action::Command("fetch".into()))];
+        let status = &self.ws.status;
+        if width >= 110 && !status.upstream.is_empty() {
+            let upstream = clipped(&status.upstream, usize::from(width / 6));
+            buttons.push((format!("{upstream} · "), Action::Command("sync".into())));
+        }
+        let label = self.sync_label();
+        let (glyph, action) = match label.split_whitespace().next().unwrap_or("") {
+            "Push" => (" ", "Push"),
+            "Pull" => (" ", "Pull"),
+            "Publish" => (" ", "Publish"),
+            "Resolve" if width >= 80 => (" ", "Resolve conflicts"),
+            "Fetch" => (" ", "Sync"),
+            other => (" ", other),
+        };
+        let icon = if width >= 80 { self.icon(glyph) } else { "" };
+        buttons.push((format!("{icon}{action} "), Action::Command("sync".into())));
+        if let Some((up, down)) = self.sync_counts() {
+            for (arrow, count, incoming) in [("↑", up, false), ("↓", down, true)] {
+                let n = if width < 100 && count > 9999 {
+                    "9k+".into()
+                } else if count > 999_999_999 {
+                    "999M+".into()
+                } else {
+                    count.to_string()
+                };
+                buttons.push((
+                    format!("{arrow}{n} "),
+                    Action::Nav(navigation::Nav::CompareUpstream(incoming)),
+                ));
+            }
+        } else if !status.upstream.is_empty() {
+            buttons.push(("↑? ↓?".into(), Action::Command("sync".into())));
+        }
+        buttons
+    }
+
     pub(super) fn toolbar(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         let w = area.width;
         frame.render_widget(
@@ -296,10 +355,18 @@ impl App {
         let (a, b, c) = state.counts();
         let stats = format!(" I {a}   D {b}   ? {c} ");
         let operation = self.ws.repo.operation().unwrap_or("");
-        let sync = self.sync_label();
-        let sync_width = (sync.width() as u16 + 5).min(w / 3).max(12);
-        let brand = if w >= 66 { 10 } else { 0 };
-        let stat_width = if w >= 100 { stats.width() as u16 } else { 0 };
+        let controls = self.sync_buttons(w);
+        let sync_width: u16 = controls.iter().map(|(s, _)| s.width() as u16).sum();
+        let brand = if w >= 66 && w >= sync_width + 26 {
+            10
+        } else {
+            0
+        };
+        let stat_width = if w >= 100 && w >= sync_width + brand + stats.width() as u16 + 22 {
+            stats.width() as u16
+        } else {
+            0
+        };
         let space = w - brand - sync_width - stat_width;
         let project_width = space / 2;
         let branch_width = space - project_width;
@@ -312,18 +379,6 @@ impl App {
         };
         let project = make("  ", &short, project_width);
         let branch = make("  ", &branch, branch_width);
-        let glyph = if sync.starts_with("Push") || sync.starts_with("Publish") {
-            " "
-        } else if sync.starts_with("Pull") {
-            " "
-        } else {
-            " "
-        };
-        let sync = if sync.width() + self.icon(glyph).width() <= sync_width as usize {
-            format!("{}{sync}", self.icon(glyph))
-        } else {
-            sync.split_whitespace().next().unwrap_or("Sync").into()
-        };
         if brand > 0 {
             self.button(
                 frame,
@@ -353,13 +408,26 @@ impl App {
                 Rect::new(brand + space, 0, stat_width, 1),
             );
         }
-        self.button(
-            frame,
-            Rect::new(w - sync_width, 0, sync_width, 1),
-            &sync,
-            bold(p.accent).bg(p.panel),
-            Action::Command("sync".into()),
-        );
+        let mut x = w - sync_width;
+        for (text, action) in controls {
+            let width = text.width() as u16;
+            let color = if text.contains("Retry")
+                || text.contains("Resolve")
+                || text.contains('↑') && self.tracking_missing()
+            {
+                p.bad
+            } else {
+                p.accent
+            };
+            self.button(
+                frame,
+                Rect::new(x, 0, width, 1),
+                &text,
+                bold(color).bg(p.panel),
+                action,
+            );
+            x += width;
+        }
         self.areas.tabs = row(area, 1);
         let mut x = 0;
         let primary = [

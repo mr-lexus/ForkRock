@@ -1,6 +1,8 @@
 //! Network commands use a single explicit destination and never include raw
 //! transport diagnostics in the UI.
 use super::*;
+mod fetch;
+pub use fetch::FetchSource;
 
 fn remote(name: &str) -> Result<&str> {
     ensure!(
@@ -154,7 +156,11 @@ pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
         let list = urls(root, name, false)?;
         ensure!(list.len() == 1, "Ambiguous fetch destination");
         let (refs, prune) = fetch_spec(root, name, a.get(1))?;
-        return Ok(format!("{} → {refs}\nprune={prune}", view(&list[0])));
+        return Ok(format!(
+            "{} → {refs}\nprune={prune}\nTarget fingerprint {}",
+            view(&list[0]),
+            hash(list[0].as_bytes())
+        ));
     }
     let (to, local, reference) = target(root, op, a)?;
     let source = if op == "push-delete" {

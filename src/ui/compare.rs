@@ -4,6 +4,14 @@ use super::*;
 use forkrock::profile::SyncPreference;
 use navigation::{Nav, Pending};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    RememberBase,
+    Overview,
+    Outgoing,
+    Incoming,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Compare {
     Open,
@@ -19,7 +27,7 @@ pub(super) enum Compare {
 }
 
 impl App {
-    pub(super) fn start_compare(&mut self, reference: String, side: Option<bool>) -> Result<()> {
+    pub(super) fn start_compare(&mut self, reference: String, side: View) -> Result<()> {
         self.ws.validate()?;
         ensure!(
             !self.ws.repo.bare && !self.ws.status.oid.is_empty(),
@@ -37,12 +45,8 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn accept_compare(
-        &mut self,
-        c: Arc<history::Comparison>,
-        side: Option<bool>,
-    ) -> Result<()> {
-        if side.is_none()
+    pub(super) fn accept_compare(&mut self, c: Arc<history::Comparison>, side: View) -> Result<()> {
+        if side == View::RememberBase
             && !c.branch.is_empty()
             && self.profile.comparison_bases.get(c.current_name()) != Some(&c.reference)
         {
@@ -60,12 +64,10 @@ impl App {
         );
         self.preview = Preview::from(&title, &c.summary);
         self.place.comparison = Some(c);
-        if let Some(incoming) = side {
-            self.compare_action(if incoming {
-                Compare::Other
-            } else {
-                Compare::Local
-            })?;
+        match side {
+            View::Incoming => self.compare_action(Compare::Other)?,
+            View::Outgoing => self.compare_action(Compare::Local)?,
+            View::RememberBase | View::Overview => {}
         }
         Ok(())
     }
@@ -133,7 +135,7 @@ impl App {
                     )
                     .is_ok()
                 {
-                    return self.start_compare(base.clone(), None);
+                    return self.start_compare(base.clone(), View::Overview);
                 }
                 return self.navigate(Nav::CompareBranches);
             }
