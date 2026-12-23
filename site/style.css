@@ -77,9 +77,12 @@ p { color: var(--muted); line-height: 1.63 }
 .app { padding: 1.07em 1.12em 1em; --muted: #92a6c1 }
 .project { gap: .8em; background: var(--panel); height: 2em; white-space: nowrap }
 .project strong, .status strong { display: inline-block; color: #0d131e; background: var(--mint); padding: .15em .7em; line-height: 1.7; font-weight: 700 }
-.project b { display: flex; align-items: center; gap: .4em; color: var(--mint); font-weight: 550 }
+.project button { padding: .2em .35em; gap: .4em; color: var(--mint); font-weight: 550 }
+.project button:hover, .project button:focus-visible { background: #213c4a; outline-offset: -2px }
+.project #branch { margin-right: auto }
+.project #sync { background: #213c4a }
 .project svg, #commit svg { width: 1.15em; height: 1.15em }
-.counts { color: #c5d5e7; margin-left: auto; margin-right: .9em; font-size: .92em }
+.counts { color: #c5d5e7; font-size: .92em }
 .toolbar { position: relative; margin: .55em 0 1.3em; color: var(--muted); white-space: nowrap; font-size: .98em }
 .toolbar button { padding: .3em .52em; gap: .4em }
 .tabs { margin-right: auto }
@@ -109,6 +112,25 @@ p { color: var(--muted); line-height: 1.63 }
 #rows button i { color: var(--mint); font-style: normal; font-size: .95em }
 #rows button span { overflow: hidden; text-overflow: ellipsis }
 #rows button:focus-visible, .tabs button:focus-visible { outline-offset: -2px }
+#panes.history { grid-template-columns: minmax(0, 27%) minmax(0, 27%) minmax(0, 1fr) }
+#changed, #unique { overflow: auto; scrollbar-width: thin; max-height: 100% }
+#changed button, #unique button, #compare-files button {
+  display: block; width: 100%; padding: .37em; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#changed button { white-space: normal; overflow-wrap: anywhere }
+#changed button[aria-pressed=true], #unique button[aria-pressed=true] { color: var(--mint); background: #213c4a }
+.segments:not([hidden]) { display: flex; gap: .25em; background: #0c1521; padding: .2em; border-radius: 4px }
+.segments button { flex: 1; background: var(--panel); padding: .38em; line-height: 1.3; min-width: 0; overflow-wrap: anywhere; text-wrap: balance }
+.segments button[aria-pressed=true] { color: var(--mint); background: #213c4a }
+#scope { margin-bottom: .5em }
+#comparison:not([hidden]) { height: 100%; display: flex; flex-direction: column; gap: .55em }
+#unique { min-height: 2.4em; flex: 1 }
+#compare-files { display: flex; gap: .4em; flex-wrap: wrap }
+#compare-files button { width: auto; max-width: 100%; color: var(--mint); border-bottom: 1px solid #53b7ab; padding-block: 0 }
+#preview { background: var(--mint); color: #0d131e; border-radius: 3px; font-weight: 700; padding-block: .29em }
+#preview:disabled { background: var(--panel); color: var(--muted) }
+#comparison button:focus-visible, #changed button:focus-visible, #scope button:focus-visible { outline-offset: -2px }
 .file { display: flex }
 .file label { display: flex; align-items: center; padding-inline: .45em; cursor: pointer }
 .file input { width: 1.1em; height: 1.1em; margin: 0; font: inherit; accent-color: var(--mint); cursor: pointer }
@@ -156,6 +178,17 @@ body.zoom { overflow: hidden }
 .experiment summary { cursor: pointer }
 .experiment pre { margin-top: .5rem; font: .9rem/1.6 var(--mono) }
 .experiment a, #close-bisect { font-size: .9rem }
+#walkthrough .mini-head { gap: .5rem; flex-wrap: wrap; padding-bottom: .8rem; border-bottom: 1px solid var(--line) }
+#walkthrough .eyebrow { overflow-wrap: anywhere; min-width: 0 }
+#walkthrough small { color: var(--muted) }
+#example { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6em; margin: 1em 0; font: .9rem/1.5 var(--mono) }
+#example p { margin: 0; font: 1rem/1.45 "Segoe UI", sans-serif }
+#example b { color: var(--mint) }
+#example code { color: #c5d5e7; overflow-wrap: anywhere }
+#example pre { margin: 0; background: var(--bg); padding: .9em; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--good) }
+#example button { border-radius: 4px; background: #1b2a3c; padding: .65em; color: inherit; overflow-wrap: anywhere }
+#example button[aria-pressed=true], #example button:hover:enabled { color: var(--mint); background: #213c4a }
+#example button:disabled { opacity: .46; cursor: default }
 .split h2, .guide h2 { font-size: clamp(2.2rem, 3.15vw, 3rem); letter-spacing: -.05em; line-height: 1.13 }
 .split h2 { margin: 17px 0 20px }
 .split p { max-width: 29em; font-size: 1.08rem; margin-top: 12px }
@@ -254,17 +287,24 @@ footer .brand { margin-right: auto; font-size: 1.18rem; color: var(--text) }
   footer .brand { display: none }
   .caption { font-size: .76rem; flex-wrap: wrap; gap: .3em }
 }
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .console, .zoom .console { font-size: clamp(.66rem, 2.7vw, .82rem) }
   .app { padding: .85em }
-  .counts { display: none }
+  .counts, .repo { display: none }
+  .project { gap: .25em }
   #help, #view, #find { display: none }
   #commands [data-command] { display: flex }
   #commands button { min-height: 3.5em }
-  .tabs { flex: 1; justify-content: space-between; margin-right: 1.3em }
+  .tabs { flex: 1; justify-content: space-between; margin-right: .8em }
   .toolbar button { padding: .75em .18em; gap: .2em }
   .tabs button span { display: none }
   #panes { grid-template-columns: 1fr; grid-template-rows: 5em 1fr; height: 24em; row-gap: 1.5em }
+  #panes.history { grid-template-columns: 1fr; grid-template-rows: 5em 5em 1fr; height: 30em }
+  #changed { display: flex; gap: .25em; overflow-x: auto }
+  #changed button { flex-shrink: 0; width: auto; height: 3em; white-space: nowrap }
+  #panes.branches { grid-template-rows: 8em 1fr; height: 28em }
+  #scope { margin-bottom: 0 }
+  .branches #rows { flex: 1 }
   #panes:has(#composer:not([hidden])) { grid-template-rows: 9.5em 1fr; height: 28.5em }
   #composer:not([hidden]) { grid-template-columns: minmax(0, 1fr) max-content }
   #commit svg { display: none }
@@ -282,6 +322,8 @@ footer .brand { margin-right: auto; font-size: 1.18rem; color: var(--text) }
   .experiment,.installer { padding: 20px }
 }
 @media (max-width: 365px) {
+  .project strong, #actions span { display: none }
+  #example .segments button { font-size: .79rem; padding-inline: .1em }
   .actions { flex-direction: column }
   .caption { font-size: .69rem }
   .status { font-size: .86em }

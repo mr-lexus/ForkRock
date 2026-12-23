@@ -35,18 +35,269 @@ const pages = [
     ]],
     ["?", "notes.md", ["# Маршруты", "", "Проверить обход закрытых троп", "после обновления карты."]],
   ],
-  [
-    ["a924f1a", "Filter routes", ["commit a924f1a", "feat/routes", "", "Filter closed routes", "", " src/routes.rs   | 4 +++-", " tests/routes.rs | 5 +++++"]],
-    ["1946a7c", "Fix zoom", ["commit 1946a7c", "main", "", "Fix zoom at high altitude", "", "- self.level += 1;", "+ self.level = 12;"]],
-    ["7b515ba", "Add markers", ["commit 7b515ba", "", "Add custom map markers", "", "+ pub struct Marker {", "+     pub label: String,", "+ }"]],
-    ["42b9031", "Map tiles", ["commit 42b9031", "tag: v1.0", "", "Cache offline tiles", "", " src/cache.rs   | 19 +++++"]],
-  ],
+  [],
+  [],
   [
     ["●", "feat/routes", ["~/atlas", "HEAD a924f1a", "", "Index      1", "Disk       2", "Untracked  1", "", " M src/routes.rs", " M src/map.rs", " A tests/routes.rs"]],
-    ["○", "main", ["~/atlas-main", "HEAD 1946a7c", "", "Clean working tree", "origin/main · ↑0 ↓0"]],
+    ["○", "main", ["~/atlas-main", "HEAD 42b9031", "", "Clean working tree", "origin/main · ↑0 ↓0"]],
     ["○", "fix/markers", ["~/atlas-markers", "HEAD 7b515ba", "", "Index      0", "Disk       1", "", " M src/marker.rs"]],
   ],
 ];
+
+// The sample uses references to the same commits on each branch. The two
+// counts in Compare describe these branches, not necessarily their upstreams.
+const tiles = ["42b9031", "Map tiles", [
+  ["A", "src/cache.rs", ["@@ -0,0 +1,3 @@", "+fn key(x: u32, y: u32) -> u64 {", "+    (x as u64) << 32 | y as u64", "+}"]],
+]];
+const markers = ["7b515ba", "Add markers", [
+  ["A", "src/marker.rs", ["@@ -0,0 +1,3 @@", "+pub struct Marker {", "+    pub label: String,", "+}"]],
+]];
+const zoom = ["1946a7c", "Zoom limits", [
+  ["M", "src/map.rs", ["@@ -7,3 +7,3 @@", "-const LIMIT: u8 = 8;", "+const LIMIT: u8 = 16;"]],
+]];
+const routes = ["a924f1a", "Route search", [
+  ["M", "src/routes.rs", ["@@ -9,2 +9,3 @@", "-fn routes() -> Vec<Route> {", "+fn search() -> Vec<Route> {", "+    let mut paths = Vec::new();"]],
+  ["A", "tests/search.rs", ["@@ -0,0 +1,4 @@", "+#[test]", "+fn default_search() {", "+    assert!(search().is_empty());", "+}"]],
+]];
+const trails = ["d2392d1", "Trail layers", [
+  ["M", "src/routes.rs", ["@@ -9,1 +9,1 @@", "-fn routes() -> Vec<Route> {", "+fn trails() -> Vec<Route> {"]],
+]];
+const contours = ["af30fd0", "Contour lines", [
+  ["M", "src/map.rs", ["@@ -7,1 +7,1 @@", "-const LIMIT: u8 = 8;", "+const LIMIT: u8 = 20;"]],
+]];
+const docs = ["2713ca0", "Document API", [
+  ["M", "README.md", ["@@ -4,1 +4,2 @@", " # Atlas", "+Trail layers and contours"]],
+]];
+const labels = ["9af17cc", "Map labels", [
+  ["M", "src/marker.rs", ["@@ -8,1 +8,1 @@", "-label.trim()", "+label.trim_start()"]],
+]];
+const labelsTest = ["be34fd9", "Test labels", [
+  ["A", "tests/labels.rs", ["@@ -0,0 +1,4 @@", "+#[test]", "+fn trim_leading_space() {", "+    assert_eq!(name(\" a \"), \"a \");", "+}"]],
+]];
+const local = {
+  "feat/routes": [routes, zoom, markers, tiles],
+  develop: [docs, contours, trails, markers, tiles],
+  main: [tiles],
+  "fix/markers": [markers, tiles],
+};
+const remote = {
+  "origin/feat/routes": [labels, markers, tiles],
+  "origin/develop": [contours, trails, markers, tiles],
+  "origin/main": [tiles],
+  "origin/fix/markers": [markers, tiles],
+};
+let current = "feat/routes";
+let fetched = false;
+let scope = 0;
+const panes = $("#panes");
+const modal = $("#walkthrough");
+const code = $("#code");
+const comparePanel = $("#comparison");
+const upstream = () => "origin/" + current;
+const branchCommits = (name) => local[name] || remote[name];
+const publication = (item, branch = current) =>
+  (remote[branch] || remote["origin/" + branch]).includes(item) ? "Published" : "Not pushed";
+const only = (left, right) => branchCommits(left).filter(item => !branchCommits(right).includes(item));
+
+function element(tag, label) {
+  const node = document.createElement(tag);
+  node.textContent = label;
+  return node;
+}
+
+function exampleButton(label, act) {
+  const button = element("button", label);
+  button.addEventListener("click", act);
+  return button;
+}
+
+function choices(target, labels, selected, pick) {
+  target.replaceChildren(...labels.map((label, index) => {
+    const button = exampleButton(label, () => {
+      markChoice(target, index);
+      pick(index);
+    });
+    button.setAttribute("aria-pressed", index === selected);
+    return button;
+  }));
+}
+
+function markChoice(target, index) {
+  [...target.children].forEach((el, i) => el.setAttribute("aria-pressed", i === index));
+}
+
+function showExample(title, ...nodes) {
+  if (commands.contains(document.activeElement)) actions.focus({preventScroll: true});
+  setMenu(false);
+  $("#example-title").textContent = title;
+  $("#example").replaceChildren(...nodes);
+  if (!modal.open) modal.showModal();
+  else if (!modal.contains(document.activeElement)) $("#close-example").focus({preventScroll: true});
+  modal.scrollTop = 0;
+}
+
+function updateProject() {
+  $("#branch").lastChild.textContent = current + " ▾";
+  $("#commit").lastChild.textContent = "Commit to " + current;
+  $("#sync").title = "Синхронизация с " + upstream() + " (F4)";
+  $("#delta").textContent = "↑" + only(current, upstream()).length + " ↓" + only(upstream(), current).length;
+  pages[1] = local[current];
+  pages[3][0][1] = current;
+  pages[3][0][2][1] = "HEAD " + local[current][0][0];
+  pages[2] = Object.keys(scope ? remote : local)
+    .filter(name => name !== current)
+    .map(name => [scope ? "☁" : "⑂", name]);
+  $("#scope button:first-child").setAttribute("aria-pressed", !scope);
+  $("#scope button:last-child").setAttribute("aria-pressed", !!scope);
+}
+
+function showBranches(nextScope = 0, target) {
+  setMenu(false);
+  if (modal.open) modal.close();
+  scope = nextScope;
+  updateProject();
+  selected[2] = Math.max(0, pages[2].findIndex(([, name]) => name === target));
+  showPage(2, true);
+}
+
+function quickSwitch() {
+  showExample("Current branch",
+    element("p", "Выберите локальную ветку. В примере текущие правки переносятся вместе с вами."),
+    ...["feat/routes", "develop"].map(name => {
+      const button = exampleButton(name + (name === current ? "  ✓" : ""), () => {
+        current = name;
+        modal.close();
+        scope = 0;
+        selected[1] = selected[2] = 0;
+        updateProject();
+        showPage(1, true);
+      });
+      button.disabled = name === current;
+      return button;
+    }),
+    exampleButton("Все ветки  F6", () => showBranches()));
+}
+
+function fetchOrigin() {
+  if (!fetched) remote["origin/feat/routes"].unshift(labelsTest);
+  fetched = true;
+  setMenu(false);
+  if (modal.open) modal.close();
+  updateProject();
+  if (page === 2) selectRow(selected[2]);
+  $("#hint").textContent = "✓ Fetch origin · данные обновлены";
+  $("#fetch").focus({preventScroll: true});
+}
+
+function showSync() {
+  const outgoing = only(current, upstream());
+  const incoming = only(upstream(), current);
+  showExample("Sync · " + upstream(),
+    element("p", fetched ? "Данные примера обновлены только что." : "Данные последнего Fetch. На сервере могут быть новые коммиты."),
+    element("b", "↑ " + outgoing.length + "  Not pushed"),
+    ...outgoing.map(([sha, title]) => element("code", sha + "  " + title)),
+    element("b", "↓ " + incoming.length + "  Not pulled"),
+    ...incoming.map(([sha, title]) => element("code", sha + "  " + title)),
+    exampleButton("↻ Fetch origin  F5", fetchOrigin),
+    exampleButton("Compare  F7", () => showBranches(1, upstream())));
+}
+
+function showHistory(item) {
+  const [sha, , files] = item;
+  $("#filename").textContent = sha + " · " + publication(item);
+  const pick = index => details(files[index][2]);
+  choices($("#changed"), files.map(([status, name]) => status + " " + name), 0, pick);
+  pick(0);
+}
+
+function compareBranch(name) {
+  const sides = [only(current, name), only(name, current)];
+  const labels = [current, name];
+  $("#filename").textContent = "Compare · " + name;
+  const list = $("#unique");
+  const files = $("#compare-files");
+  function side(index) {
+    const commits = sides[index];
+    files.replaceChildren();
+    if (!commits.length) {
+      list.replaceChildren(element("p", "Нет уникальных коммитов"));
+      return;
+    }
+    const pick = i => {
+      const [sha, title, edits] = commits[i];
+      choices(files, edits.map(([, path]) => path), -1, j => {
+        const [, path, patch] = edits[j];
+        showExample(sha + " · " + title, element("b", path), element("pre", patch.join("\n")));
+      });
+    };
+    choices(list, commits.map(item =>
+      item[0] + "  " + item[1] + " · " + publication(item, labels[index])), 0, pick);
+    pick(0);
+  }
+  const start = sides[0].length ? 0 : 1;
+  choices($("#sides"), labels.map((label, i) => "Only in " + label + " · " + sides[i].length), start, side);
+  side(start);
+  $("#preview").disabled = !sides[1].length;
+  $("#preview").textContent = sides[1].length ? "Merge preview →" : "Уже включено";
+}
+
+function mergePreview() {
+  const name = pages[2][selected[2]][1];
+  const count = only(name, current).length;
+  const conflicts = (name.includes("develop") && current === "feat/routes") ||
+    (current === "develop" && name === "feat/routes");
+  showExample("Merge preview",
+    element("b", name + " → " + current),
+    element("p", "Входящих коммитов в примере — " + count + ". " + (conflicts ?
+      "В двух файлах обе ветки меняют одни и те же строки." : "Пересекающихся изменений нет.")),
+    conflicts ? exampleButton("Resolve conflicts · 2", () => resolveExample(current, name)) :
+      element("code", "Clean merge"),
+    exampleButton("Назад", () => modal.close()));
+}
+
+function resolveExample(left, right) {
+  const conflicts = [
+    ["src/routes.rs", [["fn search()", "fn trails()"], ["let show = true;", "let show = visible;"]]],
+    ["src/map.rs", [["const LIMIT: u8 = 16;", "const LIMIT: u8 = 20;"]]],
+  ];
+  if (left === "develop") conflicts.forEach(([, blocks]) => blocks.forEach(pair => pair.reverse()));
+  const resolutions = conflicts.map(([, blocks]) => blocks.map(() => null));
+  let file = 0, chunk = 0;
+  function render() {
+    const state = resolutions[file];
+    const blocks = conflicts[file][1];
+    const [ours, theirs] = blocks[chunk];
+    const remaining = resolutions.flat().filter(value => value === null).length;
+    const files = element("div", "");
+    files.className = "segments";
+    choices(files, conflicts.map(([name], i) => name + (resolutions[i].every(Boolean) ? " ✓" : "")), file,
+      i => { file = i; chunk = 0; render(); });
+    const blocksBar = element("div", "");
+    blocksBar.className = "segments";
+    choices(blocksBar, state.map((result, i) => "Блок " + (i + 1) + (result ? " ✓" : "")), chunk,
+      i => { chunk = i; render(); });
+    const choose = (index, whole) => {
+      if (whole) blocks.forEach((pair, i) => { state[i] = pair[index]; });
+      else state[chunk] = blocks[chunk][index];
+      render();
+    };
+    const finish = exampleButton("Finish merge", () => showExample("Слияние разобрано",
+      element("p", "Все блоки разрешены. В настоящем проекте проверьте результат и тесты перед завершением слияния."),
+      exampleButton("Закрыть", () => modal.close())));
+    finish.disabled = !!remaining;
+    showExample("Resolve · осталось " + remaining,
+      files, blocksBar,
+      element("code", left + "   " + ours),
+      element("code", right + "   " + theirs),
+      exampleButton("Взять блок из " + left, () => choose(0, false)),
+      exampleButton("Взять блок из " + right, () => choose(1, false)),
+      exampleButton("Весь файл из " + left, () => choose(0, true)),
+      exampleButton("Весь файл из " + right, () => choose(1, true)),
+      element("pre", state.map((result, i) => result || "… блок " + (i + 1) + " не выбран").join("\n")),
+      finish);
+  }
+  render();
+}
 
 let page = 0;
 const selected = pages.map(() => 0);
@@ -64,7 +315,7 @@ function showCommit() {
   if (commit.disabled) return;
   const files = pages[0].filter(file => picked.has(file));
   const remaining = pages[0].filter(file => file[0] === "A" && !picked.has(file));
-  $("#filename").textContent = "Пример коммита · feat/routes";
+  $("#filename").textContent = "Пример коммита · " + current;
   details([
     summary.value.trim(), "",
     ...files.map(([, title]) => "+ " + title),
@@ -79,7 +330,9 @@ summary.addEventListener("input", () => {
 });
 
 function details(lines) {
-  $("#code").scrollTo(0, 0);
+  comparePanel.hidden = true;
+  code.hidden = false;
+  code.scrollTo(0, 0);
   $("#code").replaceChildren(...lines.map((text) => {
     const row = document.createElement("span");
     row.textContent = text;
@@ -99,7 +352,14 @@ function selectRow(index, focus = false) {
     rows[current].focus({preventScroll: true});
     rows[current].scrollIntoView({block: "nearest", inline: "nearest"});
   }
-  const [, title, lines] = pages[page][current];
+  const item = pages[page][current];
+  if (page === 1) return showHistory(item);
+  if (page === 2) {
+    code.hidden = true;
+    comparePanel.hidden = false;
+    return compareBranch(item[1]);
+  }
+  const [, title, lines] = item;
   $("#filename").textContent = title;
   details(lines);
 }
@@ -111,8 +371,13 @@ function showPage(index, focus = false) {
     tab.tabIndex = i === page ? 0 : -1;
   });
   $("#composer").hidden = page !== 0;
+  $("#scope").hidden = page !== 2;
+  $("#hint").textContent = ["x выбор   c коммит   F5 Fetch", "Коммит → файл → патч", "F7 сравнить   F4 Sync", "↑ ↓ выбор копии"][page];
+  panes.classList.toggle("history", page === 1);
+  panes.classList.toggle("branches", page === 2);
+  $(".file-list").hidden = page !== 1;
   if (page === 0) updateSelection();
-  else $("#label").textContent = tabs[page].textContent.slice(2).trim() + " · " + pages[page].length;
+  else $("#label").textContent = tabs[page].textContent.replace(/^\d /, "").trim() + " · " + pages[page].length;
   $("#rows").replaceChildren(...pages[page].map((file, i) => {
     const [key, title] = file;
     const button = document.createElement("button");
@@ -121,6 +386,11 @@ function showPage(index, focus = false) {
     const label = document.createElement("span");
     label.textContent = title;
     button.append(id, label);
+    if (page === 1) {
+      id.textContent = publication(file) === "Published" ? "✓" : "↑";
+      button.title = key + " · " + title + " · " + publication(file);
+    }
+    if (page === 2) button.title = title;
     button.addEventListener("click", () => selectRow(i));
     if (page !== 0) return button;
     const row = document.createElement("div");
@@ -149,7 +419,7 @@ function toggleSize() {
   $("#enlarge").setAttribute("aria-pressed", expanded);
   $("#enlarge").setAttribute("aria-label", expanded ? "Свернуть демонстрацию" : "Развернуть демонстрацию");
   for (const other of $$("header, footer, .intro, .tools, .setup, .guide")) other.inert = expanded;
-  $("#hint").textContent = expanded ? "Esc свернуть" : "↑ ↓ выбор   1–3 вкладки   ; действия";
+  $("#hint").textContent = expanded ? "Esc свернуть" : "↑ ↓ выбор   F6 ветки   ; действия";
   $("#enlarge").focus({preventScroll: true});
 }
 function showHelp() {
@@ -158,7 +428,7 @@ function showHelp() {
     actions.focus();
   }
   $("#filename").textContent = "Справка";
-  details(["1–3   сменить вкладку", "← →   предыдущая / следующая", "↑ ↓   выбрать строку", "x     отметить файл", "c     ввести заголовок", "Ctrl+S   показать пример коммита", "/     найти в списке", ";     открыть Actions", "4     открыть Bisect", "Esc   вернуться"]);
+  details(["1–3   сменить вкладку", "F3    выбрать ветку", "F4    Sync", "F5    Fetch", "F6    Branches", "F7    Compare", "← →   предыдущая / следующая", "↑ ↓   выбрать строку", "x     отметить файл", "c     ввести заголовок", "Ctrl+S   показать пример коммита", "/     найти в списке", ";     открыть Actions", "4     открыть Bisect", "Esc   вернуться"]);
 }
 
 const actions = $("#actions");
@@ -180,6 +450,15 @@ function writeMessage() {
   summary.focus();
   summary.select();
 }
+$("#branch").addEventListener("click", quickSwitch);
+$("#fetch").addEventListener("click", fetchOrigin);
+$("#sync").addEventListener("click", showSync);
+$("#compare").addEventListener("click", () => showBranches());
+$("#scope button:first-child").addEventListener("click", () => showBranches(0));
+$("#scope button:last-child").addEventListener("click", () => showBranches(1));
+$("#preview").addEventListener("click", mergePreview);
+$("#resolve").addEventListener("click", () => resolveExample(current, current === "develop" ? "feat/routes" : "develop"));
+$("#close-example").addEventListener("click", () => modal.close());
 actions.addEventListener("click", () => setMenu(commands.hidden));
 document.addEventListener("focusin", (event) => {
   if (!commands.hidden && !commands.contains(event.target) && event.target !== actions) setMenu(false);
@@ -221,7 +500,7 @@ $$("[data-demo]").forEach((el) => el.addEventListener("click", () => {
   demo.scrollIntoView({block: "center"});
 }));
 document.addEventListener("keydown", (event) => {
-  if (bisect.open) return;
+  if (bisect.open || modal.open) return;
   if (event.target === query) {
     if (event.key === "Escape" || event.key === "Enter") {
       event.preventDefault();
@@ -260,11 +539,16 @@ document.addEventListener("keydown", (event) => {
   const inside = demo.contains(event.target);
   if (/^[1-4]$/.test(event.key) && (inside || event.target === document.body && demo.getBoundingClientRect().bottom > 160)) {
     if (event.key === "4") openBisect();
-    else showPage(Number(event.key) - 1, true);
+    else showPage(event.key === "3" ? 3 : Number(event.key) - 1, true);
     return;
   }
   if (!inside) return;
-  if (event.key === "ArrowRight") showPage(page + 1, true);
+  if (event.key === "F3") quickSwitch();
+  else if (event.key === "F4") showSync();
+  else if (event.key === "F5") fetchOrigin();
+  else if (event.key === "F6") showBranches();
+  else if (event.key === "F7") showBranches(page === 2 ? scope : 0, page === 2 ? pages[2][selected[2]][1] : undefined);
+  else if (event.key === "ArrowRight") showPage(page + 1, true);
   else if (event.key === "ArrowLeft") showPage(page - 1, true);
   else if (event.key === "ArrowDown" || event.key === "j") selectRow(selected[page] + 1, true);
   else if (event.key === "ArrowUp" || event.key === "k") selectRow(selected[page] - 1, true);
@@ -277,6 +561,7 @@ document.addEventListener("keydown", (event) => {
   else return;
   event.preventDefault();
 });
+updateProject();
 showPage(0);
 
 // A linear, monotonic history for trying out the three judgements. Skips
@@ -384,7 +669,11 @@ async function releases() {
     status.textContent = "Стабильная версия " + tag;
     $("#release-link").href = repo + "/releases/tag/" + tag;
     for (const {name, label} of downloads) link($("#assets"), label, base + name);
-    for (const guide of $$("#manuals a, #bisect a")) guide.href = guide.href.replace("/blob/develop/", "/blob/" + tag + "/");
+    const [major, minor] = tag.slice(1).split(".").map(Number);
+    for (const guide of $$("#manuals a, #bisect a")) {
+      if (major === 1 && minor < 2 && /\/(branches|sync|conflicts)\.md$/.test(guide.pathname)) continue;
+      guide.href = guide.href.replace("/blob/develop/", "/blob/" + tag + "/");
+    }
     $("#install-command").textContent = "cargo install --locked --git " + repo + ".git --tag " + tag + " forkrock";
     $("#source-info").textContent = "Для сборки " + tag + " нужны Rust 1.88 или новее, Cargo, CMake и инструменты сборки C/C++.";
     const unix = downloads.filter(({name}) => name.endsWith(".tar.gz"))
