@@ -535,8 +535,24 @@ fn desktop_selection_and_rename() -> Result<()> {
     }
     screen(&mut app, 45, 10)?;
     assert!(!app.areas.review_ready);
-    app.save_editor(false)?;
     assert_eq!(std::fs::read(root.join(".git/index"))?, start);
+    let original = app.draft_key.clone();
+    app.editor.as_mut().unwrap().insert("Draft for main");
+    git(&["switch", "-c", "external"])?;
+    app.monitor.refresh();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while app.ws.status.branch != "external" {
+        app.tick()?;
+        ensure!(Instant::now() < deadline, "Branch change went unnoticed");
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(app.editor.is_none() && app.composer.plan.is_none());
+    assert_ne!(app.draft_key, original);
+    assert_eq!(app.profile.draft[&original], "Draft for main");
+    assert!(!screen(&mut app, 120, 32)?.contains("Draft for main"));
+    app.begin_commit();
+    assert!(app.editor.as_ref().unwrap().text.is_empty());
+    app.save_editor(false)?;
     Ok(())
 }
 
