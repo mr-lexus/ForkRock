@@ -46,13 +46,6 @@ const pages = [
     ["○", "main", ["~/atlas-main", "HEAD 1946a7c", "", "Clean working tree", "origin/main · ↑0 ↓0"]],
     ["○", "fix/markers", ["~/atlas-markers", "HEAD 7b515ba", "", "Index      0", "Disk       1", "", " M src/marker.rs"]],
   ],
-  [
-    ["›", "status", ["git bisect · active", "", "+ good   42b9031", "- bad    a924f1a", "", "Candidate 1946a7c", "Worktree  ~/atlas-check", "", "Check the selected version."]],
-    ["+", "good", ["forkrock bisect good", "", "Отметьте версию, в которой", "ошибка не воспроизводится."]],
-    ["−", "bad", ["forkrock bisect bad", "", "Ошибка повторилась.", "Git проверит более ранние", "версии."]],
-    ["·", "skip", ["forkrock bisect skip", "", "Пропустите версию, которую", "проверить не удалось."]],
-    ["↳", "log", ["git bisect log", "", "+ 42b9031 · Map tiles", "- a924f1a · Filter routes"]],
-  ],
 ];
 
 let page = 0;
@@ -155,23 +148,87 @@ function toggleSize() {
   const expanded = document.body.classList.toggle("zoom");
   $("#enlarge").setAttribute("aria-pressed", expanded);
   $("#enlarge").setAttribute("aria-label", expanded ? "Свернуть демонстрацию" : "Развернуть демонстрацию");
-  for (const other of $$("header, footer, .intro, .tools, .bisect, .setup, .guide")) other.inert = expanded;
-  $("#hint").textContent = expanded ? "Esc свернуть" : "↑ ↓ выбор   1–4 вкладки";
+  for (const other of $$("header, footer, .intro, .tools, .setup, .guide")) other.inert = expanded;
+  $("#hint").textContent = expanded ? "Esc свернуть" : "↑ ↓ выбор   1–3 вкладки   ; действия";
   $("#enlarge").focus({preventScroll: true});
 }
 function showHelp() {
+  if (!commands.hidden) {
+    setMenu(false);
+    actions.focus();
+  }
   $("#filename").textContent = "Справка";
-  details(["1–4   сменить вкладку", "← →   предыдущая / следующая", "↑ ↓   выбрать строку", "x     отметить файл", "c     ввести заголовок", "Ctrl+S   показать пример коммита", "Esc   вернуться", "", "Команды Git не выполняются."]);
+  details(["1–3   сменить вкладку", "← →   предыдущая / следующая", "↑ ↓   выбрать строку", "x     отметить файл", "c     ввести заголовок", "Ctrl+S   показать пример коммита", "/     найти в списке", ";     открыть Actions", "4     открыть Bisect", "Esc   вернуться"]);
 }
+
+const actions = $("#actions");
+const commands = $("#commands");
+const bisect = $("#bisect");
+const query = $("#query");
+function setMenu(open) {
+  commands.hidden = !open;
+  actions.setAttribute("aria-expanded", open);
+  if (open) $("#write").focus({preventScroll: true});
+}
+function openBisect() {
+  setMenu(false);
+  actions.focus({preventScroll: true});
+  bisect.showModal();
+}
+function writeMessage() {
+  if (page !== 0) showPage(0);
+  summary.focus();
+  summary.select();
+}
+actions.addEventListener("click", () => setMenu(commands.hidden));
+document.addEventListener("focusin", (event) => {
+  if (!commands.hidden && !commands.contains(event.target) && event.target !== actions) setMenu(false);
+});
+document.addEventListener("click", (event) => {
+  if (!commands.hidden && !actions.contains(event.target)) setMenu(false);
+});
+$("#write").addEventListener("click", writeMessage);
+$("#open-bisect").addEventListener("click", openBisect);
+$("#close-bisect").addEventListener("click", () => bisect.close());
+$$("[data-command]").forEach(button => button.addEventListener("click", () => {
+  actions.focus();
+  $("#" + button.dataset.command).click();
+}));
+$("#find").addEventListener("click", () => {
+  $("#hint").hidden = true;
+  query.hidden = false;
+  query.focus();
+});
+query.addEventListener("input", () => {
+  const term = query.value.trim().toLowerCase();
+  const match = pages[page].findIndex(([id, title]) => (id + " " + title).toLowerCase().includes(term));
+  query.setAttribute("aria-invalid", match < 0);
+  if (match >= 0) selectRow(match);
+});
+query.addEventListener("blur", () => {
+  query.value = "";
+  query.removeAttribute("aria-invalid");
+  query.hidden = true;
+  $("#hint").hidden = false;
+});
 
 tabs.forEach((tab, i) => tab.addEventListener("click", () => showPage(i)));
 $("#enlarge").addEventListener("click", toggleSize);
+$("#view").addEventListener("click", toggleSize);
 $("#help").addEventListener("click", showHelp);
 $$("[data-demo]").forEach((el) => el.addEventListener("click", () => {
   showPage(Number(el.dataset.demo), true);
   demo.scrollIntoView({block: "center"});
 }));
 document.addEventListener("keydown", (event) => {
+  if (bisect.open) return;
+  if (event.target === query) {
+    if (event.key === "Escape" || event.key === "Enter") {
+      event.preventDefault();
+      selectRow(selected[page], true);
+    }
+    return;
+  }
   if (event.target === summary) {
     if (event.key === "Escape") selectRow(selected[0], true);
     else if (event.ctrlKey && event.key.toLowerCase() === "s") {
@@ -181,6 +238,20 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!commands.hidden) {
+    if (event.key === "Escape") {
+      setMenu(false);
+      actions.focus();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const items = $$("#commands button").filter(button => button.offsetWidth);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      items[(items.indexOf(event.target) + step + items.length) % items.length].focus();
+      return;
+    }
+  }
   if (event.key === "Escape" && document.body.classList.contains("zoom")) {
     toggleSize();
     return;
@@ -188,7 +259,8 @@ document.addEventListener("keydown", (event) => {
   // Single-key navigation is local to the demo or its visible keyboard hint.
   const inside = demo.contains(event.target);
   if (/^[1-4]$/.test(event.key) && (inside || event.target === document.body && demo.getBoundingClientRect().bottom > 160)) {
-    showPage(Number(event.key) - 1, true);
+    if (event.key === "4") openBisect();
+    else showPage(Number(event.key) - 1, true);
     return;
   }
   if (!inside) return;
@@ -197,10 +269,9 @@ document.addEventListener("keydown", (event) => {
   else if (event.key === "ArrowDown" || event.key === "j") selectRow(selected[page] + 1, true);
   else if (event.key === "ArrowUp" || event.key === "k") selectRow(selected[page] - 1, true);
   else if (page === 0 && event.key === "x") $$("#rows input")[selected[0]].click();
-  else if (page === 0 && event.key === "c") {
-    summary.focus();
-    summary.select();
-  }
+  else if (event.key === "c") writeMessage();
+  else if (event.key === ";" || event.key === "F10") setMenu(true);
+  else if (event.key === "/") $("#find").click();
   else if (event.key === "?") showHelp();
   else if (event.key === "Escape") selectRow(selected[page], true);
   else return;
@@ -216,6 +287,7 @@ function restart() {
   good = 0;
   bad = commits.length - 1;
   skipped = new Set();
+  $("#bisect-log").textContent = "git bisect start " + commits[bad] + " " + commits[good];
   renderSearch();
 }
 function renderSearch() {
@@ -239,6 +311,7 @@ function renderSearch() {
   if (ended) $("#restart").focus({preventScroll: true});
 }
 $$(".choices button").forEach(button => button.addEventListener("click", () => {
+  $("#bisect-log").textContent += "\ngit bisect " + button.value + " " + commits[candidate];
   if (button.value === "good") good = candidate;
   else if (button.value === "bad") bad = candidate;
   else skipped.add(candidate);
@@ -311,7 +384,7 @@ async function releases() {
     status.textContent = "Стабильная версия " + tag;
     $("#release-link").href = repo + "/releases/tag/" + tag;
     for (const {name, label} of downloads) link($("#assets"), label, base + name);
-    for (const guide of $$("#manuals a")) guide.href = guide.href.replace("/blob/develop/", "/blob/" + tag + "/");
+    for (const guide of $$("#manuals a, #bisect a")) guide.href = guide.href.replace("/blob/develop/", "/blob/" + tag + "/");
     $("#install-command").textContent = "cargo install --locked --git " + repo + ".git --tag " + tag + " forkrock";
     $("#source-info").textContent = "Для сборки " + tag + " нужны Rust 1.88 или новее, Cargo, CMake и инструменты сборки C/C++.";
     const unix = downloads.filter(({name}) => name.endsWith(".tar.gz"))

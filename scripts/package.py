@@ -180,7 +180,7 @@ def formula(version, revision, check):
     homepage = "https://github.com/mr-lexus/ForkRock"
     lines = [
         "class Forkrock < Formula",
-        '  desc "Terminal Git client with worktree history and regression search"',
+        '  desc "Terminal Git client for reviewing changes across worktrees"',
         f'  homepage "{homepage}"',
         '  license "Apache-2.0"',
         "",

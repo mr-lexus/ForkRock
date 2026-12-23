@@ -65,7 +65,7 @@ p { color: var(--muted); line-height: 1.63 }
   border-radius: 13px; overflow: hidden; box-shadow: 0 24px 70px #0006, 0 0 50px #4cdac00a;
 }
 .console:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; border-radius: 13px }
-.window, .status, .project, .tabs { display: flex; align-items: center }
+.window, .status, .project, .toolbar, .tabs { display: flex; align-items: center }
 .window { justify-content: space-between; background: #172332; height: 3.25em; padding-inline: 1.3em .65em; color: #adbed1; border-bottom: 1px solid #304253 }
 .window > span:nth-child(2) { font-size: .92em; margin-left: -1em }
 .window button { padding: .5em }
@@ -80,10 +80,19 @@ p { color: var(--muted); line-height: 1.63 }
 .project b { display: flex; align-items: center; gap: .4em; color: var(--mint); font-weight: 550 }
 .project svg, #commit svg { width: 1.15em; height: 1.15em }
 .counts { color: #c5d5e7; margin-left: auto; margin-right: .9em; font-size: .92em }
-.tabs { margin: .55em 0 1.3em; gap: .5em; color: var(--muted); white-space: nowrap; font-size: .98em }
-.tabs button { padding: .3em .8em; gap: .55em }
-.tabs button[aria-selected="true"] { color: var(--mint); background: #213c4a; font-weight: 700 }
+.toolbar { position: relative; margin: .55em 0 1.3em; color: var(--muted); white-space: nowrap; font-size: .98em }
+.toolbar button { padding: .3em .52em; gap: .4em }
+.tabs { margin-right: auto }
+.tabs button[aria-selected="true"], #actions[aria-expanded="true"] { color: var(--mint); background: #213c4a; font-weight: 700 }
 .tabs button span { opacity: .8 }
+#commands {
+  position: absolute; z-index: 1; right: 0; top: 100%; padding: .35em;
+  min-width: 15em; background: var(--panel); border: 1px solid #53b7ab;
+  border-radius: 4px; box-shadow: 0 8px 18px #0006; color: var(--text);
+}
+#commands button { display: flex; width: 100%; justify-content: space-between; padding: .55em .7em }
+#commands button:is(:hover, :focus-visible) { background: #213c4a; color: var(--mint); outline-offset: -2px }
+#commands [data-command] { display: none }
 #panes { height: 17.65em; display: grid; grid-template-columns: minmax(0, 38%) minmax(0, 1fr); gap: 6px }
 .pane { position: relative; border: 1px solid #4f657c; border-radius: 4px; min-height: 0; min-width: 0; padding: 1em .4em .5em }
 .pane.files { display: flex; flex-direction: column; border-color: #53b7ab }
@@ -118,7 +127,8 @@ pre .add { background: #19332c; color: var(--good) }
 pre .remove { background: #371f29; color: var(--bad) }
 pre .special { color: var(--mint) }
 .status { gap: 1em; height: 2em; margin-top: .75em; background: var(--panel); color: #a3b6cb; font-size: .93em }
-.status button { padding: .25em .75em; margin-left: auto }
+#query { min-width: 0; flex: 1; font: inherit; background: var(--panel); color: var(--text); border: 0 }
+#query[aria-invalid="true"] { color: var(--bad) }
 .caption { gap: .45em; position: absolute; width: 100%; top: calc(100% + 17px); color: #9eb4c6; justify-content: center; font-size: .84rem }
 .caption svg { margin-right: .2em }
 kbd { font: .9em/1.5 var(--mono); border: 1px solid #45566b; color: #d9e7f6; background: #111b26; display: inline-flex; padding-inline: .42em; border-radius: 4px }
@@ -139,7 +149,13 @@ body.zoom { overflow: hidden }
 .tools button, #manuals a { color: var(--mint); font-size: .94rem; font-weight: 560; margin-top: auto }
 .tools button:hover, #manuals a:hover { color: #bdffed }
 .split { display: grid; grid-template-columns: minmax(0, .93fr) minmax(0, 1.07fr); align-items: center; gap: 8%; padding-block: clamp(72px, 8vw, 114px) }
-.bisect { background: radial-gradient(ellipse at 80% 60%, #10334650, transparent 56%) }
+.experiment { width: min(94vw, 35rem); color: var(--text) }
+.experiment::backdrop { background: #020509df }
+.experiment p { margin-top: 1rem }
+.experiment details { margin: 1.4rem 0; color: var(--muted) }
+.experiment summary { cursor: pointer }
+.experiment pre { margin-top: .5rem; font: .9rem/1.6 var(--mono) }
+.experiment a, #close-bisect { font-size: .9rem }
 .split h2, .guide h2 { font-size: clamp(2.2rem, 3.15vw, 3rem); letter-spacing: -.05em; line-height: 1.13 }
 .split h2 { margin: 17px 0 20px }
 .split p { max-width: 29em; font-size: 1.08rem; margin-top: 12px }
@@ -163,7 +179,7 @@ body.zoom { overflow: hidden }
 .choices button:nth-child(2) { color: var(--bad) }
 .choices button:disabled { opacity: .4; cursor: default }
 .choices small { font: .82rem "Segoe UI", sans-serif; color: var(--muted) }
-.setup { border-block: 1px solid var(--line) }
+.setup { border-bottom: 1px solid var(--line) }
 .setup .quiet { margin-top: 26px }
 .installer p { margin: 0; max-width: none; font-size: .98rem }
 .installer h3 { margin: 22px 0 8px }
@@ -242,8 +258,11 @@ footer .brand { margin-right: auto; font-size: 1.18rem; color: var(--text) }
   .console, .zoom .console { font-size: clamp(.66rem, 2.7vw, .82rem) }
   .app { padding: .85em }
   .counts { display: none }
-  .tabs { justify-content: space-between; gap: 0 }
-  .tabs button { padding: .75em .18em; gap: .2em }
+  #help, #view, #find { display: none }
+  #commands [data-command] { display: flex }
+  #commands button { min-height: 3.5em }
+  .tabs { flex: 1; justify-content: space-between; margin-right: 1.3em }
+  .toolbar button { padding: .75em .18em; gap: .2em }
   .tabs button span { display: none }
   #panes { grid-template-columns: 1fr; grid-template-rows: 5em 1fr; height: 24em; row-gap: 1.5em }
   #panes:has(#composer:not([hidden])) { grid-template-rows: 9.5em 1fr; height: 28.5em }
@@ -257,7 +276,6 @@ footer .brand { margin-right: auto; font-size: 1.18rem; color: var(--text) }
   .project { padding-right: .3em }
   .pane { padding-inline: .35em }
   .status { gap: .4em }
-  .status button { padding: .25em .4em }
   .intro .eyebrow { font-size: .72rem }
   .caption svg { display: none }
   .button { padding-inline: 15px }
@@ -267,6 +285,7 @@ footer .brand { margin-right: auto; font-size: 1.18rem; color: var(--text) }
   .actions { flex-direction: column }
   .caption { font-size: .69rem }
   .status { font-size: .86em }
+  .experiment .mini-head { flex-wrap: wrap; row-gap: 1rem }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto }

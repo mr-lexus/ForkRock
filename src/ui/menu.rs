@@ -71,6 +71,12 @@ impl App {
     pub(super) fn icon<'a>(&self, glyph: &'a str) -> &'a str {
         if self.icons { glyph } else { "" }
     }
+    pub(super) fn bisect_entry(&self) -> (String, Action) {
+        (
+            format!("{}Find a regression · Bisect  4", self.icon("  ")),
+            Action::Tab(Tab::Bisect),
+        )
+    }
     pub(super) fn context_menu(&mut self) -> Result<()> {
         if self.place.tab == Tab::History || self.place.cmd.first().is_some_and(|s| s == "patch") {
             return self.history_menu();
@@ -80,7 +86,7 @@ impl App {
             items.push((format!("{}{label}", self.icon(icon)), a))
         };
         let mut title = "Actions".to_owned();
-        if self.place.tab == Tab::Page {
+        if matches!(self.place.tab, Tab::Page | Tab::Bisect) {
             add("  ", "Back  Ctrl+O", Action::Back);
         }
         match self.target() {
@@ -156,6 +162,10 @@ impl App {
         add("  ", "Repositories  F2", Action::Command("repos".into()));
         add("  ", "Branches  F3", Action::Command("branches".into()));
         add("  ", "Synchronize  F4", Action::Command("sync".into()));
+        if self.place.tab != Tab::Bisect {
+            let (label, action) = self.bisect_entry();
+            add("", &label, action);
+        }
         add("  ", "Find  /", Action::Filter);
         add(
             "  ",

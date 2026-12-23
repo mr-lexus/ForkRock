@@ -115,6 +115,34 @@ class Pane:
                   all(self.modes.get(flag) is False for flag in ("1049", "1006", "1004", "2004")))
 
 
+def bisect_navigation(pane):
+    """Keep regression search accessible without making it a primary tab."""
+    pane.contains("alpha.txt", "disk-change", "Actions")
+    tabs = "".join(pane.grid[1])
+    require(all(label in tabs for label in ("1 Changes", "2 History", "3 Worktrees"))
+            and "Bisect" not in tabs and "4 " not in tabs, f"Unexpected tab strip: {tabs}")
+    item = "Find a regression · Bisect"
+    screen = ("Bisect", "good", "bad", "skip", "cleanup", "Back")
+    pane.click("Actions", 2)
+    pane.contains("Type to filter", item)
+    _, y = pane.locate(item)
+    require("4" in pane.grid[y - 1], "Missing Bisect shortcut in Actions")
+    pane.click(item)
+    pane.contains(*screen)
+    pane.click("Back", 2)
+    pane.contains("For commit", "alpha.txt", "disk-change")
+
+    for shortcut in (";", "\x1b[21~"):  # ; or F10
+        pane.send(shortcut)
+        pane.contains("Type to filter", item)
+        pane.send("\x1b")
+        pane.wait("close Actions", lambda rows: "Type to filter" not in "\n".join(rows))
+    pane.send("4")
+    pane.contains(*screen)
+    pane.send("\x0f")  # Ctrl+O
+    pane.contains("For commit", "alpha.txt", "disk-change")
+
+
 def exercise(pane, state):
     def width(expected):
         profiles = [p for p in state.glob("*.json") if len(p.stem) == 64]
@@ -161,11 +189,11 @@ def exercise(pane, state):
         width(50)
         print("OK drag cancelled on", action)
 
-    # Real SGR mouse events on the tab strip, then keyboard-only navigation.
-    for x, label in ((18, "Commits"), (32, "Checkouts"), (46, "cleanup"), (5, "alpha.txt")):
-        mouse(0, x, 2)
-        mouse(0, x, 2, release=True)
+    # Real SGR mouse events on the tab strip and the Actions menu.
+    for tab, label in (("History", "Commits"), ("Worktrees", "Checkouts"), ("Changes", "alpha.txt")):
+        pane.click(tab, 2)
         pane.contains(label)
+    bisect_navigation(pane)
     pane.split(50)
     pane.send(":mouse\r")
     pane.wait("mouse off", lambda rows: pane.modes.get("1006") is False)

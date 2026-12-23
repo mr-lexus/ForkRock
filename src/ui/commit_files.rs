@@ -146,6 +146,7 @@ impl App {
                 format!("{}Search history", self.icon("  ")),
                 Action::Input(Mode::Search, self.place.query.clone()),
             ));
+            items.push(self.bisect_entry());
             self.menu("History", items);
             return Ok(());
         };
@@ -200,6 +201,7 @@ impl App {
         } else {
             items.push((format!("{}Back  Ctrl+O", self.icon("  ")), Action::Back));
         }
+        items.push(self.bisect_entry());
         self.menu(format!("Commit · {}", short_id(&oid)), items);
         Ok(())
     }

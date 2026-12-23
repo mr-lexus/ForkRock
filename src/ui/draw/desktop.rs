@@ -362,17 +362,22 @@ impl App {
         );
         self.areas.tabs = row(area, 1);
         let mut x = 0;
-        for (i, name) in TABS.iter().enumerate() {
-            let icon = self.icon([" ", " ", " ", " "][i]);
+        let primary = [
+            (Tab::Changes, " ", "Changes", "Files"),
+            (Tab::History, " ", "History", "Log"),
+            (Tab::Worktrees, " ", "Worktrees", "WT"),
+        ];
+        for (i, (tab, glyph, name, short)) in primary.into_iter().enumerate() {
+            let icon = self.icon(glyph);
             let label = if w >= 64 {
                 format!("{icon}{} {name}", i + 1)
             } else if w >= 52 {
                 format!("{} {name}", i + 1)
             } else {
-                format!("{icon}{} {}", i + 1, ["Files", "Log", "WT", "Bug"][i])
+                format!("{icon}{} {short}", i + 1)
             };
-            let width = (label.width() as u16 + 2).min(w / 4);
-            let active = self.place.tab.index() == i;
+            let width = label.width() as u16 + 2;
+            let active = self.place.tab == tab;
             self.button(
                 frame,
                 Rect::new(x, 1, width, 1),
@@ -382,26 +387,20 @@ impl App {
                 } else {
                     style(p.muted).bg(p.panel)
                 },
-                Action::Tab(Tab::from_index(i)),
+                Action::Tab(tab),
             );
             x += width;
         }
         let mut end = w;
+        let view = if matches!(self.place.tab, Tab::Page | Tab::Bisect) {
+            ("Back", Action::Back)
+        } else {
+            ("View", Action::Open)
+        };
         for (label, action) in [
             ("Actions", Action::Context),
             ("Find", Action::Filter),
-            (
-                if self.place.tab == Tab::Page {
-                    "Back"
-                } else {
-                    "View"
-                },
-                if self.place.tab == Tab::Page {
-                    Action::Back
-                } else {
-                    Action::Open
-                },
-            ),
+            view,
             ("Help", Action::Command("help".into())),
         ] {
             let glyph = match label {
