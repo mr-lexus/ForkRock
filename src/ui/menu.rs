@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Compare(compare::Compare),
     Branch(branches::BranchAction),
     Tab(Tab),
     Command(String),
@@ -79,6 +80,9 @@ impl App {
         )
     }
     pub(super) fn context_menu(&mut self) -> Result<()> {
+        if self.place.comparison.is_some() {
+            return self.compare_menu();
+        }
         if self.place.tab == Tab::Branches {
             return self.branch_actions();
         }
@@ -186,6 +190,7 @@ impl App {
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
         self.notice.clear();
         match action {
+            Action::Compare(a) => self.compare_action(a)?,
             Action::Branch(b) => self.branch_action(b)?,
             Action::Tab(t) => self.tab(t),
             Action::Command(s) => self.command(&s)?,

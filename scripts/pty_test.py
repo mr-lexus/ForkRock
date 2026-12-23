@@ -193,6 +193,17 @@ def exercise(pane, state):
     for tab, label in (("History", "Commits"), ("Worktrees", "Checkouts"), ("Changes", "alpha.txt")):
         pane.click(tab, 2)
         pane.contains(label)
+    pane.click("Branches", 2)
+    pane.contains("Current", "develop", "New branch")
+    pane.click("develop")
+    pane.contains("Compare with current", "refs/heads/develop")
+    pane.click("Compare with current")
+    pane.contains("Only in main · 1", "Only in develop · 0", "Merge preview")
+    pane.click("Only in main", 3)
+    pane.contains("history-tip", "alpha.txt")
+    pane.send("\x0f")
+    pane.contains("Only in main · 1", "Only in develop · 0")
+    pane.click("Changes", 2)
     bisect_navigation(pane)
     pane.split(50)
     pane.send(":mouse\r")
@@ -242,6 +253,9 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
 
     require(run("forkrock", "--version") == f"forkrock {version}".encode(), "Wrong package version")
     run("git", "init", "--template=", "-q", "-b", "main")
+    run("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "root", "--allow-empty")
+    run("git", "branch", "develop")
     tracked = repo / "alpha.txt"
     tracked.write_text("original\n")
     run("git", "add", "alpha.txt")

@@ -2,6 +2,99 @@ use super::*;
 use crate::ui::branches::{Branch, BranchAction};
 
 impl App {
+    pub(super) fn compare_header(
+        &mut self,
+        frame: &mut Frame,
+        body: &mut Rect,
+        p: &Palette,
+        c: &history::Comparison,
+    ) {
+        use crate::ui::compare::Compare::*;
+        let w = body.width;
+        let compact = w < 72;
+        let height = if body.height >= 9 { 3 } else { 2 };
+        let row = body.y;
+        let picker = if compact { 8 } else { 16 };
+        let half = (w - picker) / 2;
+        let titles = if compact {
+            ("Here", "There")
+        } else {
+            (c.current_name(), c.other_name())
+        };
+        let only = if compact { "" } else { "Only in " };
+        for (x, width, title, count, action) in [
+            (0, half, titles.0, c.left, Local),
+            (half, w - picker - half, titles.1, c.right, Other),
+        ] {
+            self.button(
+                frame,
+                Rect::new(x, row, width - 1, 1),
+                &format!("{only}{title} · {count}"),
+                bold(p.accent).bg(p.select),
+                Action::Compare(action),
+            );
+        }
+        self.button(
+            frame,
+            Rect::new(w - picker, row, picker, 1),
+            if compact {
+                "Base ▾"
+            } else {
+                "Change base ▾"
+            },
+            bold(p.fg).bg(p.panel),
+            Action::Compare(Choose),
+        );
+        let actions = if compact {
+            vec![
+                ("Files", Files),
+                ("Direct", Direct),
+                ("Preview", Forecast),
+                ("More ▾", Menu),
+            ]
+        } else {
+            vec![
+                ("Our files", Files),
+                ("Their files", IncomingFiles),
+                ("Direct diff", Direct),
+                ("Merge preview", Forecast),
+                ("Actions ▾", Menu),
+            ]
+        };
+        let width = w / actions.len() as u16;
+        for (i, (label, action)) in actions.into_iter().enumerate() {
+            self.button(
+                frame,
+                Rect::new(i as u16 * width, row + 1, width - 1, 1),
+                label,
+                style(p.fg).bg(p.panel),
+                Action::Compare(action),
+            );
+        }
+        if height == 3 && !c.bases.is_empty() && c.right > 0 && !c.branch.is_empty() {
+            let mut labels = vec![
+                ("Merge", "merge"),
+                ("Squash", "squash"),
+                ("Rebase", "rebase"),
+            ];
+            if c.left == 0 {
+                labels.insert(0, ("FF only", "ff"));
+            }
+            let size = w / labels.len() as u16;
+            for (i, (label, op)) in labels.into_iter().enumerate() {
+                self.button(
+                    frame,
+                    Rect::new(i as u16 * size, row + 2, size - 1, 1),
+                    label,
+                    bold(p.bg).bg(p.accent),
+                    Action::Compare(Integrate(op)),
+                );
+            }
+        }
+        body.y += height;
+        body.height -= height;
+    }
+
     pub(super) fn branch_header(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         let size = if area.width >= 37 { 12 } else { 5 };
         self.button(

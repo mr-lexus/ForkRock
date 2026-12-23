@@ -1,5 +1,7 @@
 //! Read-only investigation. Revisions are resolved once, and paths are literal.
 mod changes;
+mod comparison;
+pub use comparison::{Comparison, compare_branches};
 mod commit;
 mod files;
 mod query;

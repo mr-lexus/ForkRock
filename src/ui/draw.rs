@@ -197,7 +197,10 @@ impl App {
             return;
         }
         self.toolbar(frame, area, &p);
-        let body = Rect::new(0, 2, area.width, area.height - 4);
+        let mut body = Rect::new(0, 2, area.width, area.height - 4);
+        if let Some(c) = self.place.comparison.clone() {
+            self.compare_header(frame, &mut body, &p, &c);
+        }
         let only_detail = self.place.tab == Tab::Page
             || (self.place.focus && (body.width < 98 || self.place.zoom));
         let only_list = !only_detail && (body.width < 98 || self.place.zoom);

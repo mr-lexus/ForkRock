@@ -1,5 +1,6 @@
 mod branches;
 mod commit_files;
+mod compare;
 mod draw;
 mod menu;
 mod navigation;
@@ -57,6 +58,7 @@ impl Tab {
 }
 #[derive(Clone, Default)]
 struct Place {
+    comparison: Option<Arc<history::Comparison>>,
     scope: Option<branches::LogScope>,
     selected_oid: Option<String>,
     split: bool,
@@ -180,6 +182,8 @@ struct Suggestion {
     text: String,
 }
 enum Response {
+    Compared(Arc<history::Comparison>, Option<bool>),
+    Forecast(Arc<history::Comparison>, Option<&'static str>, String),
     Branches(Vec<Arc<branches::Branch>>),
     CommitFiles(commit_files::Listing),
     Candidates(Vec<String>),
@@ -391,6 +395,9 @@ impl App {
                 "  Enter actions   / filter   n new   s switch   H history   C compare   F5 fetch"
             }
             Tab::Bisect => "  Enter select   g good   b bad   s skip   R run   t test   o result",
+            Tab::Page if self.place.comparison.is_some() => {
+                "  Enter actions   ↑↓ scroll   Ctrl+R refresh   Ctrl+O back"
+            }
             Tab::Page if self.place.cmd == ["bisect", "result"] => {
                 "  j/k choose   Enter or double-click to open History   Ctrl+O back"
             }
@@ -805,6 +812,8 @@ impl App {
                 }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
+                    Response::Compared(c, side) => self.accept_compare(c, side)?,
+                    Response::Forecast(c, verb, text) => self.review_integration(c, verb, text)?,
                     Response::Branches(branches) => self.install_branches(branches),
                     Response::CommitFiles(listing) => self.show_commit_files(listing)?,
                     Response::Candidates(ids) => match ids.as_slice() {
@@ -1132,6 +1141,7 @@ impl App {
             "repos" => self.projects_menu()?,
             "branches" => self.branches_menu()?,
             "branch-list" => self.tab(Tab::Branches),
+            "compare" if tail.is_empty() => self.compare_action(compare::Compare::Open)?,
             "sync" => self.sync_menu()?,
             "icons" => self.set_icons(tail)?,
             "actions" => self.context_menu()?,
@@ -1420,6 +1430,12 @@ impl App {
         let confirmation = self.confirm.take().context("No action")?;
         self.ws.validate()?;
         let args = confirmation.args;
+        if matches!(args[0].as_str(), "ff" | "merge" | "rebase" | "squash")
+            && let Some(c) = &self.place.comparison
+            && args.get(1) == Some(&c.other)
+        {
+            c.validate(&self.ws.repo.root, &AtomicBool::new(false))?;
+        }
         ensure!(
             crate::preview(&self.ws.repo, &args)? == confirmation.preview,
             "State changed. Review again."
@@ -1694,6 +1710,9 @@ impl App {
         Ok(())
     }
     fn enter(&mut self) -> Result<()> {
+        if self.place.comparison.is_some() {
+            return self.compare_menu();
+        }
         if self.place.tab == Tab::Page {
             let line = self
                 .preview
@@ -1731,7 +1750,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · F7 compare · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
@@ -1986,6 +2005,15 @@ impl App {
                 Char('w') => self.prefix = Some('w'),
                 Char('o') => self.restore(true)?,
                 Char('i') => self.restore(false)?,
+                Char('r')
+                    if self
+                        .place
+                        .cmd
+                        .first()
+                        .is_some_and(|s| s == "branch-compare") =>
+                {
+                    self.start_compare(self.place.cmd[1].clone(), None)?;
+                }
                 Char('r') => {
                     self.populate();
                     self.monitor.refresh()
@@ -2000,6 +2028,7 @@ impl App {
             F(2) => self.projects_menu()?,
             F(3) => self.branches_menu()?,
             F(6) => self.tab(self::Tab::Branches),
+            F(7) => self.compare_action(compare::Compare::Open)?,
             Char('n' | 's' | 'H' | 'C') if self.place.tab == self::Tab::Branches => {
                 self.branch_key(k.code)?
             }

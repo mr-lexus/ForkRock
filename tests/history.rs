@@ -57,6 +57,81 @@ fn run(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn branch_comparison_distinguishes_base_and_publication() {
+    use forkrock::history::{compare_branches, tip_log};
+    let temp = setup();
+    let dir = temp.path();
+    let cancel = AtomicBool::new(false);
+    fs::write(dir.join("a"), "base").unwrap();
+    let base = commit(dir, "base");
+    git(dir, &["switch", "-c", "develop"]);
+    for i in 1..=3 {
+        fs::write(dir.join("a"), format!("remote {i}")).unwrap();
+        commit(dir, &format!("incoming {i}"));
+    }
+    git(dir, &["switch", "main"]);
+    fs::write(dir.join("a"), "first").unwrap();
+    let first = commit(dir, "published");
+    git(dir, &["remote", "add", "origin", "."]);
+    git(dir, &["update-ref", "refs/remotes/origin/shared", &first]);
+    git(dir, &["branch", "--set-upstream-to=origin/shared"]);
+    fs::write(dir.join("a"), "second").unwrap();
+    let last = commit(dir, "not pushed");
+    let c = compare_branches(dir, "refs/heads/develop", &cancel).unwrap();
+    assert_eq!((c.left, c.right, c.published), (2, 3, Some(1)));
+    assert_eq!(c.bases, [base]);
+    let list = tip_log(dir, &c.head, Some(&c.other), 1, true, &cancel).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].oid, last);
+    assert_eq!(
+        tip_log(dir, &c.other, Some(&c.head), 1000, false, &cancel)
+            .unwrap()
+            .len(),
+        3
+    );
+    let before = fs::read(dir.join(".git/index")).unwrap();
+    assert!(
+        c.forecast(dir, &cancel)
+            .unwrap()
+            .contains("Conflicts predicted")
+    );
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
+    assert_eq!(fs::read(dir.join("a")).unwrap(), b"second");
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), last);
+    git(dir, &["update-ref", "-d", "refs/remotes/origin/shared"]);
+    assert_eq!(
+        compare_branches(dir, "refs/heads/develop", &cancel)
+            .unwrap()
+            .published,
+        None
+    );
+    git(dir, &["branch", "-f", "develop", "main"]);
+    assert!(c.validate(dir, &cancel).is_err());
+    let equal = compare_branches(dir, "refs/heads/develop", &cancel).unwrap();
+    assert_eq!((equal.left, equal.right), (0, 0));
+    assert!(compare_branches(dir, "refs/heads/main", &cancel).is_err());
+}
+
+#[test]
+fn branch_comparison_handles_unrelated_and_shallow_histories() {
+    let temp = setup();
+    let dir = temp.path();
+    let cancel = AtomicBool::new(false);
+    fs::write(dir.join("a"), "one").unwrap();
+    let root = commit(dir, "root");
+    git(dir, &["switch", "--orphan", "isolated"]);
+    fs::write(dir.join("b"), "two").unwrap();
+    let second = commit(dir, "other root");
+    let c = forkrock::history::compare_branches(dir, "refs/heads/main", &cancel).unwrap();
+    assert!(c.bases.is_empty());
+    assert_eq!((c.left, c.right, c.published), (1, 1, None));
+    assert!(c.forecast(dir, &cancel).is_err());
+    fs::write(dir.join(".git/shallow"), format!("{root}\n{second}\n")).unwrap();
+    let c = forkrock::history::compare_branches(dir, "refs/heads/main", &cancel).unwrap();
+    assert!(c.shallow && c.summary.contains("available history only"));
+}
+
+#[test]
 fn syntax_and_cancellation() {
     for q in [
         "title:",
