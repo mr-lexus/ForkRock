@@ -1,0 +1,120 @@
+name: Verify ForkRock 1.1.0 on Apple Silicon
+
+on:
+  push:
+    branches: [feature/arm64-acceptance-1.1.0]
+    paths: [.github/workflows/acceptance-arm64.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+# This acceptance branch only supplies the runner. Every build and package
+# check uses the exact release commit, including its original packaging script.
+env:
+  SOURCE_REVISION: 1073c01c6b0d0078eb815ae5575c365d9b860bef
+  TARGET: aarch64-apple-darwin
+  RUSTUP_TOOLCHAIN: 1.100.1-aarch64-apple-darwin
+  CARGO_INCREMENTAL: "0"
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+  FORMULA: mr-lexus/tap/forkrock
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+      - name: Check release source, native host and tests
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(uname -m)" = arm64
+          git --version
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV | grep -Fx "host: $TARGET"
+          cargo test --locked --all-targets --target "$TARGET"
+      - name: Build and verify the macOS 15 binary
+        run: |
+          export CFLAGS="-ffile-prefix-map=$HOME=/builder -ffile-prefix-map=$PWD=/src"
+          export RUSTFLAGS="$(python3 -I -c 'from pathlib import Path; print(f"--remap-path-prefix={Path.home()}=/builder --remap-path-prefix={Path.cwd()}=/src")')"
+          export MACOSX_DEPLOYMENT_TARGET=15.0
+          cargo build --locked --release --target "$TARGET" --bin forkrock
+          bin="target/$TARGET/release/forkrock"
+          otool -L "$bin"
+          vtool -show-build "$bin" | grep -E 'minos 15\.0(\.0)?$'
+          GITHUB_SHA="$SOURCE_REVISION" python3 -I scripts/package.py pack "$TARGET"
+          python3 -I scripts/benchmark.py --cases changes history --binary "$bin"
+      - name: Exercise the packaged terminal with and without tmux
+        env:
+          TMPDIR: /tmp
+        run: |
+          if ! command -v tmux >/dev/null; then brew install tmux; fi
+          archive="target/dist/forkrock-v1.1.0-$TARGET.tar.gz"
+          sha=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+          for check in terminal_test pty_test; do
+            python3 -I "scripts/$check.py" "$archive" --sha256 "$sha" --revision "$SOURCE_REVISION" --run "$GITHUB_RUN_ID"
+          done
+      - name: Import the other five packages from the release run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51274679265
+          pattern: native-*
+          path: target/accepted/
+          merge-multiple: true
+      - name: Verify the complete release set
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          for target in x86_64-apple-darwin {aarch64,x86_64}-unknown-linux-gnu; do
+            cp "target/accepted/forkrock-v1.1.0-$target.tar.gz" target/dist/
+          done
+          for arch in aarch64 x86_64; do
+            cp "target/accepted/forkrock-v1.1.0-$arch-pc-windows-msvc.zip" target/dist/
+          done
+          GITHUB_SHA="$SOURCE_REVISION" python3 -I scripts/package.py checksums
+          (cd target/dist && shasum -a 256 -c SHA256SUMS)
+          GITHUB_SHA="$SOURCE_REVISION" python3 -I scripts/package.py formula
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: forkrock-${{ env.SOURCE_REVISION }}
+          path: target/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+        with:
+          brew-gh-api-token: ""
+          stable: true
+      - name: Validate the formula in a local tap
+        shell: bash
+        run: |
+          brew --version
+          brew tap-new --no-git mr-lexus/tap
+          file="$(brew --repository mr-lexus/tap)/Formula/forkrock.rb"
+          cp target/Formula/forkrock.rb "$file"
+          GITHUB_SHA="$SOURCE_REVISION" python3 -I scripts/package.py formula --check "$file"
+          ruby -c "$file"
+          brew trust --formula "$FORMULA"
+          brew audit "$FORMULA"
+      - name: Install using the verified archive without changing the release URL
+        shell: bash
+        run: |
+          archive=(target/dist/forkrock-v*-"$TARGET".tar.gz)
+          test -f "${archive[0]}"
+          cache="$(brew --cache --build-from-source --formula "$FORMULA")"
+          [[ "$cache" == "$(brew --cache)/downloads/"*--"${archive[0]##*/}" ]]
+          mkdir -p "$(dirname "$cache")"
+          cp "${archive[0]}" "$cache"
+          brew install --formula "$FORMULA"
+          brew test "$FORMULA"
+          forkrock --diagnose
+          brew uninstall --formula "$FORMULA"
+          hash -r
+          ! command -v forkrock
