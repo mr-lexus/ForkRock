@@ -388,6 +388,11 @@ fn refs_conflicts_and_stash() {
         assert!(op(r, &["conflict", "one"]).contains("theirs"));
         op(r, &["resolve", "one", "theirs"]);
         assert_eq!(git(r, &["show", ":one"]), "topic");
+        let merging = git(r, &["rev-parse", "MERGE_HEAD"]);
+        denied(r, &["stash-push", "untracked"]);
+        assert_eq!(git(r, &["rev-parse", "MERGE_HEAD"]), merging);
+        assert_eq!(git(r, &["show", ":one"]), "topic");
+        assert_eq!(git(r, &["stash", "list"]), "");
         denied(
             r,
             &[

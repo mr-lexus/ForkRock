@@ -16,6 +16,7 @@ fn entries(root: &Path) -> Result<Vec<String>> {
 pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> Result<String> {
     let old = entries(root)?;
     if op == "stash-push" {
+        no_sequence(root)?;
         let mut args = vec!["stash", "push"];
         let mut files = false;
         for token in a {
