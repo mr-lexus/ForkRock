@@ -460,19 +460,21 @@ impl App {
             x += width;
         }
         let mut end = w;
-        let view =
-            if matches!(self.place.tab, Tab::Page | Tab::Bisect) || self.place.scope.is_some() {
-                ("Back", Action::Back)
-            } else {
-                ("View", Action::Open)
-            };
-        for (label, action) in [
+        let back = matches!(self.place.tab, Tab::Page | Tab::Bisect)
+            || self.place.scope.is_some()
+            || self.place.history.pair.is_some();
+        let mut actions = [
             ("Actions", Action::Context),
             ("Compare", Action::Compare(compare::Compare::Open)),
             ("Find", Action::Filter),
-            view,
+            ("View", Action::Open),
             ("Help", Action::Command("help".into())),
-        ] {
+        ];
+        if back {
+            actions[3] = ("Back", Action::Back);
+            actions[1..4].rotate_right(1);
+        }
+        for (label, action) in actions {
             let glyph = match label {
                 "Actions" => " ",
                 "Compare" => " ",
