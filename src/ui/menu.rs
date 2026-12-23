@@ -202,6 +202,8 @@ impl App {
             Action::Filter => {
                 if self.place.focus {
                     self.open_editor(Mode::Find, String::new())
+                } else if self.place.tab == Tab::History && self.history_panel() == Panel::Files {
+                    self.open_editor(Mode::Filter, self.place.history.filter.clone())
                 } else {
                     self.open_editor(Mode::Filter, self.place.filter.clone())
                 }

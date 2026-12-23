@@ -44,7 +44,10 @@ impl Matches {
     }
 }
 
-fn raw_change<'a>(header: &str, fields: &mut impl Iterator<Item = &'a str>) -> Result<Change> {
+pub(super) fn raw_change<'a>(
+    header: &str,
+    fields: &mut impl Iterator<Item = &'a str>,
+) -> Result<Change> {
     let parts = header
         .trim_start_matches(':')
         .split_ascii_whitespace()
