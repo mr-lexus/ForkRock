@@ -1,68 +1,101 @@
 # ForkRock
 
-[Сайт и интерактивный пример](https://mr-lexus.github.io/ForkRock/) · [Установка](docs/user/install.md) · [Руководство](docs/user/interface.md)
+**English** / [Русский](docs/user/README.md) · [Interactive terminal](https://mr-lexus.github.io/ForkRock/) · [Downloads](https://github.com/mr-lexus/ForkRock/releases/latest) · [Manual](#manual)
 
-Терминальный Git-клиент на Rust для работы с несколькими рабочими копиями. Сравнивайте изменения на диске и в индексе, выбирайте строки для коммита и просматривайте историю файлов.
+ForkRock is a terminal Git client written in Rust. Review one file in a commit, compare two branches, or prepare a partial commit across staged and unstaged changes. ForkRock runs the Git executable in your `PATH`.
 
-ForkRock работает поверх системного Git. Для локальной работы достаточно репозитория и терминала. Сетевые действия, тесты и генерацию сообщений запускаете вы. По желанию включите автоматический Fetch для конкретного сервера каждые пять минут.
+![History showing five commits, four files in the selected commit and the patch for src/routes.rs](docs/screenshots/history.png)
 
-## Установка через Homebrew
+*ForkRock 1.2.0 in WSL2, using a sample repository and JetBrainsMono Nerd Font Mono. Press `2` for History. In a narrow window, press `Enter` to move from commit to file to patch and `Esc` to go back.*
 
-На macOS, Linux и в WSL2 выполните `brew install --formula mr-lexus/tap/forkrock`. Для обновления выполните `brew update` и `brew upgrade mr-lexus/tap/forkrock`. Проверьте версию командой `forkrock --diagnose`.
+## Install
 
-## Установка из исходников
-
-Для сборки нужны Rust 1.88 или новее, Cargo, компоновщик и CMake. Для работы нужен Git 2.45 или новее в `PATH`. В WSL2 используйте Linux-версию Git и собирайте клиент внутри дистрибутива.
+You need **Git 2.45 or newer**. For macOS, Linux and WSL2, use [Homebrew](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb).
 
 ```sh
-cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --branch develop forkrock
+brew install --formula mr-lexus/tap/forkrock
 forkrock --diagnose
-forkrock /path/to/project
 ```
 
-Ветка `develop` содержит версию для разработки. [Опубликованные сборки и контрольные суммы](https://github.com/mr-lexus/ForkRock/releases) доступны после выпуска. [Инструкция по установке](docs/user/install.md) описывает выбор платформы, обновление и диагностику.
+On Windows, download the [x64 or ARM64 ZIP](https://github.com/mr-lexus/ForkRock/releases/latest), check it against `SHA256SUMS`, extract it and add the folder containing `forkrock.exe` to `PATH`. Inside WSL2 install the Linux build. See [installation](docs/en/install.md) for all six native builds, checksums, requirements and upgrades.
 
-## Начало работы
+Run `forkrock` inside a repository or pass a path, for example `forkrock ~/src/atlas`. Check the directory before pressing `Y`. Repository configuration, hooks and filters may execute code as your user.
 
-1. Выполните `forkrock` в репозитории. Проверьте путь перед нажатием `Y`. Настройки Git, фильтры и хуки проекта могут запускать программы с вашими правами.
-2. На вкладке `1 Changes` проверьте флажки. Щелчок по строке показывает изменения. Щелчок по флажку или `x` меняет выбор. В режиме `For commit` он действует только в ForkRock. Клавиша `m` переключает на работу с индексом Git.
-3. Нажмите `c`, введите сообщение и проверьте итоговый патч. **`Ctrl+S` или кнопка `Commit to …` в редакторе сразу создаёт локальный коммит.** Для отправки используйте меню синхронизации `F4`.
-4. Нажмите `2` и выберите коммит. Выберите один из изменённых файлов, чтобы увидеть его патч. В узком окне переходите между уровнями клавишами `Enter` и `Esc`.
-5. Нажмите `F5` для Fetch. Щёлкните `↑` для просмотра неотправленных коммитов или `↓` для входящих. Нажмите `F6` для управления ветками, `F7` для сравнения с другой веткой.
-6. Нажмите `F2` для выбора проекта, `F3` для быстрого перехода к ветке, `3` для рабочих копий. Меню **Actions** открывается по `F10`. Клавиша `?` открывает справку, `Ctrl+O` возвращает назад, `q` завершает работу.
+If icons appear as squares, select a Nerd Font Mono in your terminal or enter `:icons plain` in ForkRock.
 
-Для значков выберите в терминале моноширинный шрифт Nerd Font Mono. Если видны квадраты, введите `:icons plain`. Подробности и примеры частичных коммитов есть в [руководстве по интерфейсу](docs/user/interface.md).
+## Make a partial commit
 
-## Руководство
+1. Press `1`. In **For commit**, use `x` to toggle files. Review the initial selection. New files and previously staged changes need explicit selection. Press `m` only if you want to work directly with the Git index.
+2. Press `c` and enter a summary. Read **Commit** and **Remaining staged**, then check the final patch.
+3. **Ctrl+S creates a local commit immediately.** Use `Esc` to keep a draft instead. Open `F4` separately to push.
 
-| Задача | Инструкция |
+![Commit preview with src/routes.rs selected, docs/search.md left staged and notes.md excluded](docs/screenshots/commit.png)
+
+Here only `src/routes.rs` goes into the commit. The staged edit to `docs/search.md` stays in the index. The untracked `notes.md` stays on disk.
+
+## Compare with develop
+
+Press `F5` to fetch. Open **Branches** with `F6`, select `develop` and press `C`. Press `F7` to reopen the saved comparison. You can inspect another branch without checking it out.
+
+![Two commits unique to feat/routes, three unique to develop, one of the two published](docs/screenshots/compare.png)
+
+| Readout | What it compares |
 |---|---|
-| Настроить клавиши и мышь, открыть вторую копию, сделать частичный коммит | [Интерфейс](docs/user/interface.md) |
-| Переключить ветку, сравнить её с develop, проверить результат слияния | [Ветки и сравнение](docs/user/branches.md) |
-| Обновить данные сервера, проверить входящие и исходящие коммиты | [Синхронизация](docs/user/sync.md) |
-| Разобрать конфликт по блокам и завершить слияние | [Разрешение конфликтов](docs/user/conflicts.md) |
-| Вернуться в проект, настроить редактор, открыть shell или tmux | [Проекты и программы](docs/user/projects.md) |
-| Перенести блок, разбить правки на коммиты, разрешить конфликт, восстановить данные | [Операции Git](docs/user/operations.md) |
-| Оставить замечание и увидеть правки с момента проверки | [Локальное ревью](docs/user/review.md) |
-| Найти правку по тексту, открыть Blame и историю строк | [Поиск и история](docs/user/history.md) |
-| Найти коммит, после которого сломался тест | [Actions → Find a regression · Bisect](docs/user/bisect.md) |
-| Подготовить редактируемое сообщение, проверить получателя и расход | [Профили AI](docs/user/ai.md) |
-| Проверить адрес страницы коммита, ветки или сравнения | [GitHub, GitLab и собственные серверы](docs/user/links.md) |
-| Сравнить изображение на диске с версией из Git | [Изображения в терминале](docs/user/images.md) |
+| `↑1 ↓1` in the toolbar | `feat/routes` and its upstream `origin/feat/routes` each have one commit the other lacks. |
+| `Only in feat/routes · 2` and `Only in develop · 3` | The two selected local branches. Select a count to inspect those commits and their files. |
+| `Published 1 of 2` | One of the two commits unique to `feat/routes` is reachable from its upstream. |
 
-Для справки в командной строке выполните `forkrock --help`. Флаг `--trust` относится к текущему запуску. Проверьте предпросмотр перед `--yes`. Флаг подтверждения разрешает действие над текущим состоянием репозитория.
+Remote data reflects the last fetch. [Automatic fetch](docs/en/sync.md) is opt-in per remote. Comparing with `develop` leaves the upstream unchanged.
 
-## Разработка
+## Finish a merge
+
+Choose **Merge preview** first. Check the source and destination, then review the proposed operation before confirming. If Git stops at a conflict, ForkRock opens **Resolve**. Press `F4` to return to it.
+
+![Resolve with the current filter and incoming sort shown side by side](docs/screenshots/resolve.png)
+
+One side filters closed trails. The other sorts by distance. To keep both behaviors, use `e` to edit the result and `m` to mark it resolved. Simply appending both blocks may produce invalid code. Press `Enter`, review the result and confirm with `Y`. Inspect the index with `i` before continuing with `c`. See [conflicts](docs/en/conflicts.md) for rebase, deletion and abort cases.
+
+## Keys
+
+| Keys | Action |
+|---|---|
+| `1` / `2` / `3` | Changes / History / Worktrees |
+| `F2` / `F3` | Projects / quick branch switch |
+| `F4` / `F5` | Sync or Resolve / Fetch. In Resolve, `F5` reloads and discards unapplied choices. |
+| `F6` / `F7` | Branches / Compare |
+| `j` `k` / `Tab` / `Ctrl+O` | Move / switch pane / go back |
+| `;` or `F10` / `?` / `q` | Actions / help / quit |
+
+## Manual
+
+| # | Task |
+|---|---|
+| 01 | [Install, verify SHA-256, upgrade or remove](docs/en/install.md) |
+| 02 | [Keys, mouse, split diffs and partial commits](docs/en/interface.md) |
+| 03 | [Search commits, inspect ranges, trace a line with Blame](docs/en/history.md) |
+| 04 | [Switch branches, carry edits or keep them in a stash](docs/en/branches.md) |
+| 05 | [Fetch, upstreams, push and pull](docs/en/sync.md) |
+| 06 | [Resolve blocks, check the index, continue or abort](docs/en/conflicts.md) |
+| 07 | [Git operations, rebase, tags and recovery](docs/en/operations.md) |
+| 08 | [Projects, worktrees, editor, shell and tmux](docs/en/projects.md) |
+| 09 | [Review notes and changes since the last review](docs/en/review.md) |
+| 10 | [Inspect images in the worktree, index or a commit](docs/en/images.md) |
+| 11 | [Open a repository, branch, commit or PR/MR form](docs/en/links.md) |
+| 12 | [Find a regression with a manual or automated test](docs/en/bisect.md) |
+| 13 | [Optional commit suggestions, credentials and data sent](docs/en/ai.md) |
+| 14 | [Restore Windows terminal input and cursor](docs/en/windows-recovery.md) |
+
+## Build and test
+
+Use Rust 1.88+, Cargo, CMake, a C/C++ toolchain and a linker. Run these commands from a checkout.
 
 ```sh
+cargo build --locked --release
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
-cargo build --locked --release
 ```
 
-Ветки `feature/*` начинаются от `develop`. Ветка `main` предназначена для стабильных выпусков. [Проверки Git](docs/testing.md) используют временные репозитории. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) проверяет нативные сборки Windows, macOS и Linux для x86_64 и ARM64.
+Start feature branches from `develop`. Stable releases ship from `main`. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) builds x86_64 and ARM64 on Windows, macOS and Linux. Engineering notes in Russian cover [test fixtures](docs/testing.md), [terminal checks](docs/terminal.md) and [benchmarks](docs/performance.md).
 
-[Терминальные тесты](docs/terminal.md) проверяют ввод, изменение размера и возврат управления оболочке. [Замеры производительности](docs/performance.md) включают 30 рабочих копий, 5 000 изменений и историю из 100 000 коммитов.
-
-Код распространяется под [Apache License 2.0](LICENSE). Условия зависимостей приведены в [уведомлениях](THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
