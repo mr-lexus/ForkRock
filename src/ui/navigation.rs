@@ -1,0 +1,914 @@
+//! Repository, branch and network menus. Menu rows describe intent; all Git writes
+//! go through the same review, destination checks and journal as typed commands.
+use super::*;
+use forkrock::profile::SyncPreference;
+
+#[derive(Clone, Debug)]
+pub(super) enum Nav {
+    Switch(String),
+    CompareBranches,
+    Compare(String),
+    Conflict(String),
+    Track(String),
+    Publish { branch: String, remote: String },
+    Sync(Arc<Upstream>, Sync),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Sync {
+    Push,
+    Pull,
+    Integrate(SyncPreference),
+}
+
+#[derive(Default)]
+pub(super) enum Pending {
+    #[default]
+    None,
+    Pull(Arc<Upstream>),
+    Publish {
+        branch: String,
+        remote: String,
+        oid: String,
+    },
+    Remember(SyncPreference),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Upstream {
+    local: String,
+    tracking: String,
+    remote: String,
+    destination: String,
+}
+
+fn git_text(repo: &Repo, args: &[&str]) -> Result<String> {
+    let output = forkrock::repository::output(&repo.root, args)?;
+    String::from_utf8(output).context("Git names must be valid UTF-8 for this action")
+}
+
+impl Upstream {
+    fn read(repo: &Repo, branch: &str) -> Result<Option<Self>> {
+        let local = format!("refs/heads/{branch}");
+        let record = git_text(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
+                &local,
+            ],
+        )?;
+        let parts: Vec<_> = record.trim_end_matches('\n').split('\0').collect();
+        let [name, tracking, remote, destination] = parts.as_slice() else {
+            bail!("No matching branch. Refresh and retry");
+        };
+        ensure!(*name == local, "Local branch changed. Refresh and retry");
+        let Some(suffix) = destination.strip_prefix("refs/heads/") else {
+            return Ok(None);
+        };
+        // The fetch backend updates refs/remotes/REMOTE/* only. Don't
+        // integrate a stale ref if the remote has a custom mapping.
+        if remote.is_empty()
+            || *remote == "."
+            || *tracking != format!("refs/remotes/{remote}/{suffix}")
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            local,
+            tracking: tracking.to_string(),
+            remote: remote.to_string(),
+            destination: destination.to_string(),
+        }))
+    }
+
+    fn push_spec(&self) -> String {
+        if self.local == self.destination {
+            self.local.clone()
+        } else {
+            format!("{}:{}", self.local, self.destination)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Direction {
+    Fetch,
+    Publish,
+    Pull(u64),
+    Push(u64),
+    Compare(u64, u64),
+}
+
+fn direction(status: &Status) -> Direction {
+    if status.oid.is_empty() || status.branch == "(detached)" {
+        return Direction::Fetch;
+    }
+    if status.upstream.is_empty() {
+        return Direction::Publish;
+    }
+    let counts = status
+        .delta
+        .strip_prefix('+')
+        .and_then(|d| d.split_once(" -"))
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+    match counts {
+        Some((0, 0)) | None => Direction::Fetch,
+        Some((0, b)) => Direction::Pull(b),
+        Some((a, 0)) => Direction::Push(a),
+        Some((a, b)) => Direction::Compare(a, b),
+    }
+}
+
+fn conflicted(change: &Change) -> bool {
+    change.xy.contains('U') || matches!(change.xy.as_str(), "AA" | "DD")
+}
+
+impl App {
+    pub(super) fn projects_menu(&mut self) -> Result<()> {
+        let mut items = vec![
+            (
+                format!("{}Open local repository…", self.icon("  ")),
+                Action::Input(Mode::Command, "open ".into()),
+            ),
+            (
+                format!("{}New project · absolute path…", self.icon("  ")),
+                Action::Input(Mode::Command, "project init ".into()),
+            ),
+            (
+                format!("{}Worktrees", self.icon("  ")),
+                Action::Tab(Tab::Worktrees),
+            ),
+        ];
+        items.extend(projects::choices()?.into_iter().map(|(id, label)| {
+            (
+                format!("{}{label}", self.icon(" ")),
+                Action::Run(vec!["open".into(), id.to_string()]),
+            )
+        }));
+        self.menu("Repositories", items);
+        Ok(())
+    }
+
+    pub(super) fn branches_menu(&mut self) -> Result<()> {
+        self.ws.validate()?;
+        ensure!(!self.ws.repo.bare, "Open a worktree to switch branches");
+        let mut items = vec![
+            (
+                format!("{}New branch from HEAD…", self.icon("  ")),
+                Action::Input(Mode::Command, "branch ".into()),
+            ),
+            (
+                format!("{}Compare with current branch…", self.icon("  ")),
+                Action::Nav(Nav::CompareBranches),
+            ),
+            (
+                format!("{}Worktrees", self.icon("  ")),
+                Action::Tab(Tab::Worktrees),
+            ),
+        ];
+        let refs = git_text(
+            &self.ws.repo,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname:lstrip=2)",
+                "refs/heads/",
+            ],
+        )?;
+        for name in refs.lines() {
+            let suffix = if self.ws.status.branch == name {
+                "   · current".into()
+            } else if let Some(tree) = self.ws.members.iter().find(|tree| tree.branch == name) {
+                format!("   · open {}", tree.path.display())
+            } else {
+                String::new()
+            };
+            items.push((
+                plain_text(&format!("{}{name}{suffix}", self.icon("  "))),
+                Action::Nav(Nav::Switch(name.into())),
+            ));
+        }
+        self.menu("Branches", items);
+        Ok(())
+    }
+
+    fn branch_choices(&mut self, to_track: Option<String>) -> Result<()> {
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "refs/remotes/",
+        ];
+        if to_track.is_none() {
+            args.push("refs/heads/");
+        }
+        let refs = git_text(&self.ws.repo, &args)?;
+        let mut items = Vec::new();
+        for row in refs.lines() {
+            let Some(name) = row.strip_suffix('\0') else {
+                continue;
+            };
+            let local = name.strip_prefix("refs/heads/");
+            if local == Some(self.ws.status.branch.as_str()) {
+                continue;
+            }
+            let display = local.unwrap_or_else(|| name.trim_start_matches("refs/remotes/"));
+            let action = if let Some(branch) = &to_track {
+                Action::Run(vec!["track".into(), branch.clone(), name.into()])
+            } else {
+                Action::Nav(Nav::Compare(name.into()))
+            };
+            let source = if local.is_some() { "local" } else { "remote" };
+            items.push((
+                plain_text(&format!("{}{display}   · {source}", self.icon("  "))),
+                action,
+            ));
+        }
+        ensure!(
+            !items.is_empty(),
+            "No other branches yet · fetch from a remote first"
+        );
+        self.menu(
+            if let Some(branch) = to_track {
+                format!("Set upstream for {}", plain_text(&branch))
+            } else {
+                "Compare with HEAD".into()
+            },
+            items,
+        );
+        Ok(())
+    }
+
+    fn switch_branch(&mut self, name: String) -> Result<()> {
+        self.ws.validate()?;
+        if self.ws.status.branch == name {
+            self.tab(Tab::Changes);
+        } else if let Some(tree) = self.ws.members.iter().find(|t| t.branch == name) {
+            self.switch(self.ws.resolve(tree)?)?;
+        } else if self.ws.status.changes.is_empty() {
+            self.request(vec!["switch".into(), name])?;
+        } else {
+            self.menu(
+                format!("Local changes · switch to {}", plain_text(&name)),
+                vec![
+                    (
+                        format!(
+                            "{}Carry compatible edits to {}",
+                            self.icon("  "),
+                            plain_text(&name)
+                        ),
+                        Action::Run(vec!["switch".into(), name]),
+                    ),
+                    (
+                        format!("{}Stash edits and untracked files first", self.icon("  ")),
+                        Action::Run(vec!["stash-push".into(), "untracked".into()]),
+                    ),
+                    (
+                        format!("{}Open another worktree", self.icon("  ")),
+                        Action::Tab(Tab::Worktrees),
+                    ),
+                    ("Cancel".into(), Action::Cancel),
+                ],
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_label(&self) -> String {
+        if self.ws.repo.bare {
+            return "Worktrees".into();
+        }
+        if self.ws.status.changes.iter().any(conflicted) {
+            return "Resolve".into();
+        }
+        match direction(&self.ws.status) {
+            Direction::Fetch => "Fetch".into(),
+            Direction::Publish => "Publish".into(),
+            Direction::Push(n) => format!("Push ↑{n}"),
+            Direction::Pull(n) => format!("Pull ↓{n}"),
+            Direction::Compare(a, b) => format!("Compare ↑{a} ↓{b}"),
+        }
+    }
+
+    pub(super) fn sync_menu(&mut self) -> Result<()> {
+        self.ws.validate()?;
+        if self.ws.repo.bare {
+            self.tab(Tab::Worktrees);
+            return Ok(());
+        }
+        if matches!(self.ws.repo.operation(), Some("merge" | "rebase"))
+            || self.ws.status.changes.iter().any(conflicted)
+        {
+            return self.conflicts_menu();
+        }
+        let status = &self.ws.status;
+        let mut items = Vec::new();
+        let remotes = git_text(&self.ws.repo, &["remote"])?;
+        let mut title = format!("Sync · {}", plain_text(&status.branch));
+        let state = direction(status);
+        let upstream = if !status.upstream.is_empty() {
+            match Upstream::read(&self.ws.repo, &status.branch)? {
+                Some(up) => Some(Arc::new(up)),
+                None => {
+                    title = "Custom upstream · select a remote".into();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(target) = &upstream {
+            title = format!("{} · {}", self.sync_label(), plain_text(&status.upstream));
+            let action = |verb| Action::Nav(Nav::Sync(target.clone(), verb));
+            match state {
+                Direction::Pull(n) => items.push((
+                    format!("{}Pull ↓{n} · fetch, then review", self.icon("  ")),
+                    action(Sync::Pull),
+                )),
+                Direction::Push(n) => items.push((
+                    format!(
+                        "{}Push ↑{n} to {}",
+                        self.icon("  "),
+                        plain_text(&status.upstream)
+                    ),
+                    action(Sync::Push),
+                )),
+                Direction::Compare(_, _) => {
+                    let pref = Profile::load(&self.ws.repo)?.sync_preference;
+                    let mut options = [
+                        (SyncPreference::Merge, "Merge · keep existing commits"),
+                        (SyncPreference::Rebase, "Rebase · rewrite local commits"),
+                    ];
+                    if pref == Some(SyncPreference::Rebase) {
+                        options.reverse();
+                    }
+                    for (method, label) in options {
+                        let marker = if pref == Some(method) {
+                            " · preferred"
+                        } else {
+                            ""
+                        };
+                        let glyph = if method == SyncPreference::Merge {
+                            "  "
+                        } else {
+                            "  "
+                        };
+                        items.push((
+                            format!("{}{label}{marker}", self.icon(glyph)),
+                            action(Sync::Integrate(method)),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        } else if state == Direction::Publish {
+            for remote in remotes.lines() {
+                let name = plain_text(remote);
+                items.push((
+                    format!(
+                        "{}Publish to {name}/{}",
+                        self.icon("  "),
+                        plain_text(&status.branch)
+                    ),
+                    Action::Nav(Nav::Publish {
+                        branch: status.branch.clone(),
+                        remote: remote.into(),
+                    }),
+                ));
+            }
+        }
+        let mut names = remotes.lines().collect::<Vec<_>>();
+        names.sort_by_key(|name| !upstream.as_ref().is_some_and(|up| up.remote == *name));
+        for name in names {
+            items.push((
+                format!("{}Fetch {}", self.icon("  "), plain_text(name)),
+                Action::Run(vec!["fetch".into(), name.into()]),
+            ));
+        }
+        if let Some(up) = upstream
+            && !status.delta.is_empty()
+        {
+            items.push((
+                format!(
+                    "{}Compare HEAD with {}",
+                    self.icon("  "),
+                    plain_text(&status.upstream)
+                ),
+                Action::Nav(Nav::Compare(up.tracking.clone())),
+            ));
+        }
+        if !remotes.is_empty() && !status.oid.is_empty() && status.branch != "(detached)" {
+            items.push((
+                format!(
+                    "{}Set upstream for {}…",
+                    self.icon("  "),
+                    plain_text(&status.branch)
+                ),
+                Action::Nav(Nav::Track(status.branch.clone())),
+            ));
+        }
+        items.push((
+            format!("{}Add remote · name and URL…", self.icon("  ")),
+            Action::Input(
+                Mode::Command,
+                if remotes.is_empty() {
+                    "remote-add origin "
+                } else {
+                    "remote-add "
+                }
+                .into(),
+            ),
+        ));
+        items.push((
+            format!("{}Inspect remotes", self.icon("  ")),
+            Action::Command("remote-list".into()),
+        ));
+        self.menu(title, items);
+        Ok(())
+    }
+
+    fn conflicts_menu(&mut self) -> Result<()> {
+        let op = self.ws.repo.operation();
+        let mut items = vec![(
+            format!("{}Review changed files", self.icon("  ")),
+            Action::Tab(Tab::Changes),
+        )];
+        for change in &self.ws.status.changes {
+            if conflicted(change)
+                && let Some(path) = change.path.to_str()
+            {
+                items.push((
+                    format!("{}Resolve {}…", self.icon("  "), plain_text(path)),
+                    Action::Nav(Nav::Conflict(path.into())),
+                ));
+            }
+        }
+        if let Some(op @ ("merge" | "rebase" | "cherry-pick" | "revert")) = op {
+            if items.len() == 1 {
+                items.push((
+                    format!("Continue {op}"),
+                    Action::Run(vec!["continue".into(), op.into()]),
+                ));
+            }
+            items.push((
+                format!("Review abort {op}…"),
+                Action::Run(vec!["abort".into(), op.into()]),
+            ));
+        }
+        self.menu(
+            op.map_or_else(|| "Conflicts".to_owned(), |op| format!("{op} in progress")),
+            items,
+        );
+        Ok(())
+    }
+
+    pub(super) fn navigate(&mut self, nav: Nav) -> Result<()> {
+        match nav {
+            Nav::Switch(name) => self.switch_branch(name),
+            Nav::CompareBranches => self.branch_choices(None),
+            Nav::Track(branch) => {
+                ensure!(
+                    self.ws.status.branch == branch,
+                    "Branch changed. Reopen Sync"
+                );
+                self.branch_choices(Some(branch))
+            }
+            Nav::Compare(reference) => {
+                self.inspect(vec!["compare".into(), "HEAD".into(), reference], 0);
+                Ok(())
+            }
+            Nav::Conflict(path) => {
+                let mut actions = vec![
+                    (
+                        format!("{}Inspect base, ours and theirs", self.icon("  ")),
+                        Action::Command(shell_words::join(["conflict", &path])),
+                    ),
+                    (
+                        format!("{}Open configured merge tool", self.icon("  ")),
+                        Action::Run(vec!["mergetool".into(), path.clone()]),
+                    ),
+                ];
+                for (choice, label) in [
+                    ("manual", "Mark the working file as resolved"),
+                    ("ours", "Use ours · stage 2"),
+                    ("theirs", "Use theirs · stage 3"),
+                ] {
+                    actions.push((
+                        format!("{}{label}", self.icon("  ")),
+                        Action::Run(vec!["resolve".into(), path.clone(), choice.into()]),
+                    ));
+                }
+                self.menu(format!("Resolve · {}", plain_text(&path)), actions);
+                Ok(())
+            }
+            Nav::Publish { branch, remote } => {
+                let status = &self.ws.status;
+                ensure!(
+                    status.branch == branch && direction(status) == Direction::Publish,
+                    "Branch changed. Reopen Sync"
+                );
+                let oid = status.oid.clone();
+                self.request(vec![
+                    "push".into(),
+                    remote.clone(),
+                    format!("refs/heads/{branch}"),
+                ])?;
+                self.navigation = Pending::Publish {
+                    branch,
+                    remote,
+                    oid,
+                };
+                Ok(())
+            }
+            Nav::Sync(up, action) => {
+                let status = &self.ws.status;
+                ensure!(
+                    Some(up.as_ref()) == Upstream::read(&self.ws.repo, &status.branch)?.as_ref(),
+                    "Upstream changed. Reopen Sync"
+                );
+                match (action, direction(status)) {
+                    (Sync::Push, Direction::Push(_)) => {
+                        self.request(vec!["push".into(), up.remote.clone(), up.push_spec()])
+                    }
+                    (Sync::Pull, Direction::Pull(_)) => {
+                        self.request(vec![
+                            "fetch".into(),
+                            up.remote.clone(),
+                            up.destination.clone(),
+                        ])?;
+                        self.navigation = Pending::Pull(up);
+                        Ok(())
+                    }
+                    (Sync::Integrate(method), Direction::Compare(..)) => {
+                        let op = match method {
+                            SyncPreference::Merge => "merge",
+                            SyncPreference::Rebase => "rebase",
+                        };
+                        self.request(vec![op.into(), up.tracking.clone()])?;
+                        self.navigation = Pending::Remember(method);
+                        Ok(())
+                    }
+                    _ => bail!("Branch state changed. Reopen Sync"),
+                }
+            }
+        }
+    }
+
+    pub(super) fn after_navigation(&mut self, args: &[String], success: bool) -> Result<()> {
+        let pending = std::mem::take(&mut self.navigation);
+        if !success {
+            if matches!(pending, Pending::Remember(_))
+                && matches!(self.ws.repo.operation(), Some("merge" | "rebase"))
+            {
+                self.reload_navigation()?;
+                self.conflicts_menu()?;
+            }
+            return Ok(());
+        }
+        match pending {
+            Pending::Pull(target) => {
+                self.reload_navigation()?;
+                let status = &self.ws.status;
+                ensure!(
+                    Some(target.as_ref())
+                        == Upstream::read(&self.ws.repo, &status.branch)?.as_ref(),
+                    "Fetch completed, but the upstream changed. Review Sync"
+                );
+                // Never let an outdated behind count turn a pull into an implicit merge.
+                match direction(status) {
+                    Direction::Pull(_) => {
+                        self.request(vec!["ff".into(), target.tracking.clone()])?
+                    }
+                    Direction::Compare(..) => self.sync_menu()?,
+                    _ => {
+                        self.notice =
+                            "Fetch completed · check the updated branch before continuing".into()
+                    }
+                }
+            }
+            Pending::Publish {
+                branch,
+                remote,
+                oid,
+            } => {
+                self.reload_navigation()?;
+                let status = &self.ws.status;
+                let reference = format!("refs/remotes/{remote}/{branch}");
+                ensure!(
+                    status.branch == branch
+                        && status.oid == oid
+                        && status.upstream.is_empty()
+                        && git_text(
+                            &self.ws.repo,
+                            &["rev-parse", "--verify", "--end-of-options", &reference]
+                        )
+                        .is_ok_and(|s| s.trim() == oid),
+                    "Published. Tracking changed or unavailable · review Sync"
+                );
+                self.request(vec!["track".into(), branch, reference])?;
+            }
+            Pending::Remember(method) => {
+                self.save(|profile| profile.sync_preference = Some(method))
+                    .context("Git operation completed, but the preference could not be saved")?;
+            }
+            Pending::None => match args[0].as_str() {
+                "project" if args.get(1).is_some_and(|s| s == "init") => {
+                    self.request(vec!["open".into(), args[2].clone()])?
+                }
+                "branch" => self.menu(
+                    "Branch created",
+                    vec![
+                        (
+                            format!("Switch to {}", plain_text(&args[1])),
+                            Action::Nav(Nav::Switch(args[1].clone())),
+                        ),
+                        ("Stay on this branch".into(), Action::Back),
+                    ],
+                ),
+                "switch" => {
+                    self.reload_navigation()?;
+                    self.tab(Tab::Changes);
+                }
+                _ => {}
+            },
+        }
+        Ok(())
+    }
+
+    pub(super) fn reload_navigation(&mut self) -> Result<()> {
+        // A follow-up preview must not use a status queued before the Git operation.
+        self.ws = Workspace::open(self.ws.repo.clone())?;
+        self.monitor = Monitor::start(&self.ws);
+        self.draft_key = draft_key(&self.ws);
+        self.refresh_selection();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn contextual_labels_follow_porcelain_counters() {
+        let mut status = Status {
+            branch: "main".into(),
+            oid: "a".repeat(40),
+            ..Default::default()
+        };
+        assert_eq!(direction(&status), Direction::Publish);
+        status.upstream = "origin/main".into();
+        for (delta, expected) in [
+            ("+0 -0", Direction::Fetch),
+            ("+2 -0", Direction::Push(2)),
+            ("+0 -3", Direction::Pull(3)),
+            ("+2 -3", Direction::Compare(2, 3)),
+            ("", Direction::Fetch),
+            ("+? -?", Direction::Fetch),
+        ] {
+            status.delta = delta.into();
+            assert_eq!(direction(&status), expected);
+        }
+        status.upstream.clear();
+        status.branch = "(detached)".into();
+        assert_eq!(direction(&status), Direction::Fetch);
+    }
+
+    fn git(root: &Path, args: &[&str]) -> Result<String> {
+        let data = forkrock::repository::output(root, args)?;
+        Ok(String::from_utf8(data)?.trim().to_owned())
+    }
+
+    fn apply(app: &mut App, op: &str) -> Result<()> {
+        let prompt = app.confirm.take().context("Expected a Git review")?;
+        assert_eq!(prompt.args[0], op);
+        app.ws.validate()?;
+        assert_eq!(crate::preview(&app.ws.repo, &prompt.args)?, prompt.preview);
+        ops::execute(&app.ws.repo.root, &prompt.args)?;
+        app.after_navigation(&prompt.args, true)
+    }
+
+    #[test]
+    fn branch_switch_and_conflict_resolution_are_explicit() -> Result<()> {
+        if !crate::ui::tests::isolated_ui_test(
+            "ui::navigation::tests::branch_switch_and_conflict_resolution_are_explicit",
+        )? {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let path = "two words.txt";
+        git(root, &["init", "-b", "main"])?;
+        git(root, &["config", "user.email", "navigation@test.invalid"])?;
+        git(root, &["config", "user.name", "Navigation"])?;
+        let commit = |line: &str| -> Result<()> {
+            std::fs::write(root.join(path), line)?;
+            git(root, &["add", "--", path])?;
+            git(root, &["commit", "-m", line])?;
+            Ok(())
+        };
+        commit("base")?;
+        git(root, &["branch", "topic"])?;
+        std::fs::write(root.join(path), "draft")?;
+        let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+        app.switch_branch("topic".into())?;
+        assert!(app.confirm.is_none());
+        app.choose_menu(0)?;
+        assert_eq!(git(root, &["branch", "--show-current"])?, "main");
+        apply(&mut app, "switch")?;
+        assert_eq!(app.ws.status.branch, "topic");
+        assert_eq!(std::fs::read_to_string(root.join(path))?, "draft");
+        commit("topic")?;
+        git(root, &["checkout", "main"])?;
+        commit("ours")?;
+        assert!(git(root, &["merge", "topic"]).is_err());
+        app.navigation = Pending::Remember(SyncPreference::Merge);
+        app.after_navigation(&["merge".into(), "topic".into()], false)?;
+        assert_eq!(app.sync_label(), "Resolve");
+        app.choose_menu(1)?;
+        app.choose_menu(3)?;
+        let review = app.confirm.as_ref().unwrap();
+        assert_eq!(review.args, ["resolve", path, "ours"]);
+        assert!(review.preview.contains("two words.txt") && review.preview.contains("\"ours\""));
+        assert!(app.profile.sync_preference.is_none());
+        apply(&mut app, "resolve")?;
+        assert_eq!(git(root, &["ls-files", "-u"])?, "");
+        assert_eq!(std::fs::read_to_string(root.join(path))?, "ours");
+        Ok(())
+    }
+
+    #[test]
+    fn publish_pull_and_sync_with_different_branch_names() -> Result<()> {
+        if !crate::ui::tests::isolated_ui_test(
+            "ui::navigation::tests::publish_pull_and_sync_with_different_branch_names",
+        )? {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("repo");
+        git(tmp.path(), &["init", "--bare", "server"])?;
+        git(tmp.path(), &["init", "-b", "main", "repo"])?;
+        git(&root, &["config", "user.email", "navigation@test.invalid"])?;
+        git(&root, &["config", "user.name", "Navigation"])?;
+        git(&root, &["commit", "--allow-empty", "-m", "base"])?;
+        git(
+            &root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                tmp.path().join("server").to_str().unwrap(),
+            ],
+        )?;
+        let mut app = App::open(Workspace::open(Repo::discover(&root)?)?)?;
+        app.sync_menu()?;
+        app.choose_menu(0)?;
+        apply(&mut app, "push")?;
+        assert_eq!(
+            app.confirm.as_ref().unwrap().args,
+            ["track", "main", "refs/remotes/origin/main"]
+        );
+        apply(&mut app, "track")?;
+        git(
+            &root,
+            &["update-ref", "refs/remotes/origin/obsolete", "HEAD"],
+        )?;
+        assert!(
+            ops::execute(
+                &root,
+                &[
+                    "fetch".into(),
+                    "origin".into(),
+                    "refs/heads/obsolete".into()
+                ]
+            )
+            .is_err()
+        );
+
+        git(&root, &["branch", "-m", "local"])?;
+        git(&root, &["commit", "--allow-empty", "-m", "new work"])?;
+        app.reload_navigation()?;
+        assert_eq!(app.sync_label(), "Push ↑1");
+        app.sync_menu()?;
+        app.choose_menu(0)?;
+        assert_eq!(
+            app.confirm.as_ref().unwrap().args[2],
+            "refs/heads/local:refs/heads/main"
+        );
+        apply(&mut app, "push")?;
+        assert_eq!(
+            git(&root, &["rev-parse", "HEAD"])?,
+            git(&root, &["rev-parse", "origin/main"])?
+        );
+        assert!(
+            git(
+                &root,
+                &["ls-remote", "--heads", "origin", "refs/heads/local"]
+            )?
+            .is_empty()
+        );
+        for other in [
+            "refs/heads/local:+refs/heads/main",
+            "refs/heads/local:refs/tags/main",
+            ":refs/heads/main",
+        ] {
+            assert!(ops::preview(&root, &["push".into(), "origin".into(), other.into()]).is_err());
+        }
+
+        // A sibling produces a commit, then an independent line of work.
+        git(&root, &["worktree", "add", "--detach", "../peer", "HEAD"])?;
+        let peer = tmp.path().join("peer");
+        let advance = || -> Result<()> {
+            git(&peer, &["commit", "--allow-empty", "-m", "elsewhere"])?;
+            git(&peer, &["push", "origin", "HEAD:refs/heads/main"])?;
+            Ok(())
+        };
+        advance()?;
+        app.reload_navigation()?;
+        assert_eq!(app.sync_label(), "Pull ↓1");
+        app.sync_menu()?;
+        app.choose_menu(0)?;
+        assert_eq!(
+            app.confirm.as_ref().unwrap().args,
+            ["fetch", "origin", "refs/heads/main"]
+        );
+        apply(&mut app, "fetch")?;
+        assert_eq!(
+            app.confirm.as_ref().unwrap().args,
+            ["ff", "refs/remotes/origin/main"]
+        );
+        apply(&mut app, "ff")?;
+        assert_eq!(
+            git(&root, &["rev-parse", "HEAD"])?,
+            git(&peer, &["rev-parse", "HEAD"])?
+        );
+
+        git(&root, &["commit", "--allow-empty", "-m", "local work"])?;
+        advance()?;
+        app.reload_navigation()?;
+        assert_eq!(app.sync_label(), "Compare ↑1 ↓1");
+        app.sync_menu()?;
+        app.choose_menu(1)?;
+        assert_eq!(
+            app.confirm.as_ref().unwrap().args,
+            ["rebase", "refs/remotes/origin/main"]
+        );
+        app.action(Action::Cancel)?;
+        assert!(Profile::load(&app.ws.repo)?.sync_preference.is_none());
+        app.sync_menu()?;
+        app.choose_menu(0)?;
+        apply(&mut app, "merge")?;
+        assert_eq!(
+            Profile::load(&Repo::discover(&peer)?)?.sync_preference,
+            Some(SyncPreference::Merge)
+        );
+
+        let target = tmp.path().join("new project");
+        let create = ["init".to_owned(), target.to_string_lossy().to_string()];
+        projects::execute(&app.ws.repo, &create)?;
+        assert!(projects::execute(&app.ws.repo, &create).is_err());
+        assert!(
+            Profile::load(&Repo::discover(&target)?)?
+                .sync_preference
+                .is_none()
+        );
+        let choices = projects::choices()?;
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            projects::resolve(&choices[0].0.to_string())?,
+            Repo::discover(&target)?
+        );
+
+        // A second clone has its own preference. Confirm it persists across
+        // a real rebase, another divergence and worktree switches.
+        git(tmp.path(), &["clone", "-b", "main", "server", "second"])?;
+        let second = tmp.path().join("second");
+        git(
+            &second,
+            &["config", "user.email", "navigation@test.invalid"],
+        )?;
+        git(&second, &["config", "user.name", "Navigation"])?;
+        git(&second, &["commit", "--allow-empty", "-m", "second local"])?;
+        advance()?;
+        git(&second, &["fetch", "origin"])?;
+        app.switch(Repo::discover(&second)?)?;
+        app.sync_menu()?;
+        app.choose_menu(1)?;
+        apply(&mut app, "rebase")?;
+        advance()?;
+        git(&second, &["fetch", "origin"])?;
+        app.switch(Repo::discover(&peer)?)?;
+        assert_eq!(app.profile.sync_preference, Some(SyncPreference::Merge));
+        app.switch(Repo::discover(&second)?)?;
+        app.reload_navigation()?;
+        app.sync_menu()?;
+        let first = app.menu.as_ref().unwrap().label(0);
+        assert!(
+            first.contains("Rebase") && first.contains("preferred"),
+            "{first}"
+        );
+        assert!(app.confirm.is_none());
+        Ok(())
+    }
+}

@@ -1,5 +1,6 @@
 //! Read-only investigation. Revisions are resolved once, and paths are literal.
 mod changes;
+mod commit;
 mod files;
 mod query;
 mod search;
@@ -7,6 +8,7 @@ mod search;
 use crate::{git::git, repository::clean};
 use anyhow::{Context, Result, bail, ensure};
 use command_group::CommandGroup;
+pub use commit::{CommitFile, commit_files};
 pub use query::{Query, parse};
 use std::{
     io::{Read, Write},

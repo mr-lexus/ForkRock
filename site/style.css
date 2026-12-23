@@ -77,7 +77,8 @@ p { color: var(--muted); line-height: 1.63 }
 .app { padding: 1.07em 1.12em 1em; --muted: #92a6c1 }
 .project { gap: .8em; background: var(--panel); height: 2em; white-space: nowrap }
 .project strong, .status strong { display: inline-block; color: #0d131e; background: var(--mint); padding: .15em .7em; line-height: 1.7; font-weight: 700 }
-.project b { color: var(--mint); font-weight: 550 }
+.project b { display: flex; align-items: center; gap: .4em; color: var(--mint); font-weight: 550 }
+.project svg, #commit svg { width: 1.15em; height: 1.15em }
 .counts { color: #c5d5e7; margin-left: auto; margin-right: .9em; font-size: .92em }
 .tabs { margin: .55em 0 1.3em; gap: .5em; color: var(--muted); white-space: nowrap; font-size: .98em }
 .tabs button { padding: .3em .8em; gap: .55em }
@@ -85,7 +86,7 @@ p { color: var(--muted); line-height: 1.63 }
 .tabs button span { opacity: .8 }
 #panes { height: 17.65em; display: grid; grid-template-columns: minmax(0, 38%) minmax(0, 1fr); gap: 6px }
 .pane { position: relative; border: 1px solid #4f657c; border-radius: 4px; min-height: 0; min-width: 0; padding: 1em .4em .5em }
-.pane.files { border-color: #53b7ab }
+.pane.files { display: flex; flex-direction: column; border-color: #53b7ab }
 .pane-title {
   color: #dce5f0; position: absolute; background: #0d131e;
   left: .8em; top: 0; line-height: 1.4; max-width: calc(100% - 1.6em);
@@ -99,6 +100,18 @@ p { color: var(--muted); line-height: 1.63 }
 #rows button i { color: var(--mint); font-style: normal; font-size: .95em }
 #rows button span { overflow: hidden; text-overflow: ellipsis }
 #rows button:focus-visible, .tabs button:focus-visible { outline-offset: -2px }
+.file { display: flex }
+.file label { display: flex; align-items: center; padding-inline: .45em; cursor: pointer }
+.file input { width: 1.1em; height: 1.1em; margin: 0; font: inherit; accent-color: var(--mint); cursor: pointer }
+.file:has([aria-pressed="true"]) { background: #213c4a }
+#rows .file button { min-width: 0; padding-left: 0 }
+#rows .file button::before { display: none }
+#composer:not([hidden]) { display: grid; margin-top: auto; padding-top: .5em; gap: .4em }
+#summary, #commit { min-width: 0; font: inherit; border-radius: 3px; padding: .25em .5em }
+#summary { background: var(--panel); color: var(--text); border: 1px solid #4f657c }
+#commit { gap: .45em; background: var(--mint); color: #0d131e; font-weight: 700 }
+#commit:hover { background: #97f9e3 }
+#commit:disabled { background: #34495c; color: var(--muted); cursor: default }
 pre { font: inherit; height: 100%; overflow: auto; scrollbar-color: #34495c transparent; scrollbar-width: thin }
 pre span { display: block; min-height: 1.62em; padding-inline: .45em }
 pre .add { background: #19332c; color: var(--good) }
@@ -142,7 +155,7 @@ body.zoom { overflow: hidden }
 #nodes .skip-node { border-radius: 3px; border-color: #d9b670 }
 #nodes .current { border-color: var(--mint); background: var(--mint); outline: 6px solid #5ce1c42a }
 #progress { min-height: 4em; color: var(--muted) }
-#progress code, .guide code { color: var(--mint); font-family: var(--mono) }
+#progress code, .guide code, .setup > div:first-child code { color: var(--mint); font-family: var(--mono) }
 .choices { gap: 10px; margin-top: 10px }
 .choices button { flex: 1; background: #1b2a3c; padding: .63em .8em; border-radius: 6px; flex-wrap: wrap; font: 600 .94rem var(--mono); border: 1px solid transparent }
 .choices button:hover:enabled { border-color: currentColor }
@@ -233,9 +246,14 @@ footer .brand { margin-right: auto; font-size: 1.18rem; color: var(--text) }
   .tabs button { padding: .75em .18em; gap: .2em }
   .tabs button span { display: none }
   #panes { grid-template-columns: 1fr; grid-template-rows: 5em 1fr; height: 24em; row-gap: 1.5em }
+  #panes:has(#composer:not([hidden])) { grid-template-rows: 9.5em 1fr; height: 28.5em }
+  #composer:not([hidden]) { grid-template-columns: minmax(0, 1fr) max-content }
+  #commit svg { display: none }
   .files { padding: .55em .3em }
   #rows { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; gap: .3em }
   #rows button { width: auto; flex-shrink: 0; height: 3em }
+  #rows:has(.file) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .12em }
+  #rows .file button { height: 2.45em; flex: 1; padding-right: .18em }
   .project { padding-right: .3em }
   .pane { padding-inline: .35em }
   .status { gap: .4em }

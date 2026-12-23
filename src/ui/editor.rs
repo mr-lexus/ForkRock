@@ -2,6 +2,11 @@ use super::{Editor, KeyCode, Mode};
 
 const ACTIONS: &[(&str, &str)] = &[
     ("changes", "Review files"),
+    ("actions", "Context actions"),
+    ("repos", "Choose a project"),
+    ("branches", "Switch or create a branch"),
+    ("sync", "Synchronize current branch"),
+    ("icons", "Nerd Fonts / text"),
     ("history", "Inspect commits"),
     ("worktrees", "Switch checkout"),
     ("bisect", "Find the first bad commit"),

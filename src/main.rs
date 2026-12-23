@@ -288,6 +288,9 @@ fn run() -> Result<()> {
                 }
                 "project" => {
                     ensure!(trusted, "Review the repository before using --trust");
+                    if tail.first().is_some_and(|s| s == "init") {
+                        ensure!(confirmed, "Specify --yes to create a new project");
+                    }
                     let repo = Repo::discover(&cwd)?;
                     println!("{}", clean(&projects::execute(&repo, &tail)?));
                 }

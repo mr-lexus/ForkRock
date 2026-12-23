@@ -143,7 +143,7 @@ fn layout_navigation_and_late_disk_changes() -> Result<()> {
     Ok(())
 }
 
-fn ready(app: &mut App) -> Result<()> {
+pub(super) fn ready(app: &mut App) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(12);
     while app.busy.is_some() || app.deferred.is_some() {
         ensure!(Instant::now() < deadline, "View did not load");
@@ -154,7 +154,7 @@ fn ready(app: &mut App) -> Result<()> {
 }
 
 // Keep project lists, drafts, journals and linked checkouts in a disposable profile.
-fn isolated_ui_test(test: &str) -> Result<bool> {
+pub(super) fn isolated_ui_test(test: &str) -> Result<bool> {
     if std::env::var("FORKROCK_TEST_UI").as_deref() != Ok(test) {
         let temp = tempfile::tempdir()?;
         let mut child = Command::new(std::env::current_exe()?);
@@ -166,7 +166,11 @@ fn isolated_ui_test(test: &str) -> Result<bool> {
         }
         let status = child
             .arg("--exact")
-            .arg(format!("ui::tests::{test}"))
+            .arg(if test.contains("::") {
+                test.to_owned()
+            } else {
+                format!("ui::tests::{test}")
+            })
             .env("FORKROCK_TEST_UI", test)
             .env("FORKROCK_STATE_DIR", temp.path().join("profile"))
             .env("HOME", temp.path())
@@ -422,6 +426,117 @@ fn bisect_candidates_open_in_history_and_return() -> Result<()> {
     drop(app);
     run(&["reset"])?;
     run(&["cleanup"])?;
+    Ok(())
+}
+
+#[test]
+fn desktop_selection_and_rename() -> Result<()> {
+    if !isolated_ui_test("desktop_selection_and_rename")? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let git = |args: &[&str]| -> Result<()> {
+        let out = Command::new("git").current_dir(root).args(args).output()?;
+        ensure!(
+            out.status.success(),
+            "{args:?} {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    git(&["init", "--template=", "-q", "-b", "main"])?;
+    git(&["config", "user.name", "Test"])?;
+    git(&["config", "user.email", "test@example.invalid"])?;
+    for (name, data) in [
+        ("a.rs", "old\nanchor\n"),
+        ("old.txt", "rename\n"),
+        ("both.txt", "cached\n"),
+    ] {
+        std::fs::write(root.join(name), data)?;
+    }
+    git(&["add", "."])?;
+    git(&["commit", "-qm", "initial"])?;
+    git(&["mv", "old.txt", "new.txt"])?;
+    git(&["rm", "--cached", "both.txt"])?;
+    std::fs::write(root.join("mixed.txt"), "staged version\n")?;
+    git(&["add", "mixed.txt"])?;
+    std::fs::write(root.join("mixed.txt"), "edited again\n")?;
+    std::fs::write(root.join("a.rs"), "new\nanchor\nextra\n")?;
+    let start = std::fs::read(root.join(".git/index"))?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    assert_eq!(app.picked_count(), 1);
+    let pos = |a: &App, name: &str, status: &str| {
+        a.rows
+            .iter()
+            .position(|r| r.title == name && r.key == status)
+            .unwrap()
+    };
+    app.place.item = pos(&app, "both.txt", "D.");
+    app.pick_current()?;
+    let Target::File(untracked) = &app.rows[pos(&app, "both.txt", "??")].target else {
+        unreachable!()
+    };
+    assert_eq!(app.checked(untracked), 0);
+    app.pick_current()?;
+    app.change_mode();
+    assert!(screen(&mut app, 120, 32)?.contains("1/2 layers"));
+    app.change_mode();
+    app.place.item = pos(&app, "mixed.txt", "AM");
+    app.context_menu()?;
+    let staged = app
+        .menu
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|(title, _)| title.contains("Select only staged changes"))
+        .unwrap();
+    app.choose_menu(staged)?;
+    assert_eq!(app.place.layer, Layer::Index);
+    assert_eq!(app.picked_count(), 2);
+    app.pick_current()?;
+    app.change_mode();
+    app.place.item = pos(&app, "new.txt", "R.");
+    app.pick_current()?;
+    assert_eq!(
+        app.confirm.take().unwrap().args,
+        ["unstage", "new.txt", "old.txt"]
+    );
+    app.change_mode();
+    app.place.item = pos(&app, "a.rs", ".M");
+    app.place.layer = Layer::Disk;
+    app.preview_now();
+    ready(&mut app)?;
+    let title = app.preview.lines.iter().position(|s| s == "-old").unwrap();
+    app.place.focus = true;
+    app.place.anchor = Some(title);
+    app.place.cursor = title + 1;
+    app.pick_current()?;
+    app.begin_commit();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.composer.plan.is_none() {
+        app.tick()?;
+        ensure!(
+            Instant::now() < deadline && app.composer.problem.is_empty(),
+            "{}",
+            app.composer.problem
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let plan = app.composer.plan.as_ref().unwrap();
+    assert_eq!(plan.files, ["a.rs"]);
+    assert!(plan.patch.contains("+new") && !plan.patch.contains("+extra"));
+    for (w, h) in [(120, 32), (80, 24), (180, 45)] {
+        let text = screen(&mut app, w, h)?;
+        assert!(text.contains("Commit message") && text.contains("Commit to main"));
+        assert!(app.areas.review_ready);
+    }
+    screen(&mut app, 45, 10)?;
+    assert!(!app.areas.review_ready);
+    app.save_editor(false)?;
+    assert_eq!(std::fs::read(root.join(".git/index"))?, start);
     Ok(())
 }
 

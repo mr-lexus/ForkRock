@@ -1,0 +1,671 @@
+use super::*;
+
+pub(in crate::ui) fn file_icon(path: &str) -> &'static str {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    match name.as_str() {
+        ".gitignore" | ".gitattributes" | ".gitmodules" => "",
+        "dockerfile" | "compose.yaml" | "docker-compose.yml" => "",
+        "license" | "license.md" => "",
+        "cargo.toml" | "cargo.lock" => "",
+        "package.json" | "package-lock.json" => "",
+        "makefile" | "cmakelists.txt" => "",
+        _ => match name.rsplit('.').next().unwrap_or("") {
+            "rs" => "",
+            "md" | "mdx" => "",
+            "py" | "pyi" => "",
+            "js" | "mjs" | "cjs" => "",
+            "ts" | "mts" => "",
+            "jsx" | "tsx" => "",
+            "vue" => "",
+            "css" | "scss" => "",
+            "html" | "htm" => "",
+            "go" => "",
+            "java" | "jar" => "",
+            "rb" => "",
+            "php" => "",
+            "c" | "h" => "",
+            "cpp" | "hpp" | "cc" => "",
+            "cs" => "󰌛",
+            "swift" => "",
+            "kt" => "",
+            "lua" => "",
+            "sql" | "db" => "",
+            "sh" | "fish" | "zsh" | "bash" | "ps1" | "bat" => "",
+            "toml" | "ini" | "conf" | "cfg" | "env" => "",
+            "json" | "jsonc" => "",
+            "yml" | "yaml" => "",
+            "lock" | "pem" | "key" => "",
+            "svg" | "png" | "webp" | "jpeg" | "jpg" | "gif" | "ico" => "",
+            "pdf" => "",
+            "zip" | "tar" | "gz" | "xz" | "7z" => "",
+            "txt" | "log" => "",
+            _ => "",
+        },
+    }
+}
+
+fn clipped(s: &str, n: usize) -> String {
+    let s = plain(s);
+    if s.width() <= n {
+        s
+    } else {
+        format!("…{}", crop_right(&s, n.saturating_sub(1)))
+    }
+}
+impl App {
+    pub(super) fn draw_composer(&mut self, frame: &mut Frame, body: Rect, p: &Palette) {
+        let e = self.editor.as_ref().unwrap();
+        let inline = body.width >= 98
+            && body.height >= 16
+            && self.areas.list.width >= 30
+            && self.areas.divider.is_some();
+        if !inline {
+            self.areas.buttons.clear();
+            self.areas.list = Rect::default();
+        }
+        if body.height < 12 || body.width < 48 {
+            frame.render_widget(Clear, body);
+            frame.render_widget(
+                Paragraph::new(
+                    "Commit message · enlarge terminal to 48 × 16 to review or Esc to save draft",
+                )
+                .wrap(Wrap { trim: true }),
+                body,
+            );
+            return;
+        }
+        let (edit, review) = if inline {
+            let w = self.areas.list.width + 2;
+            let h = 8;
+            (
+                Rect::new(0, body.bottom() - h, w, h),
+                Rect::new(w, body.y, body.width - w, body.height),
+            )
+        } else if body.width >= 98 {
+            let w = (body.width / 5 * 2).clamp(38, 68);
+            (
+                Rect::new(0, body.y, w, body.height),
+                Rect::new(w, body.y, body.width - w, body.height),
+            )
+        } else {
+            let h = (body.height / 2).clamp(6, 9);
+            (
+                Rect::new(0, body.bottom() - h, body.width, h),
+                Rect::new(0, body.y, body.width, body.height - h),
+            )
+        };
+        for rect in [edit, review] {
+            frame.render_widget(Clear, rect);
+            frame.render_widget(Block::default().style(style(p.fg).bg(p.bg)), rect);
+        }
+        let message = Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" {}Commit message ", self.icon(" ")))
+            .border_style(bold(p.accent));
+        let inner = message.inner(edit);
+        frame.render_widget(message, edit);
+        let field = Rect::new(inner.x, inner.y, inner.width, inner.height - 2);
+        self.areas.draft_field = field;
+        let before = &e.text[..e.cursor];
+        let start = before.matches('\n').count();
+        let lines: Vec<_> = e.text.split('\n').collect();
+        let first = offset(start, lines.len(), field.height as usize);
+        self.areas.draft_first = first;
+        let col = before.rsplit('\n').next().unwrap_or("").len();
+        for i in 0..field.height {
+            let n = i as usize + first;
+            let line = lines.get(n).copied().unwrap_or("");
+            let mut value = if n == start {
+                let head = format!("{}▏", plain(&line[..col]));
+                format!(
+                    "{}{}",
+                    crop_right(&head, field.width as usize - 2),
+                    plain(&line[col..])
+                )
+            } else {
+                plain(line)
+            };
+            let hint = value.is_empty() || value == "▏";
+            if hint && n == 0 {
+                value.push_str("Summary");
+            }
+            if hint && n == 2 && lines.len() <= 3 {
+                value.push_str("Description (optional)");
+            }
+            frame.render_widget(
+                Paragraph::new(format!(" {value}")).style(
+                    (if n == 0 { bold(p.fg) } else { style(p.fg) })
+                        .fg(if hint { p.muted } else { p.fg })
+                        .bg(if n == start { p.select } else { p.panel }),
+                ),
+                row(field, i),
+            );
+        }
+        let plan = self.composer.plan.as_ref();
+        let brief = plan
+            .map(|v| {
+                format!(
+                    "{} files · {} left staged",
+                    v.files.len(),
+                    v.remaining.len()
+                )
+            })
+            .unwrap_or_default();
+        let info = if self.choices.index {
+            "Git index"
+        } else {
+            "For commit"
+        };
+        let check = Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" {}{info} · {brief} ", self.icon(" ")))
+            .border_style(style(p.muted));
+        let content = check.inner(review);
+        self.areas.detail = content;
+        frame.render_widget(check, review);
+        let text = if plan.is_some() {
+            &self.composer.review[..]
+        } else if !self.composer.problem.is_empty() {
+            &self.composer.problem[..]
+        } else {
+            "Preparing exact changes…"
+        };
+        if self.composer.width != content.width {
+            self.composer.width = content.width;
+            self.composer.rows = wrap_rows(text, content.width as usize);
+        }
+        let height = content.height as usize;
+        self.composer.scroll = self
+            .composer
+            .scroll
+            .min(self.composer.rows.len().saturating_sub(height));
+        let rows = self.composer.rows[self.composer.scroll..]
+            .iter()
+            .take(height)
+            .map(|(start, range)| {
+                let l = &text[*start..];
+                let paint = if l.starts_with('+') {
+                    p.good
+                } else if l.starts_with('-') || !self.composer.problem.is_empty() {
+                    p.bad
+                } else if l.starts_with("@@")
+                    || l.starts_with("Commit (")
+                    || l.starts_with("Remaining staged")
+                    || l.starts_with("Mixed · ")
+                    || l.starts_with("Final commit · ")
+                {
+                    p.accent
+                } else {
+                    p.fg
+                };
+                Line::styled(&text[range.clone()], style(paint))
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(rows), content);
+        self.areas.review_ready = plan.is_some_and(|v| v.branch == self.ws.status.branch)
+            && self.draft_key == draft_key(&self.ws)
+            && self.ws.unavailable.is_none();
+        let enabled = self.areas.review_ready && !e.text.trim().is_empty();
+        let summary = plan.map_or("Review before committing", |v| v.author.as_str());
+        frame.render_widget(
+            Paragraph::new(plain(summary)).style(style(p.muted)),
+            row(inner, inner.height - 2),
+        );
+        let button = format!(
+            "{}Commit to {}",
+            self.icon(" "),
+            clipped(
+                &self.ws.status.branch,
+                (inner.width as usize).saturating_sub(14)
+            )
+        );
+        self.button(
+            frame,
+            row(inner, inner.height - 1),
+            &button,
+            if enabled {
+                bold(p.bg).bg(p.accent)
+            } else {
+                style(p.muted).bg(p.select)
+            },
+            Action::Submit,
+        );
+        let footer = Rect::new(0, body.bottom(), body.width, 2);
+        frame.render_widget(Clear, footer);
+        frame.render_widget(
+            Paragraph::new(if self.ai_task.is_some() {
+                " Ctrl+S commit   Esc save draft   AI working · :stop-ai "
+            } else {
+                " Ctrl+S commit   PgUp/PgDn review   Esc save draft "
+            })
+            .style(style(p.fg).bg(p.panel)),
+            row(frame.area(), body.bottom() + 1),
+        );
+        let hint = if self.notice.is_empty() {
+            " First line is the summary · add a blank line before the description".to_owned()
+        } else {
+            plain(&self.notice)
+        };
+        frame.render_widget(
+            Paragraph::new(hint).style(style(p.muted).bg(p.panel)),
+            row(frame.area(), body.bottom()),
+        );
+    }
+    pub(super) fn button(
+        &mut self,
+        frame: &mut Frame,
+        rect: Rect,
+        text: &str,
+        paint: Style,
+        action: Action,
+    ) {
+        let s = clipped(text, rect.width as usize);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(Paragraph::new(s).centered().style(paint), rect);
+        self.areas.buttons.push((rect, action));
+    }
+    pub(super) fn toolbar(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
+        let w = area.width;
+        frame.render_widget(
+            Block::default().style(style(p.fg).bg(p.panel)),
+            Rect::new(0, 0, w, 2),
+        );
+        let short = self
+            .ws
+            .repo
+            .root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let state = &self.ws.status;
+        let branch = if state.branch == "(detached)" {
+            format!("detached {}", short_id(&state.oid))
+        } else {
+            plain(&state.branch)
+        };
+        let (a, b, c) = state.counts();
+        let stats = format!(" I {a}   D {b}   ? {c} ");
+        let operation = self.ws.repo.operation().unwrap_or("");
+        let sync = self.sync_label();
+        let sync_width = (sync.width() as u16 + 5).min(w / 3).max(12);
+        let brand = if w >= 66 { 10 } else { 0 };
+        let stat_width = if w >= 100 { stats.width() as u16 } else { 0 };
+        let space = w - brand - sync_width - stat_width;
+        let project_width = space / 2;
+        let branch_width = space - project_width;
+        let make = |glyph: &str, value: &str, width: u16| {
+            let icon = self.icon(glyph);
+            format!(
+                "{icon}{} ▾",
+                clipped(value, usize::from(width).saturating_sub(icon.width() + 3))
+            )
+        };
+        let project = make("  ", &short, project_width);
+        let branch = make("  ", &branch, branch_width);
+        let glyph = if sync.starts_with("Push") || sync.starts_with("Publish") {
+            " "
+        } else if sync.starts_with("Pull") {
+            " "
+        } else {
+            " "
+        };
+        let sync = if sync.width() + self.icon(glyph).width() <= sync_width as usize {
+            format!("{}{sync}", self.icon(glyph))
+        } else {
+            sync.split_whitespace().next().unwrap_or("Sync").into()
+        };
+        if brand > 0 {
+            self.button(
+                frame,
+                Rect::new(0, 0, brand, 1),
+                "FORKROCK",
+                bold(p.bg).bg(p.accent),
+                Action::Context,
+            );
+        }
+        self.button(
+            frame,
+            Rect::new(brand, 0, project_width, 1),
+            &project,
+            bold(p.fg).bg(p.panel),
+            Action::Command("repos".into()),
+        );
+        self.button(
+            frame,
+            Rect::new(brand + project_width, 0, branch_width, 1),
+            &branch,
+            bold(p.accent).bg(p.select),
+            Action::Command("branches".into()),
+        );
+        if stat_width > 0 {
+            frame.render_widget(
+                Paragraph::new(stats).style(style(p.muted).bg(p.panel)),
+                Rect::new(brand + space, 0, stat_width, 1),
+            );
+        }
+        self.button(
+            frame,
+            Rect::new(w - sync_width, 0, sync_width, 1),
+            &sync,
+            bold(p.accent).bg(p.panel),
+            Action::Command("sync".into()),
+        );
+        self.areas.tabs = row(area, 1);
+        let mut x = 0;
+        for (i, name) in TABS.iter().enumerate() {
+            let icon = self.icon([" ", " ", " ", " "][i]);
+            let label = if w >= 64 {
+                format!("{icon}{} {name}", i + 1)
+            } else if w >= 52 {
+                format!("{} {name}", i + 1)
+            } else {
+                format!("{icon}{} {}", i + 1, ["Files", "Log", "WT", "Bug"][i])
+            };
+            let width = (label.width() as u16 + 2).min(w / 4);
+            let active = self.place.tab.index() == i;
+            self.button(
+                frame,
+                Rect::new(x, 1, width, 1),
+                &label,
+                if active {
+                    bold(p.accent).bg(p.select)
+                } else {
+                    style(p.muted).bg(p.panel)
+                },
+                Action::Tab(Tab::from_index(i)),
+            );
+            x += width;
+        }
+        let mut end = w;
+        for (label, action) in [
+            ("Actions", Action::Context),
+            ("Find", Action::Filter),
+            (
+                if self.place.tab == Tab::Page {
+                    "Back"
+                } else {
+                    "View"
+                },
+                if self.place.tab == Tab::Page {
+                    Action::Back
+                } else {
+                    Action::Open
+                },
+            ),
+            ("Help", Action::Command("help".into())),
+        ] {
+            let glyph = match label {
+                "Actions" => " ",
+                "Find" => " ",
+                "Back" => " ",
+                "View" => " ",
+                _ => " ",
+            };
+            let s = format!("{}{label}", self.icon(glyph));
+            let size = s.width() as u16 + 2;
+            if end - x < size {
+                break;
+            }
+            end -= size;
+            self.button(
+                frame,
+                Rect::new(end, 1, size, 1),
+                &s,
+                style(p.fg).bg(p.panel),
+                action,
+            );
+        }
+        if end > x {
+            let label = if !operation.is_empty() {
+                operation
+            } else if self.place.graph {
+                "graph"
+            } else if self.busy.is_some() {
+                "Working…"
+            } else {
+                ""
+            };
+            frame.render_widget(
+                Paragraph::new(label)
+                    .style(style(if operation.is_empty() { p.muted } else { p.bad }).bg(p.panel)),
+                Rect::new(x, 1, end - x, 1),
+            );
+        }
+    }
+    pub(super) fn changes_title(&mut self, frame: &mut Frame, rect: Rect, p: &Palette) {
+        let n = self.picked_count();
+        let count = self.ws.status.changes.len();
+        let mode = if self.choices.index {
+            "Git index"
+        } else {
+            "For commit"
+        };
+        let mark = if n == 0 {
+            "[ ]"
+        } else if n == count {
+            "[x]"
+        } else {
+            "[-]"
+        };
+        let badge = format!("{mark} {n}/{count}");
+        let l = (badge.width() as u16 + 2).min(rect.width - 13);
+        let mut caption = format!("{}{} ▾", self.icon(" "), mode);
+        let m = rect.width - l - 2;
+        if caption.width() > m as usize {
+            caption = mode.into();
+        }
+        self.button(
+            frame,
+            Rect::new(rect.x + 1, rect.y, l, 1),
+            &badge,
+            bold(p.fg).bg(p.panel),
+            Action::All,
+        );
+        self.button(
+            frame,
+            Rect::new(rect.x + 1 + l, rect.y, m, 1),
+            &caption,
+            bold(p.accent).bg(p.select),
+            Action::Mode,
+        );
+    }
+    pub(super) fn draw_change(
+        &self,
+        frame: &mut Frame,
+        rect: Rect,
+        p: &Palette,
+        c: &Change,
+        selected: bool,
+        full: bool,
+    ) {
+        let file = c.path.to_string_lossy();
+        let checked = self.checked(c);
+        let check = if self.icons {
+            ["   ", "   ", "   "][checked as usize]
+        } else {
+            ["[ ] ", "[-] ", "[x] "][checked as usize]
+        };
+        let glyph = if self.icons {
+            format!("{} ", file_icon(&file))
+        } else {
+            String::new()
+        };
+        let status = c.xy.trim_matches('.');
+        let (icon, label, col) = match status {
+            "??" => ("", "New", p.good),
+            "A" => ("", "Added", p.good),
+            "D" => ("", "Deleted", p.bad),
+            "R" => ("", "Renamed", p.accent),
+            "M" => ("", "Modified", p.accent),
+            s if s.contains('U') || matches!(s, "AA" | "DD") => ("", "Conflict", p.bad),
+            _ => ("", status, p.accent),
+        };
+        let mixed =
+            c.staged() && c.unstaged() && !c.xy.contains('U') && !matches!(status, "AA" | "DD");
+        let label = if mixed && self.choices.index {
+            if full { "1/2 layers" } else { "1/2" }
+        } else if full {
+            if mixed { "Mixed" } else { label }
+        } else if status == "??" {
+            "?"
+        } else {
+            status
+        };
+        let state = format!(
+            "{}{}{label} ",
+            if c.staged() { "I " } else { " " },
+            if self.icons {
+                format!("{icon} ")
+            } else {
+                String::new()
+            }
+        );
+        let path = clipped(
+            &file,
+            (rect.width as usize).saturating_sub(check.width() + glyph.width() + state.width()),
+        );
+        let gap = (rect.width as usize)
+            .saturating_sub(check.width() + glyph.width() + path.width() + state.width());
+        let color = match glyph.trim() {
+            "" => Color::Rgb(224, 149, 93),
+            "" | "" => Color::Rgb(208, 178, 97),
+            _ => p.accent,
+        };
+        let spans = vec![
+            Span::styled(check, style(if checked > 0 { p.accent } else { p.muted })),
+            Span::styled(glyph, style(color)),
+            Span::raw(path),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(state, style(col)),
+        ];
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(if selected {
+                bold(p.fg).bg(p.select)
+            } else {
+                style(p.fg)
+            }),
+            rect,
+        );
+    }
+    pub(super) fn commit_box(&mut self, frame: &mut Frame, rect: Rect, p: &Palette) {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Commit ")
+            .border_style(style(p.muted));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        let msg = self
+            .profile
+            .draft
+            .get(&self.draft_key)
+            .map(String::as_str)
+            .unwrap_or("");
+        let mut lines = msg.lines().filter(|l| !l.is_empty());
+        for i in 0..inner.height - 1 {
+            let line = lines.next();
+            let text = line.unwrap_or(match i {
+                0 => "Summary",
+                1 => "Description (optional)",
+                _ => "",
+            });
+            frame.render_widget(
+                Paragraph::new(format!(" {}", plain(text)))
+                    .style(style(if line.is_none() { p.muted } else { p.fg }).bg(p.panel)),
+                row(inner, i),
+            );
+        }
+        self.areas.buttons.push((
+            Rect {
+                height: inner.height - 1,
+                ..inner
+            },
+            Action::Draft,
+        ));
+        let label = format!(
+            "{}Commit to {}",
+            self.icon(" "),
+            clipped(
+                &self.ws.status.branch,
+                (inner.width as usize).saturating_sub(13)
+            )
+        );
+        let button = row(inner, inner.height - 1);
+        if self.picked_count() > 0 {
+            self.button(
+                frame,
+                button,
+                &label,
+                bold(p.bg).bg(p.accent),
+                Action::Draft,
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new(label)
+                    .centered()
+                    .style(style(p.muted).bg(p.select)),
+                button,
+            );
+        }
+    }
+
+    pub(super) fn draw_menu(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
+        let m = self.menu.as_ref().unwrap();
+        let w = (area.width - 4).min(86);
+        let h = (area.height - 2).min(m.items.len().clamp(3, 18) as u16 + 4);
+        let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+        let title = format!(" {} ", clipped(&m.title, w as usize - 5));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(bold(p.accent))
+            .style(style(p.fg).bg(p.panel))
+            .title(title);
+        frame.render_widget(Clear, rect);
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        let input = if m.query.is_empty() {
+            "Type to filter…"
+        } else {
+            &m.query
+        };
+        frame.render_widget(
+            Paragraph::new(format!(" {}{} ", self.icon("  "), plain(input)))
+                .style(style(p.muted).bg(p.bg)),
+            row(inner, 0),
+        );
+        let first = offset(m.selected, m.visible.len(), (h - 4) as usize);
+        self.areas.menu = Rect::new(inner.x, inner.y + 1, inner.width, h - 4);
+        self.areas.menu_first = first;
+        for n in first..(first + (h - 4) as usize).min(m.visible.len()) {
+            let text = clipped(m.label(n), inner.width as usize - 3);
+            let active = n == m.selected;
+            frame.render_widget(
+                Paragraph::new(format!("{}{}", if active { " › " } else { "   " }, text)).style(
+                    if active {
+                        bold(p.accent).bg(p.select)
+                    } else {
+                        style(p.fg).bg(p.panel)
+                    },
+                ),
+                row(self.areas.menu, (n - first) as u16),
+            );
+        }
+        if m.visible.is_empty() {
+            frame.render_widget(
+                Paragraph::new("   No matches").style(style(p.muted)),
+                row(self.areas.menu, 0),
+            );
+        }
+        frame.render_widget(
+            Paragraph::new(format!(
+                " ↑↓ choose   Enter open   Esc back   {} results",
+                m.visible.len()
+            ))
+            .style(style(p.muted).bg(p.panel)),
+            row(inner, inner.height - 1),
+        );
+    }
+}
