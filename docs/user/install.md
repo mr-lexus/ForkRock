@@ -1,6 +1,19 @@
 # Установка и обновление
 
+[ForkRock](README.md) · [English](../en/install.md) / Русский
+
 ForkRock запускает Git из `PATH`. Нужен Git 2.45 или новее. Выполните `git --version` в том терминале, где будете работать. В WSL2 используйте Linux-сборку и Linux-версию Git.
+
+## Homebrew
+
+[Формула ForkRock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает готовый архив на macOS, Linux и в WSL2.
+
+```sh
+brew install --formula mr-lexus/tap/forkrock
+forkrock --diagnose
+```
+
+Для обновления выполните `brew update` и `brew upgrade mr-lexus/tap/forkrock`. Для удаления используйте `brew uninstall mr-lexus/tap/forkrock`.
 
 ## Сборка из исходников
 
@@ -27,29 +40,45 @@ forkrock --diagnose
 
 Имя начинается с `forkrock-v` и номера версии. В Linux и macOS проверьте архитектуру командой `uname -m`. В PowerShell используйте `[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture`. В WSL2 выполните проверку внутри Linux.
 
-Сборки для Linux и WSL2 проверены на glibc 2.39. Точные требования к каждой архитектуре указаны в описании выпуска. Проверьте версию командой `getconf GNU_LIBC_VERSION`. Если версия ниже требуемой, соберите клиент из исходников.
+Для [Linux-сборок 1.2.0](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0) нужна glibc 2.38 или новее на x86_64 и 2.39 или новее на ARM64. Обе сборки проверены на glibc 2.39. Проверьте версию командой `getconf GNU_LIBC_VERSION`. Требования для других версий указаны в описаниях выпусков. Если версия ниже требуемой, соберите клиент из исходников.
 
 1. Загрузите архив и `SHA256SUMS` одного релиза. Сверьте хеш с записью для точного имени файла.
 2. Распакуйте архив в новую папку. Сохраните `LICENSE`, `THIRD_PARTY_NOTICES.md` и `BUILD.txt` вместе с программой.
 3. Проверьте запуск из этой папки. Добавьте её в пользовательский `PATH`. В PowerShell для текущего сеанса можно добавить путь командой `$env:Path = "$PWD;$env:Path"`. В bash и zsh используйте `export PATH="$PWD:$PATH"`. Выполняйте это только из отдельной доверенной папки с установленной программой.
-4. Откройте репозиторий командой `forkrock /path/to/project`. Путь с пробелами заключите в кавычки.
+4. Откройте репозиторий командой `forkrock /path/to/project`. Путь с пробелами заключите в кавычки. Проверка доверия и первый коммит описаны в [руководстве по интерфейсу](interface.md).
 
-В PowerShell, из пустой папки с одним скачанным архивом и файлом сумм
+### Windows PowerShell
+
+Выполните команды в новой папке с одним скачанным ZIP и файлом `SHA256SUMS`.
 
 ```powershell
-$archive = Get-Item -Path .\forkrock-v*.zip
-$actual = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
-$expected = Get-Content .\SHA256SUMS | Where-Object { $_.EndsWith("  " + $archive.Name) }
-if (-not $expected -or ($expected -split " ")[0] -ne $actual) { throw "SHA-256 mismatch" }
-Expand-Archive -LiteralPath $archive.FullName -DestinationPath .\forkrock-bin
-.\forkrock-bin\forkrock.exe --diagnose
+& {
+    $ErrorActionPreference = 'Stop'
+    $archives = @(Get-ChildItem -File -Filter 'forkrock-v*.zip')
+    if ($archives.Count -ne 1) { throw "Expected one ForkRock ZIP" }
+    $archive = $archives[0]
+    $actual = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+    $checksums = Get-Content -LiteralPath .\SHA256SUMS
+    if ($checksums -notcontains "$actual  $($archive.Name)") { throw "SHA-256 mismatch" }
+    Expand-Archive -LiteralPath $archive.FullName -DestinationPath .\forkrock-bin
+    .\forkrock-bin\forkrock.exe --diagnose
+}
 ```
 
-В Linux или macOS, из папки с одним архивом и файлом сумм
+### Linux и macOS
+
+Выполните команды в новой папке с одним скачанным архивом и файлом `SHA256SUMS`.
 
 ```sh
 archive=$(echo forkrock-v*.tar.gz)
-grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
+verify_forkrock_archive() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c -
+  else
+    shasum -a 256 -c -
+  fi
+}
+awk -v file="$archive" '$2 == file' SHA256SUMS | verify_forkrock_archive &&
   mkdir forkrock-bin &&
   tar -xzf "$archive" -C forkrock-bin &&
   ./forkrock-bin/forkrock --diagnose
@@ -63,15 +92,11 @@ grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
 
 Для macOS при компоновке задана версия 15.0. Сборки Linux рассчитаны на glibc и проходят проверку в Ubuntu 24.04. Для систем с musl или более старой glibc используйте сборку из исходников. Испытания выполняются на образах CI. Совместимость со всеми выпусками каждой ОС не подтверждена.
 
-## Homebrew
-
-[Формула ForkRock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает готовый архив. На macOS, Linux или в WSL2 выполните `brew install --formula mr-lexus/tap/forkrock`. Для обновления выполните `brew update` и `brew upgrade mr-lexus/tap/forkrock`. Для удаления используйте `brew uninstall mr-lexus/tap/forkrock`.
-
 ## Обновление и удаление
 
 Сначала завершите активные операции, сохраните черновики и закройте клиент. Для установки через Cargo повторите сборку из обновлённого клона. Для удаления выполните `cargo uninstall forkrock`. При ручной установке сначала проверьте новую версию в другой папке, затем замените путь в `PATH`. Для удаления достаточно убрать этот путь и папку программы.
 
-Профиль хранится отдельно. Проверьте `FORKROCK_STATE_DIR`, если задали абсолютный путь вручную. По умолчанию ForkRock использует системную папку состояния или локальных данных пользователя и вложенную папку `forkrock`. Не удаляйте её до завершения bisect и проверки журналов восстановления. В ней могут находиться исходные файлы, заметки и данные входа. Для отключения учётной записи см. [профили AI](ai.md).
+Профиль хранится отдельно. Проверьте `FORKROCK_STATE_DIR`, если задали абсолютный путь вручную. По умолчанию ForkRock использует системную папку состояния или локальных данных пользователя и вложенную папку `forkrock`. Не удаляйте её до завершения bisect и проверки журналов восстановления. В ней могут находиться исходные файлы и заметки. Если вы входили через ChatGPT, перед удалением выполните `forkrock ai logout chatgpt`. Данные входа хранятся в `forkrock/account` в каталоге локальных данных пользователя независимо от `FORKROCK_STATE_DIR`. Подробнее в разделе [Профили AI](ai.md).
 
 ### Если профиль не открывается
 

@@ -1,232 +1,142 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#090f17">
-  <meta name="description" content="ForkRock — терминальный Git-клиент на Rust. Собирайте коммиты по строкам, сравнивайте ветки и разрешайте конфликты слияния.">
+  <meta name="theme-color" content="#0e1012">
+  <meta name="description" content="ForkRock is a terminal Git client written in Rust. Browse commits by file, compare branches, resolve conflicts and manage worktrees.">
   <meta name="referrer" content="no-referrer">
-  <title>ForkRock — Git в вашем терминале</title>
+  <title>ForkRock — Terminal Git client</title>
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="alternate" hreflang="ru" href="./ru.html">
   <link rel="icon" type="image/svg+xml" href="./mark.svg">
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
-<body>
-  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-    <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
-    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
-    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
-    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></symbol>
-    <symbol id="git" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 6-12 2-12 9"/></symbol>
-    <symbol id="commit-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M2 12h5m10 0h5"/></symbol>
-    <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
-    <symbol id="keys" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"/></symbol>
-    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m8 0h8"/></symbol>
-  </svg>
-
-  <a class="skip" href="#main">К содержанию</a>
-  <header class="shell">
-    <a class="brand" href="#main"><img src="./mark.svg" alt="" width="40" height="38">ForkRock</a>
-    <nav aria-label="Разделы">
-      <a href="#features">Возможности</a>
-      <a href="#install">Установка</a>
-      <a href="#guide">Руководство</a>
-    </nav>
-    <a class="github" href="https://github.com/mr-lexus/ForkRock">GitHub <svg><use href="#out"/></svg></a>
+<body id="top">
+  <a class="skip" href="#main">Skip navigation</a>
+  <header>
+    <div class="shell">
+      <a class="brand" href="#top"><img src="./mark.svg" width="21" height="21" alt="">~/forkrock</a>
+      <nav aria-label="Contents">
+        <a href="#demo">Demo</a>
+        <a href="#install">Install</a>
+        <a href="#screens">Screens</a>
+        <a href="#guide">Manual</a>
+      </nav>
+      <div class="languages" aria-label="Language">
+        <a hreflang="en" lang="en" href="./" aria-current="page">EN</a>
+        <a hreflang="ru" lang="ru" href="./ru.html">RU</a>
+      </div>
+      <a class="source" href="https://github.com/mr-lexus/ForkRock">GitHub ↗</a>
+    </div>
   </header>
-
-  <main id="main">
-    <section class="hero">
-      <canvas id="terrain" aria-hidden="true"></canvas>
-      <div class="shell hero-grid">
-        <div class="intro">
-          <div class="eyebrow"><svg><use href="#terminal"/></svg> Git-клиент на Rust</div>
-          <h1>Git в вашем<br><em>терминале.</em></h1>
-          <p>Собирайте коммиты по строкам, сравнивайте ветки и разрешайте конфликты слияния прямо в терминале.</p>
-          <div class="actions">
-            <a class="button" href="#install"><svg><use href="#down"/></svg>Установить</a>
-            <a class="quiet" href="#guide">Как начать <svg><use href="#arrow"/></svg></a>
-          </div>
-          <div class="systems">Windows <span></span> macOS <span></span> Linux <span></span> WSL2</div>
-        </div>
-
-        <div class="showcase">
-          <section class="console" id="demo" aria-label="Интерактивная демонстрация ForkRock" tabindex="0">
-            <div class="window">
-              <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span>~/atlas <span class="low">—</span> forkrock</span>
-              <button id="enlarge" aria-label="Развернуть демонстрацию" title="Развернуть или свернуть" aria-pressed="false"><svg><use href="#expand"/></svg></button>
-            </div>
-            <div class="app">
-              <div class="project">
-                <strong>FORKROCK</strong><span class="repo">atlas</span>
-                <button id="branch" title="Быстрый выбор ветки (F3)" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#git"/></svg>feat/routes ▾</button>
-                <span class="counts">I 1 &nbsp; D 2 &nbsp; ? 1</span>
-                <button id="fetch" title="Обновить данные origin в примере (F5)">↻ Fetch</button>
-                <button id="sync" title="Синхронизация с origin/feat/routes (F4)" aria-haspopup="dialog"><span>Sync</span> <b id="delta">↑2 ↓1</b></button>
-              </div>
-              <div class="toolbar">
-                <div class="tabs" role="tablist" aria-label="Режимы ForkRock">
-                  <button role="tab" aria-selected="true" aria-controls="panes"><span>1</span> Changes</button>
-                  <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>2</span> History</button>
-                  <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1" title="Ветки (F6)">Branches</button>
-                  <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>3</span> Worktrees</button>
-                </div>
-                <button id="help" title="Справка по демонстрации">Help</button>
-                <button id="view" title="Развернуть или свернуть демонстрацию">View</button>
-                <button id="find" title="Найти в списке">Find</button>
-                <button id="actions" aria-expanded="false" aria-controls="commands" title="Действия"><span aria-hidden="true">☰</span> Actions</button>
-                <div id="commands" role="group" aria-label="Действия" hidden>
-                  <button id="write">Commit <kbd>c</kbd></button>
-                  <button id="compare">Compare <kbd>F7</kbd></button>
-                  <button id="resolve">Resolve conflicts</button>
-                  <button id="open-bisect" aria-haspopup="dialog" aria-controls="bisect">Bisect <kbd>4</kbd></button>
-                  <button data-command="find">Find <kbd>/</kbd></button>
-                  <button data-command="help">Help <kbd>?</kbd></button>
-                </div>
-              </div>
-              <div id="panes" role="tabpanel" aria-label="Пример проекта atlas">
-                <div class="pane files">
-                  <b class="pane-title" id="label">For commit</b>
-                  <div class="segments" id="scope" aria-label="Группа веток" role="group" hidden>
-                    <button aria-pressed="true">Local</button>
-                    <button aria-pressed="false">Remote</button>
-                  </div>
-                  <div id="rows"></div>
-                  <div id="composer" hidden>
-                    <input id="summary" aria-label="Заголовок пробного коммита" maxlength="72" placeholder="Summary" value="Filter routes" autocomplete="off" spellcheck="false">
-                    <button id="commit" title="Показать пример коммита без запуска Git"><svg aria-hidden="true"><use href="#commit-icon"/></svg>Commit to feat/routes</button>
-                  </div>
-                </div>
-                <div class="pane file-list" hidden>
-                  <b class="pane-title">Changed files</b>
-                  <div id="changed"></div>
-                </div>
-                <div class="pane diff">
-                  <b class="pane-title" id="filename">src/routes.rs</b>
-                  <div id="comparison" hidden>
-                    <div class="segments" id="sides" role="group" aria-label="Уникальные коммиты"><button></button><button></button></div>
-                    <div id="unique"></div>
-                    <div id="compare-files"></div>
-                    <button id="preview" aria-haspopup="dialog">Merge preview →</button>
-                  </div>
-                  <pre id="code" aria-live="polite"></pre>
-                </div>
-              </div>
-              <div class="status"><strong>NORMAL</strong><span id="hint">↑ ↓ выбор &nbsp; 1–3 вкладки &nbsp; ; действия</span><input id="query" type="search" aria-label="Поиск в списке" placeholder="Поиск в списке" hidden></div>
-            </div>
-          </section>
-          <div class="caption"><svg><use href="#keys"/></svg> Пример без запуска Git. Откройте Branches или нажмите <kbd>F7</kbd></div>
-        </div>
-      </div>
-    </section>
-
-    <section class="shell tools" id="features" aria-label="Возможности">
-      <article>
-        <svg class="illustration" viewBox="0 0 48 40" aria-hidden="true"><path d="M5 8h19M5 19h13M5 30h19M34 14v12m-6-6h12"/><path class="fade" d="M3 3h42v34H3z"/></svg>
-        <h2>Коммиты по выбору</h2>
-        <p>Отметьте файлы или строки в режиме For commit. Правки, которые вы отдельно подготовили в Git, останутся в индексе.</p>
-        <button data-demo="0">Открыть Changes <svg><use href="#arrow"/></svg></button>
-      </article>
-      <article>
-        <svg class="illustration" viewBox="0 0 48 40" aria-hidden="true"><circle cx="20" cy="18" r="13"/><path d="m30 28 10 9M12 18h5m5 0h6"/><circle cx="19.5" cy="18" r="2.5"/><path class="fade" d="M2 18h5m26 0h12"/></svg>
-        <h2>История по файлам</h2>
-        <p>Выберите коммит и сразу увидите его файлы. Нажмите на имя файла, чтобы прочитать патч этой версии.</p>
-        <button data-demo="1">Открыть History <svg><use href="#arrow"/></svg></button>
-      </article>
-      <article>
-        <svg class="illustration" viewBox="0 0 48 40" aria-hidden="true"><path class="fade" d="M5 25V5h26v6M11 31V11h26v6"/><rect x="17" y="17" width="26" height="18" rx="2"/><path d="m22 22 4 4-4 4m8 0h6"/></svg>
-        <h2>Сравнение веток</h2>
-        <p>Посмотрите, какие коммиты есть только в вашей ветке и что появилось в develop. Проверьте слияние и разберите конфликты.</p>
-        <button data-demo="2">Открыть Branches <svg><use href="#arrow"/></svg></button>
-      </article>
-    </section>
-
-    <dialog class="experiment" id="walkthrough" aria-labelledby="example-title">
-      <div class="mini-head">
-        <div class="eyebrow" id="example-title"></div>
-        <button id="close-example" aria-label="Закрыть пример">Закрыть ×</button>
-      </div>
-      <div id="example"></div>
-      <small>Демо проекта atlas. Команды Git не выполняются.</small>
-    </dialog>
-
-    <dialog class="experiment" id="bisect" aria-labelledby="bisect-title">
-      <div class="mini-head">
-        <span class="eyebrow" id="bisect-title"><svg aria-hidden="true"><use href="#git"/></svg>git bisect</span>
-        <button id="close-bisect">Закрыть ×</button>
-      </div>
-      <p>В этом примере первая версия работает, а в последней есть ошибка. Выберите результат проверки для каждого предложенного коммита. Git не запускается.</p>
-      <div id="nodes" aria-hidden="true"></div>
-      <div id="progress" role="status"></div>
-      <div class="choices">
-        <button value="good">Good <small>работает</small></button>
-        <button value="bad">Bad <small>есть баг</small></button>
-        <button value="skip">Skip <small>пропуск</small></button>
-      </div>
-      <details>
-        <summary>Журнал проверок</summary>
-        <pre id="bisect-log"></pre>
-      </details>
-      <div class="mini-head">
-        <button id="restart">Начать заново ↻</button>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/bisect.md">Инструкция ↗</a>
-      </div>
-    </dialog>
-
-    <section class="shell split setup" id="install">
+  <main class="shell" id="main">
+    <div class="intro">
       <div>
-        <div class="eyebrow"><svg><use href="#down"/></svg> Установка</div>
-        <h2>Начните с Git.</h2>
-        <p>ForkRock использует системный Git 2.45 или новее. Для локальной работы не нужны аккаунт и подключение к хостингу.</p>
-        <p>Для значков выберите в терминале шрифт <code>JetBrainsMono Nerd Font Mono</code>. Команда <code>:icons plain</code> включает текстовые обозначения. В узком окне ForkRock сокращает подписи, оставляя место для путей.</p>
-        <a id="release-link" class="quiet" href="https://github.com/mr-lexus/ForkRock/releases">Релизы на GitHub <svg><use href="#out"/></svg></a>
+        <h1><img src="./wordmark.svg" alt="ForkRock" width="576" height="78"></h1>
+        <p>Terminal Git client <span>·</span> Rust <span>·</span> Git ≥ 2.45</p>
       </div>
-      <div class="installer">
-        <p id="release-state" role="status">Статус сборок можно проверить на GitHub.</p>
-        <div id="assets"></div>
-        <div id="brew" hidden>
-          <h3>Homebrew для macOS и Linux</h3>
-          <a class="formula" href="https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb">Посмотреть формулу ↗</a>
-          <div class="command"><code id="brew-command">brew install --formula mr-lexus/tap/forkrock</code><button id="copy-brew" aria-label="Скопировать команду Homebrew"><svg><use href="#copy-icon"/></svg></button></div>
-          <span id="brew-copied" role="status"></span>
+      <div class="quick">
+        <div class="prompt-head"><b id="quick-label">Run</b><span id="quick-platform">Windows / macOS / Linux</span></div>
+        <div class="command">
+          <code id="quick-command">forkrock ~/src/atlas</code>
+          <button type="button" id="copy-quick" hidden>Copy</button>
         </div>
-        <div id="source">
-          <h3>Сборка из исходников</h3>
-          <p id="source-info">Для сборки версии разработки нужны Rust 1.88 или новее, Cargo, CMake и инструменты сборки C/C++.</p>
-          <div class="command"><code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --branch develop forkrock</code><button id="copy" title="Скопировать команду" aria-label="Скопировать команду"><svg><use href="#copy-icon"/></svg></button></div>
+        <div class="quick-links">
+          <a href="#install">All builds ↓</a>
+          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">Latest release ↗</a>
+          <span id="quick-copied" role="status"></span>
+        </div>
+      </div>
+    </div>
+
+    <section id="demo" aria-label="Interactive example" tabindex="0">
+      <a href="./screenshots/history.png"><img src="./screenshots/history.png" width="1518" height="730" alt="History, changed files and patch"></a>
+    </section>
+    <p class="caption"><span>Sample repository. No Git commands run.</span>
+      <a href="#screens">Real terminal captures ↓</a>
+    </p>
+
+    <section class="chapter" id="install">
+      <h2><span>01</span> Install</h2>
+      <div class="setup">
+        <div>
+          <h3>Release archives</h3>
+          <p id="release-state" role="status">Select a build on GitHub.</p>
+          <div id="assets"><a href="https://github.com/mr-lexus/ForkRock/releases/latest">GitHub Releases ↗</a></div>
+          <p>Verify the archive against SHA256SUMS before extracting it. In WSL2 use the Linux build.</p>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md">Requirements and checksums ↗</a>
+        </div>
+        <div>
+          <h3>From source</h3>
+          <p>Rust ≥ 1.88 · Cargo · CMake · C/C++ toolchain</p>
+          <div class="command">
+            <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
+            <button type="button" id="copy" hidden>Copy</button>
+          </div>
           <span id="copied" role="status"></span>
+          <h3>First run</h3>
+          <pre class="run"><code>git --version
+forkrock --diagnose
+forkrock .</code></pre>
+          <p>Check the repository path before pressing Y. Git hooks and filters may execute project code.</p>
+          <a href="https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb">Homebrew formula ↗</a>
         </div>
       </div>
     </section>
 
-    <section class="shell guide" id="guide">
-      <h2>Первые шаги</h2>
-      <ol>
-        <li><div><h3>Откройте проект</h3><p>В папке проекта введите <code>forkrock</code>. Доверяйте только знакомым репозиториям. Git может запускать их фильтры и hooks.</p><p>Выберите проект клавишей <kbd>F2</kbd>, ветку через <kbd>F3</kbd> или рабочую копию через <kbd>3</kbd>.</p></div></li>
-        <li><div><h3>Соберите коммит</h3><p>В Changes отметьте файлы мышью или клавишей <kbd>x</kbd>. Для работы с индексом Git переключите режим клавишей <kbd>m</kbd>.</p><p>Нажмите <kbd>c</kbd>, введите заголовок и проверьте патч. Кнопка <code>Commit to …</code> или <kbd>Ctrl+S</kbd> сразу создаёт локальный коммит.</p></div></li>
-        <li><div><h3>Сверьте ветки</h3><p>Обновите данные сервера через Fetch (<kbd>F5</kbd>). Счётчик ↑ показывает неотправленные коммиты, ↓ показывает коммиты, которые ещё нужно получить. Клавиша <kbd>F4</kbd> открывает Sync.</p><p>Нажмите <kbd>F6</kbd> для просмотра веток, <kbd>F7</kbd> для сравнения. В History (<kbd>2</kbd>) выберите коммит и файл, чтобы увидеть патч.</p></div></li>
-      </ol>
-      <div id="manuals">
-        <a href="./changes.html">Снимок экрана Changes ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/install.md">Установка ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/interface.md">Управление ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/operations.md">Изменения и коммиты ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/history.md">История и поиск ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/branches.md">Ветки и сравнение ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/sync.md">Синхронизация ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/conflicts.md">Конфликты ↗</a>
-        <a href="https://github.com/mr-lexus/ForkRock/blob/develop/docs/user/ai.md">Профили AI ↗</a>
+    <section class="chapter" id="screens">
+      <h2><span>02</span> Terminal captures</h2>
+      <div class="captures">
+        <nav id="screen-list" aria-label="Choose a screenshot">
+          <a href="./screenshots/history.png" data-description="Pick a commit, then a file. Here the patch adds a filter for open trails." aria-current="true">History</a>
+          <a href="./screenshots/changes.png" data-description="Only the checked file will go into the commit. The staged Markdown edit stays in the index.">Changes</a>
+          <a href="./screenshots/commit.png" data-description="Check the branch, author and final patch. Ctrl+S writes the local commit.">Commit</a>
+          <a href="./screenshots/branches.png" data-description="The branch marked open already has a worktree. Press H to read its history.">Branches</a>
+          <a href="./screenshots/compare.png" data-description="Two commits belong only to feat/routes. One has been pushed. The other branch has three of its own.">Compare</a>
+          <a href="./screenshots/fetch.png" data-description="Fetch once or allow a check every five minutes for this remote.">Fetch</a>
+          <a href="./screenshots/resolve.png" data-description="One side filters trails. The other sorts them. Use the editor to combine both operations.">Resolve</a>
+          <a href="./screenshots/worktrees.png" data-description="Compare staged, unstaged and untracked counts across three checkouts.">Worktrees</a>
+          <a href="./screenshots/compact.png" data-description="At this width, Enter takes you from the file list to the patch. Esc takes you back.">75 columns</a>
+        </nav>
+        <figure>
+          <a id="original" href="./screenshots/history.png" target="_blank" rel="noopener">
+            <img id="shot" loading="lazy" src="./screenshots/history.png" width="1518" height="730" alt="History">
+          </a>
+          <figcaption><span id="shot-text">Pick a commit, then a file. Here the patch adds a filter for open trails.</span><a id="png" href="./screenshots/history.png">PNG ↗</a></figcaption>
+        </figure>
       </div>
+      <p class="capture-note">ForkRock 1.2.0 · WSL2 · JetBrainsMono Nerd Font Mono. Missing icons? Run <code>:icons plain</code>.</p>
+    </section>
+
+    <section class="chapter" id="guide">
+      <h2><span>03</span> Manual</h2>
+      <nav id="manuals" aria-label="GitHub manual">
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md"><span>01</span>Install &amp; update</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/interface.md"><span>02</span>Keys &amp; partial commits</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/history.md"><span>03</span>History &amp; blame</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/branches.md"><span>04</span>Branches &amp; comparison</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/sync.md"><span>05</span>Fetch, push &amp; pull</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/conflicts.md"><span>06</span>Conflict resolution</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/operations.md"><span>07</span>Git operations &amp; recovery</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/projects.md"><span>08</span>Projects &amp; worktrees</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/review.md"><span>09</span>Review notes</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/images.md"><span>10</span>Image preview</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/links.md"><span>11</span>Remote links</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/bisect.md"><span>12</span>Finding regressions</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/ai.md"><span>13</span>AI commit messages</a>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/windows-recovery.md"><span>14</span>Windows terminal recovery</a>
+      </nav>
+      <a class="all" href="https://github.com/mr-lexus/ForkRock#manual">Read on GitHub ↗</a>
     </section>
   </main>
 
-  <footer>
-    <div class="shell">
-      <a class="brand" href="#main"><img src="./mark.svg" width="34" height="32" alt="">ForkRock</a>
-      <a href="https://github.com/mr-lexus/ForkRock/blob/main/LICENSE">Apache License 2.0</a>
-      <a href="https://github.com/mr-lexus/ForkRock">GitHub <svg><use href="#out"/></svg></a>
-    </div>
+  <footer class="shell">
+    <span>ForkRock</span>
+    <a href="https://github.com/mr-lexus/ForkRock/blob/main/LICENSE">Apache-2.0</a>
+    <a href="https://github.com/mr-lexus/ForkRock/issues">Issues ↗</a>
+    <a href="#top">↑ Top</a>
   </footer>
 </body>
 </html>

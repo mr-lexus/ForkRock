@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 78" role="img" aria-label="ForkRock">
+  <defs>
+    <path id="F" d="M0 0h60v14H17v16h33v14H17v26H0z"/>
+    <path id="O" fill-rule="evenodd" d="M0 9h9V0h43v9h9v52h-9v9H9v-9H0zm17 5v42h27V14z"/>
+    <path id="R" fill-rule="evenodd" d="M0 0h52v9h9v29h-9v8h-7v6h8v8h8v10H40v-9h-8v-9h-7v-6h-8v24H0zm17 14v18h27V14z"/>
+    <path id="K" d="M0 0h17v27h9v-9h8V9h8V0h19v12h-8v10h-8v9h-8v8h8v9h8v10h8v12H42v-9h-8v-9h-8v-9h-9v27H0z"/>
+    <path id="C" d="M0 9h9V0h43v9h9v14H44v-9H17v42h27v-9h17v14h-9v9H9v-9H0z"/>
+    <g id="word">
+      <use href="#F"/><use href="#O" x="68"/><use href="#R" x="138"/><use href="#K" x="208"/>
+      <use href="#R" x="288"/><use href="#O" x="358"/><use href="#C" x="428"/><use href="#K" x="498"/>
+    </g>
+  </defs>
+  <use href="#word" x="5" y="6" fill="#6b4c23"/>
+  <use href="#word" fill="#ffbf52"/>
+</svg>
