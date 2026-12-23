@@ -65,7 +65,7 @@ grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
 
 ## Homebrew
 
-Проверьте наличие `Formula/forkrock.rb` в [tap автора](https://github.com/mr-lexus/homebrew-tap). После публикации формулы на macOS или Linux используйте `brew install --formula mr-lexus/tap/forkrock`. Для обновления выполните `brew update` и `brew upgrade mr-lexus/tap/forkrock`. Для удаления используйте `brew uninstall mr-lexus/tap/forkrock`.
+[Формула ForkRock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает готовый архив. На macOS, Linux или в WSL2 выполните `brew install --formula mr-lexus/tap/forkrock`. Для обновления выполните `brew update` и `brew upgrade mr-lexus/tap/forkrock`. Для удаления используйте `brew uninstall mr-lexus/tap/forkrock`.
 
 ## Обновление и удаление
 
