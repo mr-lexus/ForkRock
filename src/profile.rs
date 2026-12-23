@@ -24,6 +24,15 @@ pub struct Profile {
     pub review_tip: BTreeMap<String, String>,
     pub light: bool,
     pub keys: BTreeMap<String, String>,
+    /// Last successful choice for diverged branches, shared by linked worktrees.
+    pub sync_preference: Option<SyncPreference>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncPreference {
+    Merge,
+    Rebase,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

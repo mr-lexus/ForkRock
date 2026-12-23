@@ -219,7 +219,11 @@ pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
             ],
         ),
         "remote-list" | "fetch" | "push" | "push-delete" => network::preview(root, op, a),
-        "conflict" | "resolve" | "mergetool" => integrate::sides(root, arg(a, 0)?),
+        "conflict" => integrate::sides(root, arg(a, 0)?),
+        "resolve" | "mergetool" => Ok(format!(
+            "{op} {a:?}\n{}",
+            integrate::sides(root, arg(a, 0)?)?
+        )),
         "cherry-pick" | "revert" => Ok(integrate::replay(root, op, a)?.join(" ")),
         "wt-remove" | "wt-move" | "wt-lock" | "wt-unlock" => {
             let p = registered(root, arg(a, 0)?)?;

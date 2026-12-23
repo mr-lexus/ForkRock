@@ -15,7 +15,7 @@ use std::{
 };
 
 pub fn help() -> &'static str {
-    "project list [QUERY] | add [PATH] | pin KEY | unpin KEY | alias KEY [NAME]
+    "project list [QUERY] | init NEW_PATH | add [PATH] | pin KEY | unpin KEY | alias KEY [NAME]
 project forget KEY | relocate KEY PATH    KEY = number, exact name or path
 project edit FILE [LINE] | files [DIR] | shell [DIR] | page FILE | copy TEXT
 project tmux [new|%PANE] | tools | tool KIND [PROGRAM ARGS...]
@@ -196,7 +196,7 @@ impl Registry {
         Ok(())
     }
 
-    fn list(&self, query: &str) -> String {
+    fn choices(&self, query: &str) -> Vec<(u64, String)> {
         let term = query.to_lowercase();
         let mut rows = vec![];
         for pinned in [true, false] {
@@ -224,13 +224,21 @@ impl Registry {
                 } else {
                     " [missing or replaced]"
                 };
-                rows.push(format!("{pin} {} · {name}{missing}", e.id));
+                rows.push((e.id, clean(&format!("{pin} {} · {name}{missing}", e.id))));
             }
         }
+        rows
+    }
+
+    fn list(&self, query: &str) -> String {
+        let rows = self.choices(query);
         if rows.is_empty() {
             "No matching projects".into()
         } else {
-            clean(&rows.join("\n"))
+            rows.into_iter()
+                .map(|(_, label)| label)
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     }
 }
@@ -265,6 +273,35 @@ pub fn remember(repo: &Repo) -> Result<()> {
 
 pub fn list() -> Result<String> {
     Ok(read()?.list(""))
+}
+
+/// Keep the stable registry ID separate from user-controlled aliases and paths.
+pub fn choices() -> Result<Vec<(u64, String)>> {
+    Ok(read()?.choices(""))
+}
+
+fn init(path: &Path) -> Result<String> {
+    ensure!(
+        path.is_absolute() && path.file_name().is_some(),
+        "Enter an absolute path for a new project directory"
+    );
+    // Reserve the directory first: git init on an existing path would reinitialize it.
+    std::fs::create_dir(path).context("Choose a new directory under an existing parent")?;
+    let result = crate::git::git(path)
+        .args(["init", "--quiet"])
+        .output()
+        .context("Directory created. Check its contents before retrying git init")?;
+    ensure!(
+        result.status.success(),
+        "Git init failed. Inspect the new directory before retrying"
+    );
+    let repo = Repo::discover(path)?;
+    ensure!(
+        repo.root.canonicalize()? == path.canonicalize()?,
+        "Unexpected project root"
+    );
+    remember(&repo).context("Project created but could not be added to the registry")?;
+    Ok(format!("Project created at {}", repo.root.display()))
 }
 
 pub fn resolve(key: &str) -> Result<Repo> {
@@ -570,6 +607,7 @@ pub fn execute(repo: &Repo, args: &[String]) -> Result<String> {
     match (verb.as_str(), args) {
         ("list", []) => list(),
         ("list", [term]) => Ok(read()?.list(term)),
+        ("init", [path]) => init(Path::new(path)),
         ("add", [] | [_]) => {
             if let Some(path) = args.first() {
                 remember(&Repo::discover(Path::new(path))?)?;

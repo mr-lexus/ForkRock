@@ -53,9 +53,40 @@ fn view(url: &str) -> String {
     url.to_string()
 }
 
-fn target(root: &Path, a: &[String]) -> Result<(String, String)> {
+// A pull must fetch the exact branch: a wildcard fetch without pruning leaves
+// a stale tracking ref behind when that branch has disappeared on the server.
+fn fetch_spec(root: &Path, name: &str, option: Option<&String>) -> Result<(String, bool)> {
+    let dest = format!("refs/remotes/{name}");
+    match option.map(String::as_str) {
+        None | Some("prune") => Ok((format!("+refs/heads/*:{dest}/*"), option.is_some())),
+        Some(reference) => {
+            let branch = reference
+                .strip_prefix("refs/heads/")
+                .context("Expected REMOTE [prune|refs/heads/NAME]")?;
+            bytes(root, &["check-ref-format", reference])?;
+            Ok((format!("+{reference}:{dest}/{branch}"), false))
+        }
+    }
+}
+
+// A configured upstream can have a different name from the local branch.
+// Only allow two full branch refs here; never pass user refspecs through to Git.
+fn target<'a>(root: &Path, op: &str, a: &'a [String]) -> Result<(String, &'a str, &'a str)> {
     let name = remote(arg(a, 0)?)?;
-    let reference = arg(a, 1)?;
+    let refspec = arg(a, 1)?;
+    let (source, reference) = if let Some((from, to)) = refspec.split_once(':') {
+        ensure!(
+            op == "push"
+                && a.len() == 2
+                && from.starts_with("refs/heads/")
+                && to.starts_with("refs/heads/"),
+            "Use refs/heads/LOCAL:refs/heads/REMOTE without a force lease"
+        );
+        bytes(root, &["check-ref-format", from])?;
+        (from, to)
+    } else {
+        (refspec, refspec)
+    };
     ensure!(
         reference.starts_with("refs/heads/") || reference.starts_with("refs/tags/"),
         "Use refs/heads/NAME or refs/tags/NAME"
@@ -80,7 +111,7 @@ fn target(root: &Path, a: &[String]) -> Result<(String, String)> {
         list.len() == 1,
         "Multiple push URLs. Configure an explicit single destination"
     );
-    Ok((list[0].clone(), reference.into()))
+    Ok((list[0].clone(), source, reference))
 }
 
 pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
@@ -122,20 +153,14 @@ pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
         let name = arg(a, 0)?;
         let list = urls(root, name, false)?;
         ensure!(list.len() == 1, "Ambiguous fetch destination");
-        return Ok(format!(
-            "{} → refs/remotes/{name}/*\nprune={}",
-            view(&list[0]),
-            a.get(1).is_some_and(|s| s == "prune")
-        ));
+        let (refs, prune) = fetch_spec(root, name, a.get(1))?;
+        return Ok(format!("{} → {refs}\nprune={prune}", view(&list[0])));
     }
-    let (to, reference) = target(root, a)?;
+    let (to, local, reference) = target(root, op, a)?;
     let source = if op == "push-delete" {
         "DELETE".into()
     } else {
-        text(
-            root,
-            &["rev-parse", "--verify", "--end-of-options", &reference],
-        )?
+        text(root, &["rev-parse", "--verify", "--end-of-options", local])?
     };
     let mut info = format!(
         "{} → {} {reference}\nTarget fingerprint {}",
@@ -162,7 +187,10 @@ pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
         info.push_str(&format!("\nExpected server OID: {lease}"));
     }
     if op == "push" && reference.starts_with("refs/heads/") {
-        let upstream = text(root, &["for-each-ref", "--format=%(upstream)", &reference])?;
+        let upstream = text(root, &["for-each-ref", "--format=%(upstream)", local])?;
+        if local != reference {
+            info.push_str(&format!("\nSource branch: {local}"));
+        }
         info.push_str(&format!("\nUpstream: {upstream:?}"));
         let list = text(
             root,
@@ -198,18 +226,10 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
             bytes(root, &["remote", "remove", name])?;
         }
         "fetch" => {
-            ensure!(
-                a.len() == 1 || (a.len() == 2 && second()? == "prune"),
-                "Expected REMOTE [prune]"
-            );
             let urls = urls(root, name, false)?;
             ensure!(urls.len() == 1, "Ambiguous fetch address");
-            let pruning = if a.len() == 2 {
-                "--prune"
-            } else {
-                "--no-prune"
-            };
-            let refs = format!("+refs/heads/*:refs/remotes/{name}/*");
+            let (refs, prune) = fetch_spec(root, name, a.get(1))?;
+            let pruning = if prune { "--prune" } else { "--no-prune" };
             let before = bytes(
                 root,
                 &[
@@ -248,14 +268,11 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
                 a.len() == 3 || (a.len() == 2 && op == "push"),
                 "Use REMOTE REF [EXPECTED_OID], required for deletion"
             );
-            let (to, reference) = target(root, a)?;
+            let (to, local, reference) = target(root, op, a)?;
             let source = if op == "push-delete" {
                 String::new()
             } else {
-                text(
-                    root,
-                    &["rev-parse", "--verify", "--end-of-options", &reference],
-                )?
+                text(root, &["rev-parse", "--verify", "--end-of-options", local])?
             };
             let mut args = vec![
                 "push",
@@ -283,7 +300,7 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
             args.extend(["--", name, &spec]);
             j.log(&format!("push {spec} destination={}", hash(to.as_bytes())))?;
             let out = run(command(root, &args), None)?;
-            let observed = text(root, &["ls-remote", "--refs", "--", &to, &reference]).context(
+            let observed = text(root, &["ls-remote", "--refs", "--", &to, reference]).context(
                 "Push attempted. Cannot verify server state. Inspect target before retrying",
             )?;
             let actual = observed.split_whitespace().next().unwrap_or("");
