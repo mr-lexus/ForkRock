@@ -63,7 +63,7 @@ fn parents(root: &Path, oid: &str) -> Result<String> {
     text(root, &["show", "-s", "--format=%P", oid])
 }
 
-fn commit(
+pub(super) fn commit(
     root: &Path,
     cmd: Command,
     msg: &str,

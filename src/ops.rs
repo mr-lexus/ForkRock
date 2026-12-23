@@ -12,8 +12,10 @@ use tempfile::{NamedTempFile, TempDir};
 mod changes;
 mod journal;
 mod refs;
+mod selection;
 mod series;
 use journal::Journal;
+pub use selection::{CommitPlan, Pick, prepare_commit};
 
 pub fn help() -> &'static str {
     "stage|stage-ignored|unstage PATH...   stage-hunk|unstage-hunk|discard-hunk PATH INDEX

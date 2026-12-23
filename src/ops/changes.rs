@@ -2,6 +2,7 @@
 //! and installed only if the real index is unchanged under Git's index.lock.
 use super::*;
 
+#[derive(Debug)]
 pub(super) struct Index {
     _tmp: TempDir,
     file: PathBuf,
@@ -14,6 +15,20 @@ impl Index {
             fs::write(&file, raw)?;
         }
         Ok(Self { _tmp: dir, file })
+    }
+    /// Git rechecks the content of entries whose stat time is as recent as
+    /// the index. A freshly timestamped copy would make same-tick, same-size
+    /// edits look clean (particularly on Git for Windows).
+    pub fn copy_from_worktree(root: &Path, data: Option<&[u8]>) -> Result<Self> {
+        let index = Self::from(data)?;
+        if data.is_some() {
+            let modified = fs::metadata(gitpath(root, "index")?)?.modified()?;
+            OpenOptions::new()
+                .write(true)
+                .open(&index.file)?
+                .set_modified(modified)?;
+        }
+        Ok(index)
     }
     pub fn from_head(root: &Path) -> Result<Self> {
         let this = Self::from(None)?;
@@ -32,6 +47,26 @@ impl Index {
     }
     pub fn run(&self, root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
         check(run(self.cmd(root, args), input)?, args[0])
+    }
+    /// One NUL-delimited input works for literal paths containing whitespace
+    /// and for selections larger than the operating system command line.
+    pub fn batch<'a>(
+        &self,
+        root: &Path,
+        args: &[&str],
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        if !input.is_empty() {
+            let mut opts = args.to_vec();
+            opts.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+            self.run(root, &opts, Some(&input))?;
+        }
+        Ok(())
     }
     pub fn data(&self) -> Result<Vec<u8>> {
         Ok(fs::read(&self.file)?)
@@ -162,6 +197,19 @@ pub(super) fn patch(
     range: Option<(usize, usize)>,
     reverse: bool,
 ) -> Result<Vec<u8>> {
+    patch_ranges(root, path, staged, n, range.as_slice(), reverse)
+}
+
+/// Empty ranges select the whole hunk. Combining ranges before building the
+/// patch keeps all row numbers relative to the same original diff.
+pub(super) fn patch_ranges(
+    root: &Path,
+    path: &str,
+    staged: bool,
+    n: usize,
+    ranges: &[(usize, usize)],
+    reverse: bool,
+) -> Result<Vec<u8>> {
     check_text(root, path)?;
     let mut args = vec![
         "diff",
@@ -198,11 +246,14 @@ pub(super) fn patch(
         "File creation, deletion or mode change needs whole-file staging"
     );
     let mut result = headers.concat();
-    let Some((lo, hi)) = range else {
+    if ranges.is_empty() {
         result.extend(lines[h..end].concat());
         return Ok(result);
-    };
-    ensure!(lo <= hi && hi < end - h - 1, "Invalid hunk range");
+    }
+    ensure!(
+        ranges.iter().all(|&(lo, hi)| lo <= hi && hi < end - h - 1),
+        "Invalid hunk range"
+    );
     let header = lines[h].split(|&x| x == b' ').collect::<Vec<_>>();
     ensure!(header.len() >= 4, "Invalid hunk header");
     let (old, new) = (number(header[1])?, number(header[2])?);
@@ -216,7 +267,7 @@ pub(super) fn patch(
             }
             continue;
         }
-        let selected = (lo..=hi).contains(&i);
+        let selected = ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&i));
         skipped = false;
         match line[0] {
             b'+' if selected => added += 1,
@@ -359,7 +410,19 @@ pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
             opts.push("--cached");
         }
         opts.push("--");
-        opts.extend(a.iter().map(String::as_str));
+        // Unlike add/restore, git diff takes its pathspec only as arguments.
+        // Bound each display-only batch, allowing for Windows quoting.
+        let fixed = opts.len();
+        let mut length = 0;
+        for name in a {
+            if opts.len() > fixed && length + name.len() + 3 > 15_000 {
+                details.push(String::from_utf8_lossy(&bytes(root, &opts)?).into_owned());
+                opts.truncate(fixed);
+                length = 0;
+            }
+            length += name.len() + 3;
+            opts.push(name);
+        }
         details.push(String::from_utf8_lossy(&bytes(root, &opts)?).into_owned());
     }
     Ok(details.join("\n"))
@@ -406,20 +469,19 @@ pub(super) fn edit(root: &Path, op: &str, a: &[String], j: &mut Journal) -> Resu
         return Ok("Updated .gitignore".into());
     }
     let before = j.index(root)?;
-    let idx = Index::from(before.as_deref())?;
+    let idx = Index::copy_from_worktree(root, before.as_deref())?;
     match op {
         "stage" | "stage-ignored" | "unstage" => {
-            let mut opts = match op {
-                "stage" => vec!["add", "--"],
-                "stage-ignored" => vec!["add", "-f", "--"],
-                _ if h.is_some() => vec!["restore", "--staged", "--"],
-                _ => vec!["rm", "--cached", "--"],
+            let opts: &[&str] = match op {
+                "stage" => &["add"],
+                "stage-ignored" => &["add", "-f"],
+                _ if h.is_some() => &["restore", "--staged"],
+                _ => &["rm", "--cached"],
             };
             for path in a {
                 check_file(root, path)?;
-                opts.push(path);
             }
-            idx.run(root, &opts, None)?;
+            idx.batch(root, opts, a.iter().map(String::as_str))?;
         }
         "discard" => {
             ensure!(
