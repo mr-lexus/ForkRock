@@ -1,5 +1,7 @@
 mod commit_files;
 mod draw;
+mod explorer;
+use explorer::Panel;
 mod menu;
 mod navigation;
 mod selection;
@@ -55,6 +57,7 @@ impl Tab {
 }
 #[derive(Clone, Default)]
 struct Place {
+    history: explorer::Browser,
     selected_oid: Option<String>,
     split: bool,
     history_limit: usize,
@@ -171,7 +174,7 @@ struct Suggestion {
     text: String,
 }
 enum Response {
-    CommitFiles(commit_files::Listing),
+    CommitFiles(explorer::Listing),
     Candidates(Vec<String>),
     Log(Vec<history::Entry>),
     Preview(Preview),
@@ -217,6 +220,7 @@ struct App {
     place: Place,
     rows: Vec<Row>,
     log: Vec<history::Entry>,
+    listing: Option<explorer::Listing>,
     preview: Preview,
     back: Vec<(Repo, Place, Preview)>,
     forward: Vec<(Repo, Place, Preview)>,
@@ -308,6 +312,7 @@ impl App {
             place: Place::default(),
             rows: vec![],
             log: vec![],
+            listing: None,
             preview: Preview::default(),
             back: vec![],
             forward: vec![],
@@ -369,9 +374,17 @@ impl App {
             Tab::Changes => {
                 "  x pick   X all   m mode   c commit   d layer   v lines   ]c hunk   s stage   u unstage   r reviewed"
             }
-            Tab::History => {
-                "  / filter   Space / search   g graph   G good   B bad   Enter inspect"
-            }
+            Tab::History => match self.history_panel() {
+                Panel::Commits => {
+                    "  Enter files   Shift ↑↓ range   / filter   Space / search   g graph   ; actions"
+                }
+                Panel::Files => {
+                    "  Enter patch   / filter files   ; file actions   D split diff   Esc back"
+                }
+                Panel::Patch => {
+                    "  D split diff   / find   n/N next/previous   ]c/[c hunks   Esc back"
+                }
+            },
             Tab::Worktrees => "  Enter switch   Space W previous   :wt-add   :alias NAME   :pin",
             Tab::Bisect => "  Enter select   g good   b bad   s skip   R run   t test   o result",
             Tab::Page if self.place.cmd == ["bisect", "result"] => {
@@ -385,7 +398,6 @@ impl App {
     fn record(&mut self) {
         if let Some(Target::Commit(e)) = self.target()
             && !e.oid.is_empty()
-            && e.path.is_none()
         {
             self.place.selected_oid = Some(e.oid)
         }
@@ -593,6 +605,7 @@ impl App {
         self.place.item = self.place.item.min(self.rows.len().saturating_sub(1));
     }
     fn populate(&mut self) {
+        self.listing = None;
         self.busy = None;
         self.deferred = None;
         if self.place.tab == Tab::Page {
@@ -602,18 +615,24 @@ impl App {
         if self.place.tab == Tab::History {
             self.log.clear();
             self.rows.clear();
+            if self.place.history.pair.is_some() {
+                self.load_listing();
+                return;
+            }
             let query = self.place.query.clone();
             let limit = self.place.history_limit.max(1000);
             let graph = self.place.graph;
             let root = self.ws.repo.root.clone();
             self.job(false, move |cancel| {
-                Ok(Response::Log(history::log(
+                let mut entries = history::log(
                     &root,
                     &query,
                     graph,
                     if query.is_empty() { limit } else { usize::MAX },
                     cancel,
-                )?))
+                )?;
+                history::mark_publication(&root, &mut entries, cancel)?;
+                Ok(Response::Log(entries))
             });
         } else {
             self.rows();
@@ -698,17 +717,14 @@ impl App {
                 }
                 self.preview = Preview::from("Worktree", &text);
             }
+            Some(Target::Commit(e)) if !e.oid.is_empty() => self.load_listing(),
             Some(Target::Commit(e)) => self.job(false, move |cancel| {
                 let root = e.worktree.as_deref().unwrap_or(&repo.root);
-                let args = if e.oid.is_empty() {
-                    vec![
-                        "file".into(),
-                        e.path.clone().context("No path")?,
-                        e.source.unwrap_or_else(|| ":disk".to_string()),
-                    ]
-                } else {
-                    vec!["show".into(), e.oid.clone()]
-                };
+                let args = vec![
+                    "file".into(),
+                    e.path.clone().context("No path")?,
+                    e.source.unwrap_or_else(|| ":disk".to_string()),
+                ];
                 let text = history::execute(root, &args, cancel)?;
                 Ok(Response::Preview(Preview::from(&e.title, &text)))
             }),
@@ -762,7 +778,7 @@ impl App {
                 }
                 self.dirty = true;
                 match result.context("Worker stopped unexpectedly")?? {
-                    Response::CommitFiles(listing) => self.show_commit_files(listing)?,
+                    Response::CommitFiles(listing) => self.show_commit_files(listing),
                     Response::Candidates(ids) => match ids.as_slice() {
                         [] => bail!("No bisect result yet"),
                         [oid] => self.inspect(vec!["show".into(), oid.clone()], 0),
@@ -859,6 +875,7 @@ impl App {
                             self.place.anchor = None;
                             self.soon();
                         } else if head && self.place.tab == Tab::History {
+                            self.place.selected_oid = self.current_oid();
                             self.populate()
                         }
                         self.dirty = true;
@@ -1020,7 +1037,14 @@ impl App {
         }
         match mode {
             Mode::Command => self.command(text.trim())?,
+            Mode::Filter
+                if self.place.tab == Tab::History && self.history_panel() == Panel::Files =>
+            {
+                self.filter_files(text)
+            }
             Mode::Filter => {
+                self.listing = None;
+                self.place.history = Default::default();
                 self.place.filter = text;
                 self.place.item = 0;
                 self.rows();
@@ -1482,7 +1506,17 @@ impl App {
         })
     }
     fn file(&mut self, verb: &str) -> Result<()> {
-        let (path, source, line) = if self.place.tab == Tab::Page
+        let (path, source, line) = if self.place.tab == Tab::History
+            && self.history_panel() != Panel::Commits
+            && self.history_has_files()
+        {
+            ensure!(
+                verb != "lines",
+                "Open the file before selecting a line range"
+            );
+            let file = self.selected_commit_file().context("Select a file first")?;
+            (file.path.clone(), file.source().into(), 0)
+        } else if self.place.tab == Tab::Page
             && self.place.cmd.first().is_some_and(|s| s == "patch")
         {
             ensure!(
@@ -1594,7 +1628,7 @@ impl App {
     }
     fn graph(&mut self) {
         let selected = self.current_oid();
-        if self.place.tab != Tab::History {
+        if self.place.tab != Tab::History || self.place.history.pair.is_some() {
             self.record();
             self.place = Place {
                 tab: Tab::History,
@@ -1673,8 +1707,17 @@ impl App {
             match self.target() {
                 Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
                 Some(Target::Bisect(cmd)) => self.bisect(cmd)?,
+                _ if self.place.tab == Tab::History && self.history_panel() == Panel::Files => {
+                    self.focus_history(Panel::Patch)
+                }
+                _ if self.place.tab == Tab::History
+                    && self.history_panel() == Panel::Patch
+                    && self.history_has_files() =>
+                {
+                    self.file("file")?
+                }
                 Some(Target::Commit(e)) if e.path.is_some() => self.file("file")?,
-                Some(Target::Commit(e)) if !e.oid.is_empty() => self.commit_files(&e.oid)?,
+                Some(Target::Commit(e)) if !e.oid.is_empty() => self.focus_history(Panel::Files),
                 _ => self.place.focus = true,
             }
         }
@@ -1694,6 +1737,20 @@ impl App {
     }
 
     fn step(&mut self, delta: isize) {
+        if self.place.tab == Tab::History && !self.place.focus {
+            if self.history_panel() == Panel::Files {
+                self.step_file(delta);
+            } else {
+                self.select_commit(
+                    self.place
+                        .item
+                        .saturating_add_signed(delta)
+                        .min(self.rows.len().saturating_sub(1)),
+                    false,
+                );
+            }
+            return;
+        }
         if !self.place.focus {
             self.place.selected_oid = None;
         }
@@ -1864,6 +1921,10 @@ impl App {
                 self.stop_ai()?
             } else if self.place.zoom {
                 self.place.zoom = false
+            } else if self.history_back() {
+                return Ok(());
+            } else if self.place.tab == self::Tab::History && self.place.history.anchor.is_some() {
+                self.select_commit(self.place.item, false);
             } else if self.place.focus && self.place.tab != self::Tab::Page {
                 self.place.focus = false
             } else {
@@ -1935,7 +1996,11 @@ impl App {
         if ctrl {
             match k.code {
                 Char('w') => self.prefix = Some('w'),
-                Char('o') => self.restore(true)?,
+                Char('o') => {
+                    if !self.history_back() {
+                        self.restore(true)?;
+                    }
+                }
                 Char('i') => self.restore(false)?,
                 Char('r') => {
                     self.populate();
@@ -1946,6 +2011,9 @@ impl App {
             return Ok(());
         }
         let count = std::mem::take(&mut self.count).max(1) as isize;
+        if self.place.tab == self::Tab::History && self.history_key(k, count)? {
+            return Ok(());
+        }
         match k.code {
             Char('q') => self.quit = true,
             F(2) => self.projects_menu()?,
@@ -1958,13 +2026,7 @@ impl App {
             Char('?') => self.help(),
             Char(' ') => self.prefix = Some(' '),
             Char(':') => self.open_editor(Mode::Command, String::new()),
-            Char('/') => {
-                if self.place.focus {
-                    self.open_editor(Mode::Find, String::new())
-                } else {
-                    self.open_editor(Mode::Filter, self.place.filter.clone())
-                }
-            }
+            Char('/') => self.action(Action::Filter)?,
             Char('N' | 'n') => self.find_next(k.code == Char('N')),
             Tab | BackTab => {
                 if self.place.tab != self::Tab::Page {
@@ -2112,6 +2174,9 @@ impl App {
             } else if matches!(m.kind, Down(_)) {
                 self.drag = None
             }
+            return Ok(());
+        }
+        if self.place.tab == Tab::History && self.history_mouse(m, pos)? {
             return Ok(());
         }
         if matches!(m.kind, Down(MouseButton::Left)) {

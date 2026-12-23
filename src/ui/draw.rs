@@ -1,4 +1,5 @@
 mod desktop;
+mod explorer;
 mod split;
 use super::*;
 pub(super) use desktop::file_icon;
@@ -13,6 +14,9 @@ use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub(super) struct Areas {
+    pub files: Rect,
+    pub files_top: usize,
+    pub commit_height: u16,
     pub list: Rect,
     pub detail: Rect,
     pub top: usize,
@@ -196,10 +200,15 @@ impl App {
             return;
         }
         self.toolbar(frame, area, &p);
-        let body = Rect::new(0, 2, area.width, area.height - 4);
-        let only_detail = self.place.tab == Tab::Page
+        let mut body = Rect::new(0, 2, area.width, area.height - 4);
+        let browsing = self.place.tab == Tab::History;
+        if browsing {
+            body = self.draw_history(frame, body, &p);
+        }
+        let only_detail = browsing
+            || self.place.tab == Tab::Page
             || (self.place.focus && (body.width < 98 || self.place.zoom));
-        let only_list = !only_detail && (body.width < 98 || self.place.zoom);
+        let only_list = body.width == 0 || !only_detail && (body.width < 98 || self.place.zoom);
         let split = if only_detail {
             0
         } else if only_list {
@@ -308,14 +317,15 @@ impl App {
             if !only_detail {
                 self.areas.divider = Some(split);
             }
-            let detail = Rect::new(split, body.y, body.width - split, body.height);
-            let columns = self.place.split
+            let detail = Rect::new(body.x + split, body.y, body.width - split, body.height);
+            let can_split = (self.place.split || browsing)
                 && detail.width >= 56
                 && self
                     .preview
                     .lines
                     .iter()
                     .any(|line| line.starts_with("@@ -"));
+            let columns = self.place.split && can_split;
             let mode = if columns { " · Before │ After" } else { "" };
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -327,13 +337,24 @@ impl App {
             let inner = block.inner(detail);
             self.areas.detail = inner;
             frame.render_widget(block, detail);
+            if browsing && can_split {
+                self.button(
+                    frame,
+                    Rect::new(detail.right() - 11, detail.y, 10, 1),
+                    if columns { "Unified D" } else { "Split D" },
+                    style(p.accent).bg(p.panel),
+                    Action::Command("split".into()),
+                );
+            }
             if self.place.tab == Tab::Changes {
                 self.areas
                     .buttons
                     .push((Rect::new(detail.x + 2, detail.y, 5, 1), Action::Layer));
             }
             let lines = &self.preview.lines;
-            if columns {
+            if browsing && self.busy.is_some() {
+                frame.render_widget(Paragraph::new(" Reading…").style(style(p.muted)), inner);
+            } else if columns {
                 split::render(frame, &p, lines, &mut self.place, &mut self.areas);
             } else {
                 self.place.top = self.place.top.min(lines.len().saturating_sub(1));
