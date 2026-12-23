@@ -110,6 +110,25 @@ fn stashes(repo: &Repo) -> Result<Vec<String>> {
 }
 
 impl App {
+    pub(super) fn missing_remote(profile: &Profile, reference: &str) -> bool {
+        reference.strip_prefix("refs/remotes/").is_some_and(|name| {
+            profile
+                .fetch
+                .values()
+                .any(|server| server.missing.contains(name))
+        })
+    }
+
+    pub(super) fn check_remote_branch(&self, reference: &str) -> Result<()> {
+        if reference.starts_with("refs/remotes/") {
+            ensure!(
+                !Self::missing_remote(&Profile::load(&self.ws.repo)?, reference),
+                "Branch missing on remote · Fetch again or choose another branch"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn load_branches(&mut self) {
         let repo = self.ws.repo.clone();
         // Keep the current row on refresh, but never let a late load retarget a menu action.
@@ -161,7 +180,9 @@ impl App {
             .iter()
             .map(|b| {
                 let key = ["Current", "Recent", "Local", "Remote"][self.branch_rank(b).0 as usize];
-                let hint = if !b.local() {
+                let hint = if Self::missing_remote(&self.profile, &b.reference) {
+                    "gone".into()
+                } else if !b.local() {
                     String::new()
                 } else if self
                     .ws
@@ -327,6 +348,7 @@ impl App {
                 if b.local() {
                     return self.switch_branch(b.name().into());
                 }
+                self.check_remote_branch(&b.reference)?;
                 let names = git_text(&self.ws.repo, &["remote"])?;
                 let name = names
                     .lines()

@@ -29,6 +29,7 @@ pub(super) enum Compare {
 impl App {
     pub(super) fn start_compare(&mut self, reference: String, side: View) -> Result<()> {
         self.ws.validate()?;
+        self.check_remote_branch(&reference)?;
         ensure!(
             !self.ws.repo.bare && !self.ws.status.oid.is_empty(),
             "Choose a worktree with a commit"
@@ -129,6 +130,7 @@ impl App {
         match action {
             Open => {
                 if let Some(base) = self.profile.comparison_bases.get(&self.ws.status.branch)
+                    && !Self::missing_remote(&self.profile, base)
                     && navigation::git_text(
                         &self.ws.repo,
                         &["show-ref", "--verify", "--hash", base],
@@ -196,6 +198,7 @@ impl App {
                 };
                 if let Some(v) = verb {
                     self.ws.validate()?;
+                    self.check_remote_branch(&c.reference)?;
                     ensure!(
                         !c.branch.is_empty() && !c.bases.is_empty(),
                         "Select a branch with a common ancestor"
@@ -233,6 +236,7 @@ impl App {
         if self.editor.is_some() || self.menu.is_some() || self.confirm.is_some() {
             bail!("Reopen Compare to review the operation");
         }
+        self.check_remote_branch(&c.reference)?;
         c.validate(&self.ws.repo.root, &AtomicBool::new(false))?;
         let (target, current) = (plain_text(c.other_name()), plain_text(c.current_name()));
         let intent = match op {

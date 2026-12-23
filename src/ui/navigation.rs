@@ -214,7 +214,9 @@ impl App {
                 continue;
             };
             let local = name.strip_prefix("refs/heads/");
-            if local == Some(self.ws.status.branch.as_str()) {
+            if local == Some(self.ws.status.branch.as_str())
+                || Self::missing_remote(&self.profile, name)
+            {
                 continue;
             }
             let display = local.unwrap_or_else(|| name.trim_start_matches("refs/remotes/"));
@@ -250,6 +252,8 @@ impl App {
             self.tab(Tab::Changes);
         } else if let Some(tree) = self.ws.members.iter().find(|t| t.branch == name) {
             self.switch(self.ws.resolve(tree)?)?;
+        } else if self.resolving() {
+            self.conflicts_menu()?;
         } else if self.ws.status.changes.is_empty() {
             self.request(vec!["switch".into(), name])?;
         } else {
@@ -736,8 +740,13 @@ mod tests {
         git(root, &["config", "user.email", "user@example.invalid"])?;
         git(root, &["commit", "--allow-empty", "-m", "base"])?;
         git(root, &["switch", "-c", "develop"])?;
-        git(root, &["commit", "--allow-empty", "-m", "one incoming"])?;
+        std::fs::write(root.join("incoming"), "new\n")?;
+        git(root, &["add", "incoming"])?;
+        git(root, &["commit", "-m", "one incoming"])?;
+        git(root, &["remote", "add", "origin", "."])?;
+        git(root, &["update-ref", "refs/remotes/origin/topic", "HEAD"])?;
         git(root, &["switch", "topic"])?;
+        git(root, &["branch", "--set-upstream-to", "origin/topic"])?;
         git(root, &["commit", "--allow-empty", "-m", "one outgoing"])?;
         let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
         app.compare_action(Compare::Open)?;
@@ -778,6 +787,11 @@ mod tests {
             &git(root, &["rev-parse", "topic"])?
         );
         app.restore(true)?;
+        app.compare_action(Compare::IncomingFiles)?;
+        crate::ui::tests::ready(&mut app)?;
+        assert!(app.place.history.pair.is_some());
+        assert!(crate::ui::tests::screen(&mut app, 130, 32)?.contains("incoming"));
+        app.restore(true)?;
         app.compare_action(Compare::Integrate("merge"))?;
         while app.busy.is_some() && Instant::now() < until {
             app.tick()?;
@@ -799,6 +813,33 @@ mod tests {
         );
         assert!(app.confirm.is_none());
         assert_eq!(git(root, &["branch", "--show-current"])?, "topic");
+        for incoming in [true, false] {
+            app.compare_upstream(incoming)?;
+            crate::ui::tests::ready(&mut app)?;
+            let title = if incoming {
+                "one incoming"
+            } else {
+                "one outgoing"
+            };
+            assert_eq!(app.log.len(), 1);
+            assert_eq!(app.log[0].title, title);
+            app.restore(true)?;
+            assert_eq!(
+                app.place.comparison.as_ref().unwrap().reference,
+                "refs/remotes/origin/topic"
+            );
+            assert_eq!(app.profile.comparison_bases["topic"], "refs/heads/develop");
+        }
+        app.save(|p| {
+            p.fetch
+                .entry("origin".into())
+                .or_default()
+                .missing
+                .insert("origin/topic".into());
+        })?;
+        assert!(app.compare_action(Compare::Integrate("merge")).is_err());
+        assert!(app.confirm.is_none());
+        assert!(app.check_remote_branch("refs/heads/origin/topic").is_ok());
         Ok(())
     }
 

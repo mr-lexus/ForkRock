@@ -1492,6 +1492,7 @@ impl App {
             && let Some(c) = &self.place.comparison
             && args.get(1) == Some(&c.other)
         {
+            self.check_remote_branch(&c.reference)?;
             c.validate(&self.ws.repo.root, &AtomicBool::new(false))?;
         }
         ensure!(

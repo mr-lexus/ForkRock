@@ -31,6 +31,7 @@ enum Refresh {
 #[derive(Default)]
 pub(super) struct Fetcher {
     job: Option<Job>,
+    refresh_view: bool,
     due: BTreeMap<String, Instant>,
     errors: BTreeSet<String>,
     selected: String,
@@ -322,6 +323,9 @@ impl App {
             self.dirty = true;
             match result {
                 Ok(Refresh::Success(source, missing)) => {
+                    // New remote refs and publication changes need not move HEAD or affect status.
+                    self.fetch.refresh_view =
+                        matches!(self.place.tab, Tab::Branches | Tab::History);
                     let unavailable = missing.contains(&self.ws.status.upstream);
                     self.save(|profile| {
                         let pref = setting(profile, &source);
@@ -369,6 +373,21 @@ impl App {
         {
             return Ok(());
         }
+        if self.fetch.refresh_view {
+            // populate() replaces the foreground job. Let it finish and preserve the selection.
+            if self.busy.is_some() || self.deferred.is_some() || self.resolver.is_some() {
+                return Ok(());
+            }
+            self.fetch.refresh_view = false;
+            match self.place.tab {
+                Tab::Branches => self.populate(),
+                Tab::History if self.place.history.pair.is_none() => {
+                    self.place.selected_oid = self.current_oid();
+                    self.populate();
+                }
+                _ => {}
+            }
+        }
         let time = Instant::now();
         if let Some((name, _)) = self.profile.fetch.iter().find(|(name, p)| {
             p.automatic && self.fetch.due.get(*name).is_none_or(|due| time >= *due)
@@ -377,6 +396,66 @@ impl App {
         }
         Ok(())
     }
+}
+
+#[test]
+fn fetch_updates_open_branches_and_history_without_moving_head() -> Result<()> {
+    use crate::ui::tests::{isolated_ui_test, ready};
+    use forkrock::repository::output as git;
+    use history::Publication;
+
+    if !isolated_ui_test("ui::fetch::fetch_updates_open_branches_and_history_without_moving_head")?
+    {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("client");
+    let server = tmp.path().join("origin.git");
+    let url = server.to_str().unwrap();
+    git(
+        tmp.path(),
+        &["init", "--bare", "--template=", "-b", "main", "origin.git"],
+    )?;
+    git(tmp.path(), &["init", "--template=", "-b", "main", "client"])?;
+    git(&root, &["config", "user.email", "fetch@test.invalid"])?;
+    git(&root, &["config", "user.name", "Fetch"])?;
+    git(&root, &["commit", "--allow-empty", "-m", "base"])?;
+    git(&root, &["remote", "add", "origin", url])?;
+    git(&root, &["push", "-u", "origin", "main"])?;
+    git(&root, &["commit", "--allow-empty", "-m", "local"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(&root)?)?)?;
+    let fetch = |app: &mut App| -> Result<()> {
+        app.fetch_menu()?;
+        app.choose_menu(0)?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.fetch_running() || app.fetch.refresh_view {
+            ensure!(Instant::now() < deadline, "Fetch timed out");
+            app.tick()?;
+            thread::sleep(Duration::from_millis(15));
+        }
+        ready(app)
+    };
+    app.tab(Tab::Branches);
+    ready(&mut app)?;
+    let has_topic = |app: &App| app.branches.iter().any(|b| b.name() == "origin/topic");
+    assert!(!has_topic(&app));
+    git(&server, &["branch", "topic"])?;
+    fetch(&mut app)?;
+    assert!(has_topic(&app));
+
+    app.tab(Tab::History);
+    ready(&mut app)?;
+    let selected = app.current_oid().context("Expected selected commit")?;
+    assert_eq!(app.log[0].publication, Some(Publication::Local));
+    // Publish from the server side so the client's origin/main stays at the base.
+    git(
+        &server,
+        &["fetch", root.to_str().unwrap(), "main:refs/heads/main"],
+    )?;
+    fetch(&mut app)?;
+    assert_eq!(app.log[0].publication, Some(Publication::Published));
+    assert_eq!(app.current_oid(), Some(selected));
+    Ok(())
 }
 
 #[cfg(test)]
