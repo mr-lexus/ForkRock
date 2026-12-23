@@ -96,7 +96,9 @@ def large_text(lines, edited):
 
 
 def fixture(base, case, full):
-    repo = base / "ORIGIN"
+    # Ratatui emits changed cells only. Use disjoint labels so shared
+    # characters cannot split the markers when the centred title moves.
+    repo = base / "ROOT_TREE"
     repo.mkdir()
     env = environment(base)
     git(repo, env, "init", "-q", "--template=", "-b", "main")
@@ -343,10 +345,10 @@ def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes, re
             term.press(b"j\r", b"outside.txt")
             time.sleep(.35)
             for i in range(switches):
-                title = b"SIBL" if i % 2 else b"ORIG"
+                title = b"SIBL" if i % 2 else b"ROOT"
                 add("switch", term.press(b" W", (title, b"NORMAL")))
                 time.sleep(.15)
-            term.press(b" W", (b"ORIG", b"NORMAL"))
+            term.press(b" W", (b"ROOT", b"NORMAL"))
         if not sizes["lines"] and not sizes["paths_per_group"]:
             # A distinct untracked name makes an external change unambiguous.
             time.sleep(.35)
@@ -367,7 +369,7 @@ def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes, re
             after_scroll = sizes["commits"] - 50 + int(bool(sizes["lines"]))
             add("history-page", term.press(b"2", first))
             time.sleep(.8)
-            add("graph-page", term.press(b"g", (b"Working", first)))
+            add("graph-page", term.press(b"g", (b"graph", first)))
             time.sleep(.8)
             add("graph-scroll", term.press(b"50j", f"change-{after_scroll:06d}".encode()))
             time.sleep(.5)
