@@ -64,10 +64,12 @@ fn version(repo: &Repo) -> Result<String> {
     let mut stamp = repo_version(&repo.root)?;
     for item in [
         "MERGE_HEAD",
+        "ORIG_HEAD",
         "REBASE_HEAD",
         "REVERT_HEAD",
         "CHERRY_PICK_HEAD",
         "rebase-merge/onto",
+        "rebase-merge/orig-head",
         "rebase-merge/head-name",
         "rebase-merge/git-rebase-todo",
         "rebase-apply/next",

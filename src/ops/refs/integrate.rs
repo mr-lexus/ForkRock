@@ -304,6 +304,8 @@ fn resume(root: &Path, action: &str, which: &str, j: &mut Journal) -> Result<()>
         "Unknown sequence"
     );
     ensure!(which != "merge" || action != "skip", "Merge cannot skip");
+    let repo = crate::repository::Repo::discover(root)?;
+    let stamp = conflict::sequence_stamp(&repo)?;
     if action != "abort" {
         safe_remaining(root, which)?;
     }
@@ -322,6 +324,10 @@ fn resume(root: &Path, action: &str, which: &str, j: &mut Journal) -> Result<()>
         }
     }
     j.dirty(root)?;
+    ensure!(
+        repo.unchanged() && stamp == conflict::sequence_stamp(&repo)?,
+        "Operation or files changed while creating the recovery journal. Review again"
+    );
     let flag = format!("--{action}");
     let args = [which, &flag];
     if action == "continue" && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {

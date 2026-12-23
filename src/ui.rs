@@ -7,6 +7,7 @@ use menu::{Action, Menu};
 use selection::{Choices, Composer};
 mod editor;
 mod motion;
+mod resolve;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -223,6 +224,7 @@ struct App {
     previous: Option<Workspace>,
     editor: Option<Editor>,
     confirm: Option<Confirmation>,
+    resolver: Option<resolve::Resolver>,
     areas: Areas,
     drag: Option<u16>,
     last_click: Option<(Instant, u16, u16)>,
@@ -314,6 +316,7 @@ impl App {
             previous: None,
             editor: None,
             confirm: None,
+            resolver: None,
             areas: Areas::default(),
             drag: None,
             last_click: None,
@@ -339,6 +342,9 @@ impl App {
         }
         app.refresh_selection();
         app.populate();
+        if app.resolving() {
+            app.enter_resolver(0, None);
+        }
         Ok(app)
     }
     fn save(&mut self, f: impl FnOnce(&mut Profile)) -> Result<()> {
@@ -462,6 +468,9 @@ impl App {
             self.place.tab = Tab::Worktrees;
         }
         self.populate();
+        if self.resolving() && self.ws.unavailable.is_none() {
+            self.enter_resolver(0, None);
+        }
         Ok(())
     }
     fn tab(&mut self, tab: Tab) {
@@ -823,6 +832,8 @@ impl App {
                     self.dirty = true;
                 }
                 Update::Active(Ok((status, trees))) => {
+                    let recovered = self.ws.unavailable.is_some();
+                    let had_conflicts = self.ws.status.changes.iter().any(resolve::unmerged);
                     let head = self.ws.status.oid != status.oid;
                     let changed = self.ws.status != status;
                     let list = self.ws.members != trees;
@@ -860,6 +871,15 @@ impl App {
                             self.soon();
                         } else if head && self.place.tab == Tab::History {
                             self.populate()
+                        }
+                        if self.resolver.is_none()
+                            && self.confirm.is_none()
+                            && self.editor.is_none()
+                            && ((recovered && self.resolving())
+                                || (!had_conflicts
+                                    && self.ws.status.changes.iter().any(resolve::unmerged)))
+                        {
+                            self.enter_resolver(0, None);
                         }
                         self.dirty = true;
                     }
@@ -979,6 +999,10 @@ impl App {
     }
 
     fn begin_commit(&mut self) {
+        if self.resolving() {
+            self.enter_resolver(0, None);
+            return;
+        }
         if self.place.tab != Tab::Changes {
             self.tab(Tab::Changes);
         }
@@ -1370,6 +1394,9 @@ impl App {
     }
     fn confirmed(&mut self, screen: &mut Screen) -> Result<()> {
         let confirmation = self.confirm.take().context("No action")?;
+        if self.resolver.is_some() {
+            return self.confirmed_resolution(screen, confirmation);
+        }
         self.ws.validate()?;
         let args = confirmation.args;
         ensure!(
@@ -1785,6 +1812,16 @@ impl App {
             }
             return Ok(());
         }
+        if self.resolver.is_some() {
+            if ctrl && k.code == Char('c') {
+                self.quit = true;
+                return Ok(());
+            }
+            if !ctrl && k.kind == KeyEventKind::Press {
+                self.resolution_key(k.code)?;
+            }
+            return Ok(());
+        }
         if self.menu.is_some() {
             return self.menu_key(k);
         }
@@ -2032,6 +2069,9 @@ impl App {
 
     fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
         use MouseEventKind::*;
+        if self.resolver.is_some() && self.confirm.is_none() {
+            return self.resolution_mouse(m);
+        }
         if self.busy.as_ref().is_some_and(|j| j.write) {
             return Ok(());
         }
