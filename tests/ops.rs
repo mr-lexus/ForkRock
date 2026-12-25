@@ -78,6 +78,158 @@ fn initial(root: &Path) {
 }
 
 #[test]
+fn discard_all_backups_preserve_index_disk_and_neighbour() {
+    isolated(
+        "discard_all_backups_preserve_index_disk_and_neighbour",
+        |r| {
+            initial(r);
+            git(r, &["worktree", "add", "--detach", "../peer", "HEAD"]);
+            write(r, "../peer/one", "peer\n");
+            fs::create_dir_all(r.join(".git/info")).unwrap();
+            write(r, ".git/info/exclude", "ignored\n");
+            write(r, "ignored", "private\n");
+            write(r, "one", "staged\n");
+            write(r, "new [1]", "added\n");
+            git(r, &["add", "one", "new [1]"]);
+            git(r, &["mv", "side", "moved"]);
+            write(r, "one", "on disk\n");
+            fs::remove_file(r.join("two")).unwrap();
+            write(r, "extra", "untracked\n");
+            let index = fs::read(r.join(".git/index")).unwrap();
+            let a = forkrock::ops::prepare_discard_all(r, false).unwrap().args;
+            let prompt = preview(r, &a).unwrap();
+            assert!(prompt.contains("Restore HEAD  \"one\""));
+            assert!(prompt.contains("Remove added  \"new [1]\""));
+            assert!(!prompt.contains("extra") && !prompt.contains("ignored"));
+            let report = execute(r, &a).unwrap();
+            for path in ["one", "two", "side"] {
+                assert_eq!(fs::read(r.join(path)).unwrap(), b"old\n");
+            }
+            assert!(!r.join("moved").exists() && !r.join("new [1]").exists());
+            assert_eq!(git(r, &["status", "--short"]), "?? extra");
+            assert_eq!(fs::read(r.join("extra")).unwrap(), b"untracked\n");
+            let id = report
+                .lines()
+                .find_map(|s| s.strip_prefix("Recovery copy "))
+                .unwrap();
+            op(r, &["extract", id, "../restore"]);
+            let saved = r.join("../restore");
+            assert_eq!(fs::read(saved.join("0000-index")).unwrap(), index);
+            let files = fs::read_dir(&saved)
+                .unwrap()
+                .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                .collect::<Vec<_>>();
+            assert!(files.iter().any(|b| b == b"staged\n"));
+            assert!(files.iter().any(|b| b == b"on disk\n"));
+            assert!(
+                files
+                    .iter()
+                    .all(|b| b != b"untracked\n" && b != b"private\n")
+            );
+
+            write(r, "two", "working\n");
+            let a = forkrock::ops::prepare_discard_all(r, true).unwrap().args;
+            assert!(
+                preview(r, &a)
+                    .unwrap()
+                    .contains("Remove untracked  \"extra\"")
+            );
+            let report = execute(r, &a).unwrap();
+            assert_eq!(git(r, &["status", "--short"]), "");
+            assert!(!r.join("extra").exists());
+            assert_eq!(fs::read(r.join("ignored")).unwrap(), b"private\n");
+            assert_eq!(fs::read(r.join("../peer/one")).unwrap(), b"peer\n");
+            let id = report
+                .lines()
+                .find_map(|s| s.strip_prefix("Recovery copy "))
+                .unwrap();
+            op(r, &["extract", id, "../restore-extra"]);
+            let extra = fs::read_dir(r.join("../restore-extra"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| fs::read(path).unwrap() == b"untracked\n")
+                .unwrap();
+            fs::copy(extra, r.join("extra")).unwrap();
+            assert_eq!(fs::read(r.join("extra")).unwrap(), b"untracked\n");
+        },
+    );
+}
+
+#[test]
+fn discard_all_stale_and_backup_errors_stop_before_writing() {
+    isolated(
+        "discard_all_stale_and_backup_errors_stop_before_writing",
+        |r| {
+            initial(r);
+            write(r, "one", "v1\n");
+            let a = forkrock::ops::prepare_discard_all(r, true).unwrap().args;
+            write(r, "one", "v2\n");
+            assert!(preview(r, &a).is_err());
+            assert!(execute(r, &a).is_err());
+            assert_eq!(fs::read(r.join("one")).unwrap(), b"v2\n");
+            let a = forkrock::ops::prepare_discard_all(r, true).unwrap().args;
+            write(r, "extra", "added after review\n");
+            assert!(execute(r, &a).is_err());
+            let a = forkrock::ops::prepare_discard_all(r, true).unwrap().args;
+            git(r, &["add", "one"]);
+            assert!(execute(r, &a).is_err());
+            let a = forkrock::ops::prepare_discard_all(r, true).unwrap().args;
+            let index = fs::read(r.join(".git/index")).unwrap();
+            write(r, ".git/index.lock", "another process");
+            assert!(execute(r, &a).is_err());
+            assert_eq!(
+                fs::read(r.join(".git/index.lock")).unwrap(),
+                b"another process"
+            );
+            fs::remove_file(r.join(".git/index.lock")).unwrap();
+            let store = forkrock::state_dir().unwrap().join("operations");
+            fs::rename(&store, store.with_file_name("previous")).unwrap();
+            fs::write(store, "cannot create backup here").unwrap();
+            assert!(execute(r, &a).is_err());
+            assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+            assert_eq!(fs::read(r.join("one")).unwrap(), b"v2\n");
+            assert_eq!(fs::read(r.join("extra")).unwrap(), b"added after review\n");
+        },
+    );
+}
+
+#[test]
+fn discard_all_unborn_and_untracked_collisions() {
+    isolated("discard_all_unborn_and_untracked_collisions", |r| {
+        write(r, "extra", "new\n");
+        assert!(forkrock::ops::prepare_discard_all(r, false).is_err());
+        execute(
+            r,
+            &forkrock::ops::prepare_discard_all(r, true).unwrap().args,
+        )
+        .unwrap();
+        assert!(!r.join("extra").exists() && !r.join(".git/index").exists());
+        write(r, "first", "file\n");
+        git(r, &["add", "first"]);
+        execute(
+            r,
+            &forkrock::ops::prepare_discard_all(r, false).unwrap().args,
+        )
+        .unwrap();
+        assert!(!r.join("first").exists());
+        assert_eq!(git(r, &["ls-files"]), "");
+        initial(r);
+        git(r, &["rm", "--cached", "one"]);
+        write(r, "one", "untracked\n");
+        assert!(forkrock::ops::prepare_discard_all(r, false).is_err());
+        fs::create_dir_all(r.join(".git/info")).unwrap();
+        write(r, ".git/info/exclude", "one\n");
+        assert!(forkrock::ops::prepare_discard_all(r, true).is_err());
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"untracked\n");
+        write(r, ".git/info/exclude", "");
+        let plan = forkrock::ops::prepare_discard_all(r, true).unwrap();
+        assert!(plan.files[0].contains("Replace untracked with HEAD"));
+        execute(r, &plan.args).unwrap();
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"old\n");
+    });
+}
+
+#[test]
 fn literal_paths_first_commit_and_lock() {
     isolated("literal_paths_first_commit_and_lock", |r| {
         write(r, "[id].tsx", "selected\n");

@@ -6,6 +6,7 @@ use navigation::{Nav, Pending};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
+    Integrate(&'static str),
     RememberBase,
     Overview,
     Outgoing,
@@ -66,6 +67,12 @@ impl App {
         self.preview = Preview::from(&title, &c.summary);
         self.place.comparison = Some(c);
         match side {
+            View::Integrate(op)
+                if self.editor.is_none() && self.menu.is_none() && self.confirm.is_none() =>
+            {
+                self.compare_action(Compare::Integrate(op))?
+            }
+            View::Integrate(_) => self.notice = "Review the comparison to integrate".into(),
             View::Incoming => self.compare_action(Compare::Other)?,
             View::Outgoing => self.compare_action(Compare::Local)?,
             View::RememberBase | View::Overview => {}

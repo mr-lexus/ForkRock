@@ -76,6 +76,37 @@ impl Layer {
         }
         Ok(())
     }
+
+    // A new file has one all-additions hunk. Use Git's canonical blob, keeping
+    // its mode, line endings and any missing final newline in the private index.
+    fn select_new_lines(&self, root: &Path, path: &str, target: &Index) -> Result<()> {
+        let rows = self
+            .hunks
+            .get(&0)
+            .context("Expected the first hunk of a new file")?;
+        ensure!(self.hunks.len() == 1, "New file changed. Refresh the diff");
+        let blob = target.blob(root, path)?;
+        ensure!(
+            !blob.contains(&0) && std::str::from_utf8(&blob).is_ok(),
+            "Select the entire binary or non-UTF-8 file"
+        );
+        let lines: Vec<_> = blob.split_inclusive(|&b| b == b'\n').collect();
+        let mut selected = vec![rows.is_empty(); lines.len()];
+        for &(lo, hi) in rows {
+            ensure!(
+                lo <= hi && hi < lines.len(),
+                "New file changed. Refresh the diff"
+            );
+            selected[lo..=hi].fill(true);
+        }
+        let mut data = Vec::new();
+        for (line, include) in lines.into_iter().zip(selected) {
+            if include {
+                data.extend_from_slice(line);
+            }
+        }
+        changes::put(target, root, path, &data)
+    }
 }
 
 #[derive(Default)]
@@ -83,6 +114,7 @@ struct FilePick {
     staged: Layer,
     disk: Layer,
     has_staged: bool,
+    new_file: bool,
 }
 
 fn group(status: &Status, picks: &[Pick]) -> Result<BTreeMap<String, FilePick>> {
@@ -90,6 +122,7 @@ fn group(status: &Status, picks: &[Pick]) -> Result<BTreeMap<String, FilePick>> 
     let mut staged = BTreeSet::new();
     let mut disk = BTreeSet::new();
     let mut renames = BTreeMap::new();
+    let mut created = BTreeSet::new();
     for change in &status.changes {
         let path = absolute(&change.path)?;
         if change.staged() {
@@ -97,6 +130,9 @@ fn group(status: &Status, picks: &[Pick]) -> Result<BTreeMap<String, FilePick>> 
         }
         if change.unstaged() || change.xy == "??" {
             disk.insert(path);
+        }
+        if change.xy.starts_with('A') || matches!(change.xy.as_str(), "??" | ".A") {
+            created.insert((path, change.staged()));
         }
         if let Some(old) = &change.old {
             let staged_rename = change.xy.starts_with('R');
@@ -137,6 +173,7 @@ fn group(status: &Status, picks: &[Pick]) -> Result<BTreeMap<String, FilePick>> 
     }
     for (path, file) in &mut files {
         file.has_staged = staged.contains(path.as_str());
+        file.new_file = created.contains(&(path.as_str(), file.has_staged));
     }
     Ok(files)
 }
@@ -215,6 +252,23 @@ fn prepare_files(
     let mut add = Vec::new();
     let mut restore = Vec::new();
     for (path, file) in files {
+        if file.new_file && !file.has_staged && !file.disk.hunks.is_empty() {
+            // Only selected rows of an untracked file should reach the index.
+            changes::check_conversion(root, path)?;
+            candidate.batch(root, &["add"], [path.as_str()])?;
+            file.disk.select_new_lines(root, path, candidate)?;
+            restore.push(path.as_str());
+            continue;
+        }
+        if file.new_file && !file.staged.hunks.is_empty() {
+            ensure!(
+                !file.disk.any(),
+                "Select only staged lines or the entire new file"
+            );
+            changes::check_conversion(root, path)?;
+            restore.push(path.as_str());
+            continue;
+        }
         if file.disk.whole {
             add.push(path.as_str());
         }
@@ -227,6 +281,11 @@ fn prepare_files(
     let tree = candidate.tree(root)?;
     selected.batch(root, &["restore", "--source", &tree, "--staged"], restore)?;
     for (path, file) in files {
+        if file.new_file && !file.staged.hunks.is_empty() {
+            // Keep the entire originally staged blob as the staged remainder.
+            file.staged.select_new_lines(root, path, selected)?;
+            continue;
+        }
         if file.has_staged && !file.staged.whole {
             file.staged.apply_hunks(root, path, true, selected)?;
             if file.disk.any() {

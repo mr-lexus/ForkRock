@@ -111,13 +111,26 @@ impl Index {
         if original.as_ref() == Some(&data) {
             return Ok(());
         }
+        j.save("next-index", &data)?;
+        Self::with_index_lock(root, original, expected, Some(&data), before_install)?;
+        j.log("index verified")
+    }
+
+    // Worktree-only changes need the same stale-index guard, even when there
+    // is no replacement index to install (including an unborn repository).
+    pub fn with_index_lock(
+        root: &Path,
+        original: &Option<Vec<u8>>,
+        expected: &Option<String>,
+        data: Option<&[u8]>,
+        before_install: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let index = gitpath(root, "index")?;
         let lock = index.with_file_name("index.lock");
         ensure!(
             index.file_name().and_then(|n| n.to_str()) == Some("index"),
             "Unexpected Git index path"
         );
-        j.save("next-index", &data)?;
         let mut f =
             File::create_new(&lock).context("Index busy. Never delete an unfamiliar index.lock")?;
         let result = (|| -> Result<()> {
@@ -125,10 +138,14 @@ impl Index {
                 head(root)? == *expected && journal::read_index(root)? == *original,
                 "HEAD or index changed, reselect changes"
             );
+            let Some(data) = data else {
+                drop(f);
+                return before_install();
+            };
             if original.is_some() {
                 f.set_permissions(fs::metadata(&index)?.permissions())?;
             }
-            f.write_all(&data)?;
+            f.write_all(data)?;
             f.sync_all()?;
             drop(f);
             ensure!(
@@ -139,15 +156,16 @@ impl Index {
             fs::rename(&lock, &index).context("Cannot install Git index")?;
             Ok(())
         })();
-        if result.is_err() {
+        if result.is_err() || data.is_none() {
             fs::remove_file(lock).context("Could not release our index.lock")?;
         }
         result?;
         ensure!(
-            journal::read_index(root)?.as_deref() == Some(&data) && head(root)? == *expected,
+            journal::read_index(root)?.as_deref() == data.or(original.as_deref())
+                && head(root)? == *expected,
             "Index or HEAD changed after write"
         );
-        j.log("index verified")
+        Ok(())
     }
 }
 
@@ -158,7 +176,7 @@ fn check_file(root: &Path, path: &str) -> Result<()> {
     }
     Ok(())
 }
-fn check_text(root: &Path, path: &str) -> Result<()> {
+pub(super) fn check_conversion(root: &Path, path: &str) -> Result<()> {
     check_file(root, path)?;
     let attrs = paths(
         root,
@@ -181,6 +199,10 @@ fn check_text(root: &Path, path: &str) -> Result<()> {
                 .all(|a| matches!(a[2].as_str(), "unspecified" | "unset")),
         "Custom content conversion: select the entire file"
     );
+    Ok(())
+}
+fn check_text(root: &Path, path: &str) -> Result<()> {
+    check_conversion(root, path)?;
     let entry = bytes(root, &["ls-files", "-s", "-z", "--", path])?;
     ensure!(
         (entry.starts_with(b"100644 ") || entry.starts_with(b"100755 "))
@@ -272,33 +294,73 @@ pub(super) fn patch_ranges(
     let (old, new) = (number(header[1])?, number(header[2])?);
     let mut body = Vec::new();
     let (mut removed, mut added, mut context) = (0, 0, 0);
-    let mut skipped = false;
-    for (i, &line) in lines[h + 1..end].iter().enumerate() {
-        if line[0] == b'\\' {
-            if !skipped {
-                body.extend(line);
-            }
+    let rows = &lines[h + 1..end];
+    let mut picked = vec![false; rows.len()];
+    for &(lo, hi) in ranges {
+        picked[lo..=hi].fill(true);
+    }
+    // Git lists all removals before the additions. Pair them by position
+    // before retaining context so replacing only a in [a,b] yields [A,b].
+    // The original indices still identify independently selectable +/- rows.
+    let inserted = if reverse { b'-' } else { b'+' };
+    let mut end_of_file = false;
+    let mut emit = |i: usize| -> Result<()> {
+        let line = rows[i];
+        let sign = match line[0] {
+            b' ' => b' ',
+            b'+' | b'-' if picked[i] => line[0],
+            b'+' | b'-' if line[0] != inserted => b' ',
+            b'+' | b'-' => return Ok(()),
+            _ => bail!("Unexpected diff record"),
+        };
+        match sign {
+            b'+' => added += 1,
+            b'-' => removed += 1,
+            _ => context += 1,
+        }
+        let marker = rows.get(i + 1).filter(|r| r.starts_with(b"\\"));
+        if sign == b' ' || sign == inserted {
+            ensure!(
+                !end_of_file,
+                "Select both sides of the change to the final newline"
+            );
+            end_of_file = marker.is_some();
+        }
+        body.push(sign);
+        body.extend(&line[1..]);
+        if let Some(marker) = marker {
+            body.extend(*marker);
+        }
+        Ok(())
+    };
+    let mut i = 0;
+    while i < rows.len() {
+        if rows[i].starts_with(b" ") {
+            emit(i)?;
+            i += 1;
             continue;
         }
-        let selected = ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&i));
-        skipped = false;
-        match line[0] {
-            b'+' if selected => added += 1,
-            b'-' if selected => removed += 1,
-            b' ' => context += 1,
-            b'+' | b'-' if (line[0] == b'+') == reverse => {
-                context += 1;
-                body.push(b' ');
-                body.extend(&line[1..]);
-                continue;
-            }
-            b'+' | b'-' => {
-                skipped = true;
-                continue;
-            }
-            _ => bail!("Unexpected diff record"),
+        if rows[i].starts_with(b"\\") {
+            i += 1;
+            continue;
         }
-        body.extend(line);
+        let mut sides = [Vec::new(), Vec::new()];
+        while i < rows.len() && !rows[i].starts_with(b" ") {
+            match rows[i][0] {
+                b'-' => sides[0].push(i),
+                b'+' => sides[1].push(i),
+                b'\\' => (),
+                _ => bail!("Unexpected diff record"),
+            }
+            i += 1;
+        }
+        for n in 0..sides[0].len().max(sides[1].len()) {
+            for side in &sides {
+                if let Some(&j) = side.get(n) {
+                    emit(j)?;
+                }
+            }
+        }
     }
     ensure!(removed + added > 0, "No changes in selected rows");
     result.extend(

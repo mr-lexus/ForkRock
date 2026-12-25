@@ -41,7 +41,15 @@ const ACTIONS: &[(&str, &str)] = &[
     ("projects", "Open project list"),
     ("open ", "Project name, path or number"),
     ("project ", "Project tools"),
+    ("project clone ", "URL ABSOLUTE_NEW_PATH · trusted source"),
+    ("project open-with ", "PROGRAM [ARGS...] · open project"),
     ("wt-add ", "DEST BASE [BRANCH]"),
+    ("remote-add ", "NAME URL"),
+    ("remote-rename ", "OLD NEW"),
+    ("remote-remove ", "NAME"),
+    ("remote-url ", "NAME URL"),
+    ("project init ", "ABSOLUTE_NEW_PATH"),
+    ("project add ", "LOCAL_PATH"),
     ("wt-lock ", "PATH"),
     ("wt-move ", "PATH DEST"),
     ("wt-remove ", "PATH"),
@@ -82,6 +90,17 @@ const ACTIONS: &[(&str, &str)] = &[
 ];
 
 impl Editor {
+    pub(super) fn command_hint(&self) -> Option<&'static str> {
+        if self.mode != Mode::Command {
+            return None;
+        }
+        ACTIONS
+            .iter()
+            .filter(|(cmd, _)| cmd.ends_with(' ') && self.text.starts_with(cmd))
+            .max_by_key(|(cmd, _)| cmd.len())
+            .map(|(_, hint)| *hint)
+    }
+
     pub(super) fn choices(&self) -> Vec<(&'static str, &'static str)> {
         if self.mode != Mode::Command || self.text.contains(char::is_whitespace) {
             return Vec::new();
@@ -94,6 +113,7 @@ impl Editor {
     }
 
     pub(super) fn complete(&mut self) {
+        self.select_all = false;
         if let Some((cmd, _)) = self.choices().get(self.choice) {
             self.text = cmd.to_string();
             self.cursor = self.text.len();
@@ -104,6 +124,10 @@ impl Editor {
 
 impl Editor {
     pub(super) fn insert(&mut self, s: &str) {
+        if std::mem::take(&mut self.select_all) {
+            self.text.clear();
+            self.cursor = 0;
+        }
         self.text.insert_str(self.cursor, s);
         self.cursor += s.len();
     }
@@ -149,7 +173,15 @@ impl Editor {
     }
     pub(super) fn edit(&mut self, code: KeyCode, ctrl: bool) {
         use KeyCode::*;
+        if self.select_all && matches!(code, Delete | Backspace) {
+            self.insert("");
+            return;
+        }
+        if !matches!(code, Char(_)) || ctrl {
+            self.select_all = false;
+        }
         match code {
+            Char('a') if ctrl => self.select_all = true,
             Home => self.cursor = self.line_start(),
             End => self.cursor = self.line_end(),
             Left => self.cursor = self.left(),

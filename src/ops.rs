@@ -11,12 +11,15 @@ use tempfile::{NamedTempFile, TempDir};
 
 mod changes;
 pub mod conflict;
+mod discard_all;
 mod journal;
 mod refs;
 mod selection;
 mod series;
+pub use discard_all::{DiscardPlan, prepare_discard_all};
 use journal::Journal;
 pub use refs::network::FetchSource;
+pub(crate) use refs::network::validate as validate_remote;
 pub use selection::{CommitPlan, Pick, prepare_commit};
 
 pub fn help() -> &'static str {
@@ -267,7 +270,7 @@ fn validate(op: &str, a: &[String]) -> Result<()> {
         "stage-lines" | "unstage-lines" => (4, 4),
         "stage-hunk" | "unstage-hunk" | "discard-hunk" | "compare" | "wt-move"
         | "branch-rename" | "track" | "remote-add" | "remote-url" | "remote-rename" | "resolve"
-        | "reset" | "stash-branch" | "extract" => (2, 2),
+        | "reset" | "stash-branch" | "extract" | "discard-all" => (2, 2),
         "why" | "ignore" | "discard" | "commit" | "amend" | "groups" | "groups-retry" | "undo"
         | "switch" | "detach" | "branch-delete" | "wt-remove" | "wt-repair" | "wt-unlock"
         | "tag-delete" | "remote-remove" | "ff" | "merge" | "squash" | "rebase" | "continue"
@@ -300,6 +303,7 @@ pub fn preview(root: &Path, args: &[String]) -> Result<String> {
     validate(op, a)?;
     let state = repo_version(&root)?;
     let detail = match op {
+        "discard-all" => discard_all::preview(&root, a)?,
         "commit" | "amend" => {
             let mut opts = vec![
                 "diff",
@@ -334,6 +338,9 @@ pub fn preview(root: &Path, args: &[String]) -> Result<String> {
         state == repo_version(&root)?,
         "Git state changed during preview"
     );
+    if op == "discard-all" {
+        return Ok(format!("{detail}\n\n{state}"));
+    }
     Ok(format!("{op} · {state}\n{detail}"))
 }
 
@@ -356,6 +363,7 @@ pub fn execute(root: &Path, args: &[String]) -> Result<String> {
     }
     let mut journal = Journal::begin(&root, op)?;
     let result = match op {
+        "discard-all" => discard_all::execute(&root, a, &mut journal),
         "stage" | "stage-ignored" | "unstage" | "stage-hunk" | "unstage-hunk" | "stage-lines"
         | "unstage-lines" | "discard" | "discard-hunk" | "ignore" => {
             changes::edit(&root, op, a, &mut journal)

@@ -98,7 +98,7 @@ class Pane:
 
     def split(self, percent):
         col = self.cols * percent // 100
-        self.wait(f"divider {percent}% at column {col + 1}", lambda rows: rows[2][col - 1:col + 1] == "┐┌")
+        self.wait(f"divider {percent}% at column {col + 1}", lambda rows: rows[3][col - 1:col + 1] == "┐┌")
 
     def locate(self, label, y=None):
         rows = [(i, "".join(row)) for i, row in enumerate(self.grid, 1) if y is None or i == y]
@@ -118,18 +118,18 @@ class Pane:
 def bisect_navigation(pane):
     """Keep regression search accessible without making it a primary tab."""
     pane.contains("alpha.txt", "disk-change", "Actions")
-    tabs = "".join(pane.grid[1])
+    tabs = "".join(pane.grid[2])
     require(all(label in tabs for label in ("1 Changes", "2 History", "3 Worktrees"))
             and "Bisect" not in tabs and "4 " not in tabs, f"Unexpected tab strip: {tabs}")
     item = "Find a regression · Bisect"
     screen = ("Bisect", "good", "bad", "skip", "cleanup", "Back")
-    pane.click("Actions", 2)
+    pane.click("Actions", 3)
     pane.contains("Type to filter", item)
     _, y = pane.locate(item)
     require("4" in pane.grid[y - 1], "Missing Bisect shortcut in Actions")
     pane.click(item)
     pane.contains(*screen)
-    pane.click("Back", 2)
+    pane.click("Back", 3)
     pane.contains("For commit", "alpha.txt", "disk-change")
 
     for shortcut in (";", "\x1b[21~"):  # ; or F10
@@ -157,6 +157,26 @@ def exercise(pane, state):
     require(all(pane.modes.get(mode) for mode in ("1049", "1006", "1004", "2004")),
             "Missing alternate screen, SGR mouse, focus or paste mode")
     pane.split(38)
+    pane.click("Repository", 1)
+    pane.contains("New worktree", "Repository settings", "Fetch")
+    pane.send("\x1b[C")
+    pane.contains("Merge into current", "Discard all changes")
+    pane.send("\x1b")
+    pane.wait("close menu", lambda rows: "Type to filter" not in "\n".join(rows))
+    pane.send("\x1b[20~")
+    pane.contains("Clone repository", "Open repository")
+    pane.send("\x1b")
+    pane.wait("close File", lambda rows: "Type to filter" not in "\n".join(rows))
+    pane.resize(40, 10)
+    pane.contains("Menu ▾")
+    pane.click("Menu ▾", 1)
+    pane.contains("Repository", "View")
+    pane.click("View")
+    pane.contains("Repository list")
+    pane.send("\x1b")
+    pane.wait("close compact menu", lambda rows: "Type to filter" not in "\n".join(rows))
+    pane.resize(132, 35)
+    pane.split(38)
     for key, expected in ((">", 43), ("<", 38), ("<", 33), ("=", 38)):
         pane.send("\x17" + key)
         pane.split(expected)
@@ -166,7 +186,7 @@ def exercise(pane, state):
     mouse(0, 51, 6)
     mouse(32, 67, 6)
     pane.split(50)
-    mouse(0, 20, 2, release=True)
+    mouse(0, 20, 3, release=True)
     pane.contains("alpha.txt", "disk-change")
     width(50)
     # Cancelling an unfinished drag must restore the last saved ratio.
@@ -179,7 +199,7 @@ def exercise(pane, state):
         else:
             pane.send("\x1b[O" if action == "focus loss" else "\x1b")
         pane.split(50)
-        mouse(0, 20, 2, release=True)
+        mouse(0, 20, 3, release=True)
         if action == "resize":
             pane.resize(132, 35)
             pane.split(50)
@@ -191,37 +211,37 @@ def exercise(pane, state):
 
     # Real SGR mouse events on the tab strip and the Actions menu.
     for tab, label in (("History", "Commits"), ("Worktrees", "Checkouts"), ("Changes", "alpha.txt")):
-        pane.click(tab, 2)
+        pane.click(tab, 3)
         pane.contains(label)
-    pane.click("Branches", 2)
+    pane.click("Branches", 3)
     pane.contains("Current", "develop", "New branch")
     pane.click("develop")
     pane.contains("Compare with current", "refs/heads/develop")
     pane.click("Compare with current")
     pane.contains("Only in main · 1", "Only in develop · 0", "Merge preview")
-    pane.click("Only in main", 3)
+    pane.click("Only in main", 4)
     pane.contains("history-tip", "alpha.txt")
     pane.send("\x0f")
     pane.contains("Only in main · 1", "Only in develop · 0")
-    pane.click("Changes", 2)
+    pane.click("Changes", 3)
     bisect_navigation(pane)
     pane.split(50)
     pane.send(":mouse\r")
     pane.wait("mouse off", lambda rows: pane.modes.get("1006") is False)
     pane.send("\x17z")
-    pane.wait("full list", lambda rows: "alpha.txt" in rows[3] and "┐┌" not in rows[2])
+    pane.wait("full list", lambda rows: "alpha.txt" in rows[4] and "┐┌" not in rows[3])
     pane.send("\x17z")
     pane.split(50)
     pane.send("\x17l\x17z")
-    pane.wait("full diff", lambda rows: "disk-change" in "\n".join(rows) and "┐┌" not in rows[2])
+    pane.wait("full diff", lambda rows: "disk-change" in "\n".join(rows) and "┐┌" not in rows[3])
     pane.send("\x17z\x17h")
     pane.split(50)
     pane.resize(86, 22)
-    pane.wait("narrow list", lambda rows: "alpha.txt" in rows[3] and "┐┌" not in rows[2])
+    pane.wait("narrow list", lambda rows: "alpha.txt" in rows[4] and "┐┌" not in rows[3])
     pane.send("\x17l")
     pane.contains("disk-change")
     pane.send("\x17h")
-    pane.wait("narrow list restored", lambda rows: "alpha.txt" in rows[3] and "disk-change" not in "\n".join(rows))
+    pane.wait("narrow list restored", lambda rows: "alpha.txt" in rows[4] and "disk-change" not in "\n".join(rows))
     pane.resize(132, 35)
     pane.split(50)
     # Pasted normal-mode keys are data. They cannot stage or exit.
@@ -273,8 +293,36 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
 
     before = snapshot()
     session(repo, env, pane_type, original)
+    other = home / "other-project"
+    run("git", "init", "--template=", "-q", "-b", "main", str(other))
+    (other / "other-file.txt").write_text("another project\n")
+
+    def switch_projects(pane):
+        pane.contains("alpha.txt", "disk-change")
+        for key in ("Y", "y", "Н", "н", "\r", None):
+            pane.send(f":open {other}\r")
+            pane.contains("Open and trust", "Enter/Y Open")
+            pane.send("\x1b[200~Y\r\x1b[201~")
+            pane.send("\x1b")
+            pane.wait("cancel open", lambda rows: "disk-change" in "\n".join(rows)
+                      and "Open and trust" not in "\n".join(rows))
+            pane.send(f":open {other}\r")
+            pane.contains("Open and trust", "Enter/Y Open")
+            if key:
+                pane.send(key)
+            else:
+                pane.click("Enter/Y Open")
+            pane.contains("other-file.txt", "another project")
+            pane.send(f":open {repo}\r")
+            pane.contains("Open and trust")
+            pane.send("\r")
+            pane.contains("alpha.txt", "disk-change")
+        pane.quit()
+
+    session(repo, env, pane_type, switch_projects)
     require(before == snapshot(), "HEAD, index or files changed")
     print("OK termios, exit status, HEAD, index and file")
+    line_commit_smoke(home, env, pane_type)
     commit_smoke(home, env, pane_type)
     commit_smoke(home, env, pane_type, mouse=True)
     resolve_smoke(home, env, pane_type)
@@ -311,6 +359,49 @@ sys.exit(0 if code == 0 else 1)
     finally:
         os.close(slave)
         os.close(master)
+
+
+def line_commit_smoke(home, env, pane_type):
+    repo = home / "partial"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, timeout=15)
+
+    git("init", "--template=", "-q", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    path = repo / "fields.txt"
+    path.write_text("id: 1946a7c\ntitle: Draft\n")
+    git("add", "fields.txt")
+    git("commit", "-qm", "base")
+    path.write_text("id: 42b9031\ntitle: Ready\n")
+    index = repo / ".git/index"
+    before = index.read_bytes()
+
+    def select(pane):
+        pane.contains("1946a7c", "42b9031", "title: Ready")
+        # Clear one side by clicking its line number, the other with p.
+        _, y = pane.locate("-title: Draft")
+        pane.click("2 -title: Draft", y)
+        pane.wait("one removal excluded", lambda rows: "[ ]" in rows[y - 1])
+        pane.send("jjp")
+        _, added = pane.locate("+title: Ready")
+        pane.wait("one addition excluded", lambda rows: "[ ]" in rows[added - 1])
+        require(index.read_bytes() == before, "Line checkboxes modified the index")
+        pane.send("c")
+        pane.contains("Commit (1)", "1946a7c", "42b9031")
+        require("title: Ready" not in "".join(map("".join, pane.grid)), "Excluded edit in preview")
+        pane.send("update id\x13")
+        pane.contains("Commit created")
+        pane.quit()
+
+    session(repo, env, pane_type, select)
+    expected = b"id: 42b9031\ntitle: Draft\n"
+    require(git("show", "HEAD:fields.txt") == git("show", ":fields.txt") == expected,
+            "Wrong partial replacement")
+    require(path.read_bytes() == b"id: 42b9031\ntitle: Ready\n", "Lost unselected edit")
+    print("OK mouse and keyboard partial commit, preserved adjacent edit")
 
 
 def commit_smoke(home, env, pane_type, *, mouse=False):
@@ -357,14 +448,14 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
             pane.resize(cols, rows)
             width = cols * 38 // 100 if cols >= 98 else cols
             pane.wait(f"adaptive statuses at {cols}x{rows}", lambda lines:
-                      selected.name in lines[3][:width] and label in lines[3][:width]
-                      and checked in lines[3] and empty in lines[4] and empty in lines[5])
+                      selected.name in lines[4][:width] and label in lines[4][:width]
+                      and checked in lines[4] and empty in lines[5] and empty in lines[6])
         pane.resize(132, 35)
         pane.contains("For commit", "first-disk-edit")
         pane.send(":icons plain\r")
-        pane.wait("plain markers", lambda lines: "[x]" in lines[3] and "[ ]" in lines[4])
+        pane.wait("plain markers", lambda lines: "[x]" in lines[4] and "[ ]" in lines[5])
         pane.send(":icons nerd\r")
-        pane.wait("Nerd Font markers", lambda lines: checked in lines[3] and empty in lines[4])
+        pane.wait("Nerd Font markers", lambda lines: checked in lines[4] and empty in lines[5])
         for key, command, title in (("\x1bOQ", "repos", "Repositories"),
                                     ("\x1bOR", "branches", "Branches"),
                                     ("\x1bOS", "sync", "Sync · main")):
@@ -374,15 +465,15 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
                 pane.send("\x1b")
                 pane.wait(f"close {command}", lambda lines: "Type to filter" not in "\n".join(lines))
 
-        pane.click(checked, 4)
+        pane.click(checked, 5)
         pane.contains("0/3")
-        pane.click("For commit", 3)
+        pane.click("For commit", 4)
         pane.wait("Git index shows only the existing staged file", lambda lines:
-                  "Git index" in lines[2] and "1/3" in lines[2] and checked in lines[4])
-        pane.click("Git index", 3)
+                  "Git index" in lines[3] and "1/3" in lines[3] and checked in lines[5])
+        pane.click("Git index", 4)
         pane.contains("For commit", "0/3")
         pane.send("x")
-        pane.wait("restore private choice", lambda lines: "1/3" in lines[2] and checked in lines[3])
+        pane.wait("restore private choice", lambda lines: "1/3" in lines[3] and checked in lines[4])
         require(index.read_bytes() == before, "Changing selection mode rewrote the Git index")
 
         pane.send("c")
@@ -411,11 +502,11 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
         pane.click("Enable automatic Fetch")
         pane.contains("Allow automatic Fetch", "every 5 minutes")
         pane.send("\x1b")
-        pane.contains("For commit", "Fetch F5", "↑0 ↓0")
-        pane.click("Fetch F5", 1)
+        pane.contains("For commit", "Fetch origin", "↑0 ↓0")
+        pane.click("Fetch origin", 2)
         pane.contains("Fetch once", "Enable automatic Fetch")
         pane.click("Fetch once")
-        pane.contains("Fetched origin", "Fetch F5 · now", "↑0 ↓0")
+        pane.contains("Fetched origin", "Last fetch · now", "↑0 ↓0")
         require(index.read_bytes() == before and git("rev-parse", "HEAD") == head,
                 "Fetch changed the checkout")
         # Releasing the divider on the commit button must finish only the drag.
@@ -425,16 +516,23 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
         x, y = pane.locate("Commit to main")
         pane.send(f"\x1b[<0;{x};{y}m")
         pane.contains("NORMAL", "first-disk-edit")
-        pane.click(checked, 5)
-        pane.wait("unchecked disk edit", lambda lines: "1/4" in lines[2] and
-                  skipped.name in lines[4] and empty in lines[4] and checked in lines[3])
+        pane.click(checked, 6)
+        pane.wait("unchecked disk edit", lambda lines: "1/4" in lines[3] and
+                  skipped.name in lines[5] and empty in lines[5] and checked in lines[4])
         require(index.read_bytes() == before, "Mouse selection changed the index")
         pane.click("Summary")
         pane.contains("Commit message", "Commit (1)", "Remaining staged (1)", "first-disk-edit")
         pane.send("commit by mouse")
         pane.contains("commit by mouse", "Commit to main")
         pane.click("Commit to main", double=True)
-        pane.contains("Commit created", "Push ↑1", "NORMAL")
+        pane.contains("Commit created", "Push origin ↑1 ↓0", "NORMAL")
+        # Fetch via the split button while a local commit is waiting to be pushed.
+        arrow = pane.cols - 1
+        require(pane.grid[1][arrow - 1] == "▾", "Missing Fetch dropdown")
+        pane.send(f"\x1b[<0;{arrow};2M\x1b[<0;{arrow};2m")
+        pane.contains("Fetch once · origin", "Sync options")
+        pane.click("Fetch once · origin")
+        pane.contains("Fetched origin", "Push origin ↑1 ↓0")
         pane.quit()
 
     session(repo, env, pane_type, mouse_commit if mouse else keyboard_commit, trusted=not mouse)

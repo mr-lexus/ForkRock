@@ -1,11 +1,13 @@
 mod branches;
 mod commit_files;
 mod compare;
+mod discard_all;
 mod draw;
 mod explorer;
 use explorer::Panel;
 mod fetch;
 mod menu;
+mod menubar;
 mod navigation;
 mod selection;
 use menu::{Action, Menu};
@@ -127,13 +129,25 @@ struct Row {
 struct Preview {
     title: String,
     lines: Vec<String>,
+    additions: std::sync::OnceLock<Vec<String>>,
 }
 impl Preview {
     fn from(title: &str, text: &str) -> Self {
         Self {
             title: clean(title),
             lines: clean(text).lines().map(str::to_string).collect(),
+            additions: Default::default(),
         }
+    }
+
+    // Keep review anchors, copy and search on the original untracked text.
+    // A display-only hunk gives the same row indices to both diff layouts.
+    fn additions(&self) -> &[String] {
+        self.additions.get_or_init(|| {
+            std::iter::once(format!("@@ -0,0 +1,{} @@ Untracked", self.lines.len() - 1))
+                .chain(self.lines.iter().skip(1).map(|s| format!("+{s}")))
+                .collect()
+        })
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,6 +180,7 @@ impl Mode {
     }
 }
 struct Editor {
+    select_all: bool,
     choice: usize,
     mode: Mode,
     text: String,
@@ -176,6 +191,20 @@ struct Confirmation {
     scroll: u16,
     args: Vec<String>,
     preview: String,
+}
+impl Confirmation {
+    fn opens_project(&self) -> bool {
+        self.args.first().is_some_and(|s| s == "open")
+    }
+
+    fn accepts(&self, key: KeyEvent) -> bool {
+        if key.kind != KeyEventKind::Press || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            return false;
+        }
+        key.code == KeyCode::Char('Y')
+            || self.opens_project()
+                && matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Н' | 'н'))
+    }
 }
 type JobResult = Result<Response>;
 struct Suggestion {
@@ -398,6 +427,11 @@ impl App {
     }
     fn hints(&self) -> &'static str {
         match self.place.tab {
+            Tab::Changes
+                if self.place.focus && !self.choices.index && self.place.layer != Layer::Total =>
+            {
+                "  p line   x hunk   v then x range   c commit   d layer   D split   ]c hunk   s stage   u unstage"
+            }
             Tab::Changes => {
                 "  x pick   X all   m mode   c commit   d layer   v lines   ]c hunk   s stage   u unstage   r reviewed"
             }
@@ -814,6 +848,7 @@ impl App {
         }
     }
     fn soon(&mut self) {
+        self.end_brush();
         self.busy = None;
         self.preview = Preview::default();
         self.deferred = Some(Instant::now() + Duration::from_millis(75));
@@ -982,6 +1017,7 @@ impl App {
             self.prepare_composer();
         }
         self.editor = Some(Editor {
+            select_all: false,
             choice: 0,
             mode,
             cursor: text.len(),
@@ -1200,11 +1236,14 @@ impl App {
             "fetch" if tail.is_empty() => self.fetch_menu()?,
             "icons" => self.set_icons(tail)?,
             "actions" => self.context_menu()?,
-            "project" if tail.starts_with("init ") => self.request(vec![
-                "project".into(),
-                "init".into(),
-                tail[5..].trim().trim_matches(['\'', '"']).to_owned(),
-            ])?,
+            "project" if tail.starts_with("init ") || tail.starts_with("add ") => {
+                let (action, path) = tail.split_once(' ').context("Specify a repository path")?;
+                self.request(vec![
+                    "project".into(),
+                    action.into(),
+                    path.trim().trim_matches(['\'', '"']).to_owned(),
+                ])?
+            }
             "link" if tail.is_empty() => self.page("Browser links", forkrock::links::help()),
             "projects" => self.page("Projects · :open NUMBER", &projects::list()?),
             "open" => {
@@ -1339,6 +1378,7 @@ impl App {
                 self.populate();
             }
             "layout" if tail == "reset" => {
+                self.place.zoom = false;
                 self.set_width(38);
                 self.store_width()?;
             }
@@ -1470,9 +1510,14 @@ impl App {
             args[3] = bad;
         }
         let preview = crate::preview(&self.ws.repo, &args)?;
+        let keys = if args[0] == "open" {
+            "Enter or Y (Н)"
+        } else {
+            "Y"
+        };
         self.confirm = Some(Confirmation {
             message: clean(&format!(
-                "{}\n\n{preview}\n\nConfirm with Y. Esc returns without writing.",
+                "{}\n\n{preview}\n\nConfirm with {keys}. Esc returns without writing.",
                 args[0]
             )),
             args,
@@ -1523,7 +1568,12 @@ impl App {
         } else if args[0] == "project" {
             let result = screen.suspend(|| projects::execute(&repo, &args[1..]));
             self.monitor.refresh();
-            self.page("Project", &result?);
+            let report = result?;
+            if self.editor.is_some() {
+                self.notice = report;
+            } else {
+                self.page("Project", &report);
+            }
             self.after_navigation(&args, true)?;
         } else if args[0] == "ai" {
             self.start_ai(args[1..].to_vec(), confirmation.preview)?;
@@ -1834,7 +1884,7 @@ impl App {
     }
     fn help(&mut self) {
         let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · F7 compare · ; actions · :icons nerd|plain\nx pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: Tab commits/files/diff · Enter open · Ctrl+O back · G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
+            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · F7 compare · F9 or Space m menu · ; actions · :icons nerd|plain\np toggle line · x pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: Tab commits/files/diff · Enter open · Ctrl+O back · G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
             self.ws.repo.root.display(),
             self.ws.repo.common.display(),
             crate::HISTORY_HELP,
@@ -1928,6 +1978,7 @@ impl App {
         }
     }
     fn key(&mut self, screen: &mut Screen, mut k: KeyEvent) -> Result<()> {
+        self.end_brush();
         use KeyCode::*;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if k.kind == KeyEventKind::Release {
@@ -1941,10 +1992,8 @@ impl App {
         }
         if let Some(prompt) = &mut self.confirm {
             match k.code {
-                Char('Y') if k.kind == KeyEventKind::Press && self.areas.prompt.width > 0 => {
-                    self.confirmed(screen)?
-                }
-                Esc | Char('n') => self.confirm = None,
+                _ if prompt.accepts(k) && self.areas.prompt.width > 0 => self.confirmed(screen)?,
+                Esc | Char('n') => return self.action(Action::Cancel),
                 Up | Char('k') => prompt.scroll = prompt.scroll.saturating_sub(1),
                 Down | Char('j') => prompt.scroll = prompt.scroll.saturating_add(1),
                 _ => {}
@@ -1963,6 +2012,14 @@ impl App {
         }
         if self.menu.is_some() {
             return self.menu_key(k);
+        }
+        if k.code == F(9) && k.kind == KeyEventKind::Press {
+            self.activate_tab();
+            return self.open_bar(if self.editor.is_some() {
+                menubar::Section::Edit
+            } else {
+                menubar::Section::File
+            });
         }
         if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
             match k.code {
@@ -2061,6 +2118,7 @@ impl App {
         self.activate_tab();
         if let Some(prefix) = self.prefix.take() {
             match (prefix, k.code) {
+                (' ', Char('m')) => self.open_bar(menubar::Section::File)?,
                 (' ', Char('w')) => self.tab(self::Tab::Worktrees),
                 (' ', Char('W')) => self.switch(
                     self.previous
@@ -2131,6 +2189,9 @@ impl App {
                     self.start_compare(self.place.cmd[1].clone(), compare::View::Overview)?;
                 }
                 Char('r') => {
+                    if self.place.tab == self::Tab::Changes {
+                        self.refresh_line_picks();
+                    }
                     self.populate();
                     self.monitor.refresh()
                 }
@@ -2156,6 +2217,13 @@ impl App {
             F(10) | Char(';') => self.context_menu()?,
             Char('m') if self.place.tab == self::Tab::Changes => self.change_mode(),
             Char('x') if self.place.tab == self::Tab::Changes => self.pick_current()?,
+            Char('p')
+                if self.place.tab == self::Tab::Changes
+                    && self.place.focus
+                    && !self.choices.index =>
+            {
+                self.toggle_line()?
+            }
             Char('X') if self.place.tab == self::Tab::Changes => self.pick_list()?,
             Char('?') => self.help(),
             Char(' ') => self.prefix = Some(' '),
@@ -2246,11 +2314,23 @@ impl App {
             return Ok(());
         }
         let pos = Position::new(m.column, m.row);
+        if m.kind == Down(MouseButton::Left)
+            && self.editor.is_some()
+            && let Some((_, Action::Bar(section))) = self
+                .areas
+                .buttons
+                .iter()
+                .find(|(rect, _)| rect.contains(pos))
+        {
+            return self.open_bar(*section);
+        }
         if matches!(m.kind, Down(MouseButton::Left))
             && self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft)
             && (self.areas.list.contains(pos)
-                || m.row < 2
-                || (m.row == 2 && self.areas.list.width > 0 && m.column <= self.areas.list.right()))
+                || m.row <= self.areas.tabs.y
+                || (m.row == self.areas.tabs.bottom()
+                    && self.areas.list.width > 0
+                    && m.column <= self.areas.list.right()))
         {
             self.save_editor(false)?;
         }
@@ -2262,6 +2342,7 @@ impl App {
                 ScrollDown => self.composer.scroll = self.composer.scroll.saturating_add(3),
                 ScrollUp => self.composer.scroll = self.composer.scroll.saturating_sub(3),
                 Down(MouseButton::Left) if field.contains(Position::new(m.column, m.row)) => {
+                    editor.select_all = false;
                     let line = self.areas.draft_first + (m.row - field.y) as usize;
                     let mut start = 0;
                     for _ in 0..line.min(editor.text.matches('\n').count().max(2)) {
@@ -2311,6 +2392,9 @@ impl App {
             } else if matches!(m.kind, Down(_)) {
                 self.drag = None
             }
+            return Ok(());
+        }
+        if self.line_mouse(m)? {
             return Ok(());
         }
         if self.place.tab == Tab::History && self.history_mouse(m, pos)? {
@@ -2401,6 +2485,7 @@ impl App {
     }
 
     fn interrupt_gesture(&mut self) {
+        self.end_brush();
         // tmux can deliver a delayed resize after returning from an editor.
         // Keep a single tab digit queued for the normal tick.
         self.prefix = None;
@@ -2415,7 +2500,10 @@ impl App {
         match ev {
             Event::Key(k) => self.key(screen, k)?,
             Event::Paste(text) => {
-                if let Some(e) = &mut self.editor {
+                if self.confirm.is_none()
+                    && self.menu.is_none()
+                    && let Some(e) = &mut self.editor
+                {
                     e.choice = 0;
                     e.insert(&clean(&text))
                 }

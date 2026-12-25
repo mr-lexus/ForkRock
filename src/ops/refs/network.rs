@@ -14,7 +14,7 @@ fn remote(name: &str) -> Result<&str> {
     );
     Ok(name)
 }
-fn validate(url: &str) -> Result<&str> {
+pub(crate) fn validate(url: &str) -> Result<&str> {
     no_option(url)?;
     ensure!(
         !url.contains(['?', '#']) && !url.contains("::"),

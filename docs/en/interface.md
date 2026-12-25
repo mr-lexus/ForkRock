@@ -4,7 +4,7 @@
 
 Run `forkrock` inside a repository or pass a directory path. Check the project and its linked worktrees before pressing uppercase `Y` to trust them for this session. Git settings, filters and hooks can run programs with your permissions. Press `Esc` to exit without opening the project.
 
-Click the project name in the top bar or press `F2`. The adjacent controls open the branch switcher (`F3`) and synchronization (`F4`). Type to filter menus. Press `Enter` or click a row to choose an item. `Esc` closes the menu.
+Click the project name in the top bar or press `F2`. Click the branch name or press `F3` to switch branches. Press `F4` for the full sync menu. Type to filter menus. Press `Enter` or click a row to choose an item. `Esc` closes the menu.
 
 ![Changes showing the index, disk and untracked counters and the patch for src/routes.rs](../screenshots/changes.png)
 
@@ -12,9 +12,26 @@ Click the project name in the top bar or press `F2`. The adjacent controls open 
 
 A file with both staged and unstaged edits counts in both layers. The bottom lines show available actions and errors from the last command.
 
+## Main menu
+
+Click a heading or use `F9` or `Space m`. All six headings fit at 72 columns and 18 rows. In smaller panes, click **Menu ▾**. Use `←` and `→` to change sections, `↑` and `↓` to choose an item and `Enter` to run it. Type to filter or press `Esc` to return. `F10` and `;` open contextual actions.
+
+- **File** opens, adds, creates and clones repositories. For a clone, supply a trusted URL without credentials and a new absolute destination. Quote paths containing spaces.
+- **Edit** follows the active pane. While typing, press `F9` to copy, paste or clear text. `Ctrl+A` selects the field contents.
+- **View** changes tabs, diff mode, pane zoom and pane widths. Use the terminal for font size and full screen.
+- **Repository** provides sync, worktrees, external tools and remote settings. **Remove from list** only removes the bookmark.
+- **Branch** manages branches. Choose a target and review the forecast for Merge, Squash or Rebase. **Preview pull request** opens a local comparison. Review the URL before opening PR and Issue forms in a browser.
+- **Help** contains shortcuts, guides and diagnostics.
+
+### Discard changes
+
+Open **Branch → Discard all changes…** and review the paths. This includes staged changes, including newly staged files. **Untracked files** starts unchecked each time. Enable it only if you intend to delete untracked files. Ignored files stay on disk.
+
+Select **Review discard**, check the list and press `Y` to proceed or `Esc` to cancel. ForkRock saves a recovery copy and rechecks the files before changing them. For manual recovery, use `:recovery ID`, extract with `:extract ID DEST` to a new directory and read `journal.txt`.
+
 ## Branches, history and remotes
 
-1. Press `F5` for [Fetch](sync.md). The `↑` and `↓` counters compare the current branch with its upstream. Click a number to see those commits.
+1. For [Fetch](sync.md), press `F5` or choose **Fetch once** from the `▾` menu at the top right. Both work even when the button shows **Push** or **Pull**. The `↑` and `↓` counters compare the current branch with its upstream. Click a number to see those commits.
 2. Open [Branches](branches.md) with `F6`. Select a branch. Press `H` for its history or `C` to compare. `F7` reopens the saved comparison.
 3. In [History](history.md), select a commit, then a file. At 120 columns or more, both lists and the patch are visible together. In a narrow window, press `Enter` to go deeper or `Esc` to go back.
 4. A conflict opens [Resolve](conflicts.md). Press `F4` to return to it. Check the result before applying it, then review the index with `i`.
@@ -73,10 +90,14 @@ See [worktree creation and hunk transfers](operations.md) and [external editor s
 
 1. Open `1 Changes` and press `d` until **Disk** appears. Disk compares the index with the working file. **Index** compares `HEAD` with the index. **Total** compares `HEAD` with the file on disk.
 2. Press `D` to toggle unified and split diffs. For a wide patch, press `Tab` to focus the details, then `Ctrl+W z` to zoom. Narrow panes use unified diffs.
-3. Press `]c` to move to a hunk and `x` to select it. For part of a hunk, first select lines with the mouse or `v` and movement keys. Include both sides of a replacement. Press `x`. In **For commit**, the first fragment replaces the whole-file selection.
+3. In **For commit**, click a changed line's checkbox or line number. Drag along that column to check or clear a range. With the keyboard, use `Tab`, the arrows and `p`. Other checkmarks stay in place. For a replacement, select both the removal `−` and addition `+`. Each side of a split diff is independent.
 4. Repeat for other fragments. Press `c` and review the final patch. In either mode, use `s` on **Disk** to stage or `u` on **Index** to unstage explicitly. Review the operation. Confirm with `Y` or cancel with `Esc`.
 
 Some file conversions, renames and binary changes require a whole-file operation. Keep focus on the list for the entire file. When another client is active, check the current state before retrying a failed write. Press `Ctrl+R` or enter `:recovery`.
+
+Press `]c` to jump to a hunk and `x` to select it. Use `v`, movement keys and `x` for a range. The first hunk or range selected with `x` narrows a whole-file selection. If the file or index changes after selecting lines, refresh with `Ctrl+R` and review the selection again.
+
+In Changes, history and branch comparisons, the bright background highlights changed words and punctuation across replacement blocks. Rewrapping and indentation receive less emphasis. Large blocks retain ordinary line colors. Highlighting preserves the original patch lines.
 
 ## Trace a line
 

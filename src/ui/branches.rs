@@ -109,6 +109,20 @@ fn stashes(repo: &Repo) -> Result<Vec<String>> {
         .collect())
 }
 
+pub(super) fn read_branches(repo: &Repo) -> Result<Vec<Arc<Branch>>> {
+    let text = git_text(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%00%(symref)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:relative)%00%(subject)",
+            "refs/heads/",
+            "refs/remotes/",
+        ],
+    )?;
+    Ok(parse_refs(&text))
+}
+
 impl App {
     pub(super) fn missing_remote(profile: &Profile, reference: &str) -> bool {
         reference.strip_prefix("refs/remotes/").is_some_and(|name| {
@@ -133,10 +147,7 @@ impl App {
         let repo = self.ws.repo.clone();
         // Keep the current row on refresh, but never let a late load retarget a menu action.
         self.job(false, move |_| {
-            let text = git_text(&repo, &["for-each-ref","--sort=-committerdate",
-                "--format=%(refname)%00%(symref)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:relative)%00%(subject)",
-                "refs/heads/", "refs/remotes/"])?;
-            Ok(Response::Branches(parse_refs(&text)))
+            Ok(Response::Branches(read_branches(&repo)?))
         });
     }
 

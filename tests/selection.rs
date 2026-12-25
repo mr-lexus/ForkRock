@@ -205,6 +205,60 @@ fn staged_and_working_changes_are_independent() {
 }
 
 #[test]
+fn adjacent_replacements_keep_their_positions_and_unselected_staging() {
+    isolated(
+        "adjacent_replacements_keep_their_positions_and_unselected_staging",
+        |r| {
+            init(r);
+            fs::write(r.join("side"), "external\n").unwrap();
+            git(r, &["add", "side"]);
+            let disk = "FIRST\nSECOND\nTHIRD\nfourth\nlast\n";
+            fs::write(r.join("file"), disk).unwrap();
+            let line = |i| Pick {
+                hunk: Some(0),
+                lines: Some((i, i)),
+                ..pick("file", false)
+            };
+            let index = fs::read(r.join(".git/index")).unwrap();
+            let plan = prepare_commit(r, Some(&[line(0), line(3), line(2), line(5)])).unwrap();
+            assert_eq!(plan.remaining, ["side"]);
+            assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+            plan.commit(r, "First and third").unwrap();
+            let selected = "FIRST\nsecond\nTHIRD\nfourth\nlast";
+            assert_eq!(git(r, &["show", "HEAD:file"]), selected);
+            assert_eq!(git(r, &["show", ":file"]), selected);
+            assert_eq!(git(r, &["show", ":side"]), "external");
+            assert_eq!(fs::read_to_string(r.join("file")).unwrap(), disk);
+        },
+    )
+}
+
+#[test]
+fn independent_patch_sides_preserve_the_other_lines() {
+    isolated("independent_patch_sides_preserve_the_other_lines", |r| {
+        fs::write(r.join("file"), b"a\nb\nc").unwrap();
+        git(r, &["add", "file"]);
+        git(r, &["commit", "-qm", "base"]);
+        let disk = b"A\nB\nC";
+        fs::write(r.join("file"), disk).unwrap();
+        // The missing-newline marker after -c occupies row 3.
+        let picks = [0, 5, 2, 6].map(|i| Pick {
+            hunk: Some(0),
+            lines: Some((i, i)),
+            ..pick("file", false)
+        });
+        // Appending +C without removing the unterminated c would join them.
+        let error = prepare_commit(r, Some(&picks[3..])).unwrap_err();
+        assert!(error.to_string().contains("final newline"));
+        let plan = prepare_commit(r, Some(&picks)).unwrap();
+        plan.commit(r, "Delete a, add B and replace c").unwrap();
+        let head = forkrock::repository::output(r, &["show", "HEAD:file"]).unwrap();
+        assert_eq!(head, b"b\nB\nC");
+        assert_eq!(fs::read(r.join("file")).unwrap(), disk);
+    })
+}
+
+#[test]
 fn mixed_edits_preserve_unselected_staging_in_same_file() {
     isolated(
         "mixed_edits_preserve_unselected_staging_in_same_file",

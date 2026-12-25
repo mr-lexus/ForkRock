@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Bar(menubar::Section),
+    Main(menubar::Main),
+    Unavailable(&'static str),
     Compare(compare::Compare),
     Branch(branches::BranchAction),
     Tab(Tab),
@@ -12,6 +15,7 @@ pub(super) enum Action {
     History(commit_files::HistoryAction),
     File(&'static str),
     Change(&'static str),
+    ToggleUntracked(bool),
     Pick,
     PickLayer(Layer),
     All,
@@ -28,7 +32,10 @@ pub(super) enum Action {
 }
 
 pub(super) struct Menu {
+    pub section: Option<menubar::Section>,
+    pub first: usize,
     pub title: String,
+    pub dropdown: bool,
     pub items: Vec<(String, Action)>,
     pub query: String,
     pub selected: usize,
@@ -38,7 +45,7 @@ impl Menu {
     pub fn label(&self, n: usize) -> &str {
         &self.items[self.visible[n]].0
     }
-    fn filter(&mut self) {
+    pub(super) fn filter(&mut self) {
         let q = self.query.to_lowercase();
         self.visible = self
             .items
@@ -63,7 +70,10 @@ impl App {
         self.count = 0;
         self.last_click = None;
         self.menu = Some(Menu {
+            section: None,
+            first: 0,
             title: title.into(),
+            dropdown: false,
             query: String::new(),
             selected: 0,
             visible: (0..items.len()).collect(),
@@ -190,6 +200,9 @@ impl App {
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
         self.notice.clear();
         match action {
+            Action::Bar(section) => self.open_bar(section)?,
+            Action::Main(item) => self.main_action(item)?,
+            Action::Unavailable(reason) => self.notice = reason.to_owned(),
             Action::Compare(a) => self.compare_action(a)?,
             Action::Branch(b) => self.branch_action(b)?,
             Action::Tab(t) => self.tab(t),
@@ -200,6 +213,7 @@ impl App {
             Action::History(h) => self.history_action(h)?,
             Action::File(v) => self.file(v)?,
             Action::Change(v) => self.selected_action(v)?,
+            Action::ToggleUntracked(include) => self.discard_options(include),
             Action::Pick => self.pick_current()?,
             Action::PickLayer(layer) => self.pick_layer(layer)?,
             Action::All => self.pick_list()?,
@@ -234,7 +248,9 @@ impl App {
             return Ok(());
         };
         let action = m.items[i].1.clone();
-        self.menu = None;
+        if !matches!(action, Action::Unavailable(_)) {
+            self.menu = None;
+        }
         self.action(action)
     }
     pub(super) fn menu_key(&mut self, k: KeyEvent) -> Result<()> {
@@ -243,13 +259,26 @@ impl App {
             return Ok(());
         };
         match k.code {
-            Esc => self.menu = None,
+            Esc | F(9) => self.menu = None,
+            Left | Right if m.section.is_some() => {
+                let section = m.section.unwrap().adjacent(k.code == Right);
+                self.open_bar(section)?;
+            }
             Up | BackTab => m.move_by(-1),
             Down | Tab => m.move_by(1),
             Home => m.selected = 0,
             End => m.move_by(isize::MAX),
             PageUp => m.move_by(-10),
             PageDown => m.move_by(10),
+            Char(' ')
+                if k.kind == KeyEventKind::Press
+                    && m.visible
+                        .get(m.selected)
+                        .is_some_and(|&i| matches!(m.items[i].1, Action::ToggleUntracked(_))) =>
+            {
+                let n = m.selected;
+                self.choose_menu(n)?;
+            }
             Backspace => {
                 m.query.pop();
                 m.filter();
@@ -273,6 +302,32 @@ impl App {
         };
         let area = self.areas.menu;
         match m.kind {
+            Down(MouseButton::Left) | Moved if menu.section.is_some() && m.row == 0 => {
+                let hit = self
+                    .areas
+                    .buttons
+                    .iter()
+                    .find_map(|(rect, action)| match action {
+                        Action::Bar(section) if rect.contains(Position::new(m.column, m.row)) => {
+                            Some(*section)
+                        }
+                        _ => None,
+                    });
+                if let Some(section) = hit
+                    && Some(section) != menu.section
+                    && (m.kind != Moved || section != menubar::Section::Root)
+                {
+                    self.open_bar(section)?;
+                } else if m.kind != Moved {
+                    self.menu = None;
+                }
+            }
+            Moved if menu.section.is_some() && area.contains(Position::new(m.column, m.row)) => {
+                let index = self.areas.menu_first + usize::from(m.row - area.y);
+                if index < menu.visible.len() {
+                    menu.selected = index;
+                }
+            }
             Down(MouseButton::Left) if area.contains(Position::new(m.column, m.row)) => {
                 self.choose_menu(self.areas.menu_first + (m.row - area.y) as usize)?;
             }

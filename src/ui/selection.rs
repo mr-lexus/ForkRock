@@ -3,12 +3,46 @@ use ops::{CommitPlan, Pick};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+mod lines;
+pub(super) use lines::LineMarks;
+#[cfg(test)]
+mod tests;
+
 // The independent selection never calls add/reset. Hunk ordinals may be
 // reused only against the exact diff that was visible at selection time.
 #[derive(Default)]
 struct FileChoice {
-    parts: Vec<Pick>,
-    sources: [Option<String>; 2],
+    // Disk, Index. An absent layer contributes nothing to the commit.
+    layers: [Option<LayerChoice>; 2],
+    stamp: Option<FileStamp>,
+}
+
+#[derive(Default)]
+struct LayerChoice {
+    source: Option<String>,
+    // No mask means the whole layer. Only changed patch rows have checkboxes.
+    rows: Option<Arc<[Option<bool>]>>,
+}
+
+impl FileChoice {
+    fn whole(c: &Change) -> Self {
+        Self {
+            layers: [
+                (c.unstaged() || c.xy == "??").then(LayerChoice::default),
+                c.staged().then(LayerChoice::default),
+            ],
+            stamp: None,
+        }
+    }
+
+    fn complete(&self, c: &Change) -> bool {
+        let full = |i: usize| {
+            self.layers[i]
+                .as_ref()
+                .is_some_and(|layer| layer.rows.is_none())
+        };
+        (!c.staged() || full(1)) && (!(c.unstaged() || c.xy == "??") || full(0))
+    }
 }
 // After "git rm --cached", Git reports both a staged deletion and a new
 // untracked file at the same path. Those are two distinct choices.
@@ -19,7 +53,7 @@ fn key(c: &Change) -> FileKey {
 type Basket = BTreeMap<FileKey, FileChoice>;
 struct Selection {
     picks: Vec<Pick>,
-    sources: Vec<(Change, Layer, String)>,
+    sources: Vec<(Change, Layer, String, Option<FileStamp>)>,
 }
 pub(super) fn include_rename(args: &mut Vec<String>, c: &Change) -> Result<()> {
     if args[0] == "unstage"
@@ -35,6 +69,8 @@ pub(super) struct Choices {
     pub index: bool,
     active: String,
     saved: BTreeMap<String, Basket>,
+    stale: BTreeSet<String>,
+    brush: Option<lines::Brush>,
 }
 
 #[derive(Default)]
@@ -88,13 +124,19 @@ impl App {
                     .changes
                     .iter()
                     .filter(|c| c.unstaged() && !c.staged() && !c.xy.contains('U'))
-                    .map(|c| (key(c), FileChoice::default()))
+                    .map(|c| (key(c), FileChoice::whole(c)))
                     .collect()
             });
         self.choices.active = context;
         // Never reselect something the user removed on a background refresh.
         let paths: BTreeSet<_> = status.changes.iter().map(key).collect();
-        basket.retain(|p, _| paths.contains(p));
+        basket.retain(|p, item| {
+            let present = paths.contains(p);
+            if !present && item.stamp.is_some() {
+                self.choices.stale.insert(self.choices.active.clone());
+            }
+            present
+        });
     }
     pub(super) fn change_mode(&mut self) {
         self.choices.index = !self.choices.index;
@@ -130,7 +172,7 @@ impl App {
         } else {
             match self.choices.saved[&self.choices.active].get(&key(c)) {
                 None => 0,
-                Some(choice) if choice.parts.is_empty() => 2,
+                Some(choice) if choice.complete(c) => 2,
                 Some(_) => 1,
             }
         }
@@ -179,7 +221,7 @@ impl App {
             if all {
                 basket.remove(&key(c));
             } else {
-                basket.insert(key(c), FileChoice::default());
+                basket.insert(key(c), FileChoice::whole(c));
             }
         }
         Ok(())
@@ -190,12 +232,9 @@ impl App {
         };
         let staged = layer == Layer::Index;
         let mut item = FileChoice::default();
-        item.sources[usize::from(staged)] = Some(self.ws.repo.diff(&c, layer)?);
-        item.parts.push(Pick {
-            path: c.path.to_str().context("Unsupported name")?.into(),
-            staged,
-            hunk: None,
-            lines: None,
+        item.layers[usize::from(staged)] = Some(LayerChoice {
+            source: Some(self.ws.repo.diff(&c, layer)?),
+            rows: None,
         });
         self.choices
             .saved
@@ -234,62 +273,16 @@ impl App {
             .expect("active selection");
         if !self.place.focus {
             if basket.remove(&key(&c)).is_none() {
-                basket.insert(key(&c), FileChoice::default());
+                basket.insert(key(&c), FileChoice::whole(&c));
             }
             return Ok(());
         }
-        ensure!(
-            c.old.is_none() && c.xy != "??",
-            "Choose the whole file in the list"
-        );
+        ensure!(c.old.is_none(), "Choose the whole file in the list");
         ensure!(
             self.place.layer != Layer::Total,
             "Choose Disk or Index with d"
         );
-        let staged = self.place.layer == Layer::Index;
-        let raw = self.ws.repo.diff(&c, self.place.layer)?;
-        ensure!(
-            self.preview.lines == Preview::from("", &raw).lines,
-            "Stale diff. Refresh first."
-        );
-        let (hunk, lines) = self.patch_range()?;
-        let pick = Pick {
-            path: c.path.to_str().context("Unsupported name")?.into(),
-            staged,
-            hunk: Some(hunk),
-            lines,
-        };
-        let basket = self
-            .choices
-            .saved
-            .get_mut(&self.choices.active)
-            .expect("active selection");
-        let item = basket.entry(key(&c)).or_default();
-        let source = &mut item.sources[usize::from(staged)];
-        if source.as_ref().is_some_and(|s| s != &raw) {
-            item.parts.retain(|p| p.staged != staged);
-        }
-        *source = Some(raw);
-        if let Some(i) = item.parts.iter().position(|p| *p == pick) {
-            item.parts.remove(i);
-        } else {
-            item.parts.retain(|p| {
-                p.staged != staged
-                    || (p.hunk.is_some()
-                        && (p.hunk != pick.hunk || (p.lines.is_some() && lines.is_some())))
-            });
-            item.parts.push(pick);
-        }
-        let count = item.parts.len();
-        if count == 0 {
-            basket.remove(&key(&c));
-        }
-        self.place.anchor = None;
-        self.notice = format!(
-            "Selected {count} range(s) in {} · c review",
-            c.path.display()
-        );
-        Ok(())
+        self.toggle_patch()
     }
     pub(super) fn patch_range(&self) -> Result<(usize, Option<(usize, usize)>)> {
         let (start, end) = self.selection();
@@ -319,6 +312,10 @@ impl App {
     }
 
     fn picks(&self) -> Result<Selection> {
+        ensure!(
+            !self.choices.stale.contains(&self.choices.active),
+            lines::STALE
+        );
         let basket = &self.choices.saved[&self.choices.active];
         let mut picks = Vec::new();
         let mut sources = Vec::new();
@@ -326,30 +323,19 @@ impl App {
             let Some(item) = basket.get(&key(c)) else {
                 continue;
             };
-            if item.parts.is_empty() {
+            if let Some(stamp) = item.stamp {
+                ensure!(stamp == file_stamp(&self.ws.repo, c), lines::STALE);
+            }
+            for staged in [true, false] {
+                let Some(choice) = &item.layers[usize::from(staged)] else {
+                    continue;
+                };
                 let path = c.path.to_str().context("Unsupported name")?;
-                for (staged, selected) in
-                    [(true, c.staged()), (false, c.unstaged() || c.xy == "??")]
-                {
-                    if selected {
-                        picks.push(Pick {
-                            path: path.to_owned(),
-                            staged,
-                            hunk: None,
-                            lines: None,
-                        })
-                    }
+                choice.append_picks(&mut picks, path, staged)?;
+                if let Some(raw) = &choice.source {
+                    let layer = if staged { Layer::Index } else { Layer::Disk };
+                    sources.push((c.clone(), layer, raw.clone(), item.stamp));
                 }
-            } else {
-                for staged in [true, false] {
-                    if item.parts.iter().any(|p| p.staged == staged) {
-                        let layer = if staged { Layer::Index } else { Layer::Disk };
-                        if let Some(raw) = &item.sources[usize::from(staged)] {
-                            sources.push((c.clone(), layer, raw.clone()));
-                        }
-                    }
-                }
-                picks.extend(item.parts.iter().cloned());
             }
         }
         ensure!(
@@ -375,11 +361,13 @@ impl App {
         self.composer.preparing = Some(Task::start(false, move |_| {
             let plan = ops::prepare_commit(&repo.root, picks.as_ref().map(|s| s.picks.as_slice()))?;
             if let Some(selection) = picks {
-                for (c, layer, snapshot) in selection.sources {
+                for (c, layer, snapshot, stamp) in selection.sources {
                     ensure!(
-                        repo.diff(&c, layer)? == snapshot,
-                        "{} changed · select the ranges again",
-                        c.path.display()
+                        repo.diff(&c, layer)? == snapshot
+                            && stamp.is_none_or(|s| s == file_stamp(&repo, &c)),
+                        "{} · {}",
+                        c.path.display(),
+                        lines::STALE
                     );
                 }
             }
@@ -448,6 +436,7 @@ impl App {
             }
         };
         self.choices.saved.insert(key.clone(), Basket::new());
+        self.choices.stale.remove(&key);
         self.save(|p| {
             if p.draft.get(&key) == Some(&text) {
                 p.draft.remove(&key);

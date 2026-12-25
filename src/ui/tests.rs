@@ -86,6 +86,7 @@ fn count_or_tab_and_text_selection() -> Result<()> {
 fn edit_unicode_message_in_place() {
     use KeyCode::*;
     let mut e = Editor {
+        select_all: false,
         choice: 0,
         mode: Mode::Draft,
         text: "цвет\n火".into(),

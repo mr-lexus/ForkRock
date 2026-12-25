@@ -1,7 +1,7 @@
 //! Side-by-side display only. Git operations continue to use original patch rows.
+use super::diff::hunk;
 use super::*;
 use std::collections::VecDeque;
-use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Side {
@@ -29,18 +29,6 @@ impl Pair {
         let [left, right] = self.indices();
         left.or(right).expect("a patch row has at least one source")
     }
-}
-
-fn hunk(header: &str) -> Option<[(usize, usize); 2]> {
-    fn range(field: &str, sign: char) -> Option<(usize, usize)> {
-        let field = field.strip_prefix(sign)?;
-        let (start, count) = field.split_once(',').unwrap_or((field, "1"));
-        Some((start.parse().ok()?, count.parse().ok()?))
-    }
-    let mut fields = header.strip_prefix("@@ ")?.split_ascii_whitespace();
-    let old = range(fields.next()?, '-')?;
-    let new = range(fields.next()?, '+')?;
-    (fields.next()? == "@@").then_some([old, new])
 }
 
 /// Stream over the original patch. Collect only the current screen of rows,
@@ -122,55 +110,6 @@ fn window(lines: &[String], top: usize, cursor: usize, height: usize) -> VecDequ
     visible
 }
 
-/// Word LCS is limited to the visible, short replacement lines. Long or
-/// entirely unpaired lines keep the normal added/removed line color.
-fn highlight<'a>(left: &'a str, right: &'a str, p: &Palette) -> [Line<'a>; 2] {
-    const LIMIT: usize = 96;
-    static TOKEN: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"\w+|\s+|[^\w\s]+").expect("token pattern"));
-    let plain = || [Line::raw(left), Line::raw(right)];
-    if left.len() > 2048 || right.len() > 2048 {
-        return plain();
-    }
-    let [a, b] = [left, right].map(|s| {
-        TOKEN
-            .find_iter(s)
-            .take(LIMIT + 1)
-            .map(|t| t.as_str())
-            .collect::<Vec<_>>()
-    });
-    if a.len().max(b.len()) > LIMIT {
-        return plain();
-    }
-    let mut lengths = vec![vec![0u8; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            lengths[i][j] = if a[i] == b[j] {
-                1 + lengths[i + 1][j + 1]
-            } else {
-                lengths[i + 1][j].max(lengths[i][j + 1])
-            };
-        }
-    }
-    let mut result = [Vec::new(), Vec::new()];
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            result[0].push(Span::raw(a[i]));
-            result[1].push(Span::raw(b[j]));
-            i += 1;
-            j += 1;
-        } else if j == b.len() || (i < a.len() && lengths[i + 1][j] >= lengths[i][j + 1]) {
-            result[0].push(Span::styled(a[i], bold(p.bg).bg(p.bad)));
-            i += 1;
-        } else {
-            result[1].push(Span::styled(b[j], bold(p.bg).bg(p.good)));
-            j += 1;
-        }
-    }
-    result.map(Line::from)
-}
-
 fn background(place: &Place, i: usize, p: &Palette) -> Color {
     if place
         .anchor
@@ -190,12 +129,20 @@ pub(super) fn render(
     lines: &[String],
     place: &mut Place,
     areas: &mut Areas,
+    picks: Option<&selection::LineMarks>,
 ) {
     let area = areas.detail;
     let gutter = area.x + area.width / 2;
     areas.gutter = Some(gutter);
     let rows = window(lines, place.top, place.cursor, usize::from(area.height));
     place.top = rows.front().map(|r| r.first()).unwrap_or_default();
+    let end = rows
+        .iter()
+        .flat_map(|row| row.indices())
+        .flatten()
+        .max()
+        .map_or(0, |i| i + 1);
+    let marks = diff::Highlights::lines(lines, place.top..end);
     for (offset, pair) in rows.into_iter().enumerate() {
         let y = area.y + offset as u16;
         areas.detail_rows.push(pair.indices());
@@ -220,19 +167,11 @@ pub(super) fn render(
             Paragraph::new("│").style(style(p.muted)),
             Rect::new(gutter, y, 1, 1),
         );
-        let texts = cells.map(|c| {
-            c.map(|v| lines[v.source][1..].replace('\t', "    "))
-                .unwrap_or_default()
-        });
         let context = pair.indices()[0] == pair.indices()[1];
-        let formatted = if !context && cells.iter().all(Option::is_some) {
-            highlight(&texts[0], &texts[1], p)
-        } else {
-            [Line::raw(texts[0].as_str()), Line::raw(texts[1].as_str())]
-        };
-        for (side, (cell, line)) in cells.into_iter().zip(formatted).enumerate() {
+        for (side, cell) in cells.into_iter().enumerate() {
             let Some(cell) = cell else { continue };
-            let (x, width) = if side == 0 {
+            let line = marks.line(cell.source, &lines[cell.source][1..], 1, p);
+            let (mut x, mut width) = if side == 0 {
                 (area.x, gutter - area.x)
             } else {
                 (gutter + 1, area.right() - gutter - 1)
@@ -248,6 +187,17 @@ pub(super) fn render(
             let active = place.focus && place.cursor == cell.source;
             let number = format!("{:>4}{} ", cell.number, &lines[cell.source][..1]);
             let margin = number.len() as u16;
+            if let Some(picks) = picks {
+                areas.line_check(
+                    frame,
+                    Rect::new(x, y, margin + 4, 1),
+                    cell.source,
+                    picks.at(cell.source, &lines[cell.source]),
+                    bold(fg).bg(bg),
+                );
+                x += 4;
+                width -= 4;
+            }
             frame.render_widget(
                 Paragraph::new(number).style(if active {
                     bold(p.bg).bg(p.accent)
@@ -322,7 +272,7 @@ mod tests {
             ..Place::default()
         };
         let palette = Palette::new(false);
-        term.draw(|frame| render(frame, &palette, &patch(), &mut place, &mut areas))
+        term.draw(|frame| render(frame, &palette, &patch(), &mut place, &mut areas, None))
             .unwrap();
         assert_eq!(areas.detail_line(10, 5), Some(4));
         assert_eq!(areas.detail_line(48, 5), None);
@@ -340,7 +290,9 @@ mod tests {
     #[test]
     fn skips_quadratic_work_for_long_lines() {
         let text = " x".repeat(1500);
-        let [left, _] = highlight(&text, "new", &Palette::new(true));
+        let patch = ["@@ -1 +1 @@".into(), format!("-{text}"), "+new".into()];
+        let marks = diff::Highlights::lines(&patch, 0..3);
+        let left = marks.line(1, &text, 1, &Palette::new(true));
         assert_eq!(left.spans.len(), 1);
     }
 }

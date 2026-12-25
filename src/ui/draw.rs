@@ -1,5 +1,6 @@
 mod branches;
 mod desktop;
+mod diff;
 mod explorer;
 mod resolve;
 mod split;
@@ -25,6 +26,7 @@ pub(super) struct Areas {
     pub divider: Option<u16>,
     pub tabs: Rect,
     pub buttons: Vec<(Rect, Action)>,
+    pub line_checks: Vec<(Rect, usize, bool)>,
     pub menu: Rect,
     pub menu_first: usize,
     pub review_ready: bool,
@@ -39,6 +41,24 @@ pub(super) struct Areas {
 }
 
 impl Areas {
+    fn line_check(
+        &mut self,
+        frame: &mut Frame,
+        gutter: Rect,
+        source: usize,
+        checked: Option<bool>,
+        paint: Style,
+    ) {
+        if let Some(checked) = checked {
+            let label = if checked { "[x]" } else { "[ ]" };
+            frame.render_widget(
+                Paragraph::new(label).style(paint),
+                Rect::new(gutter.x, gutter.y, 3, 1),
+            );
+            self.line_checks.push((gutter, source, checked));
+        }
+    }
+
     pub(super) fn detail_line(&self, x: u16, y: u16) -> Option<usize> {
         if !self.detail.contains(Position::new(x, y)) {
             return None;
@@ -104,7 +124,11 @@ pub(super) fn wrap_rows(text: &str, width: usize) -> Vec<(usize, std::ops::Range
         let mut start = 0;
         let mut len = 0;
         for (i, c) in line.char_indices() {
-            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            let w = if c == '\t' {
+                4
+            } else {
+                unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+            };
             if len > 0 && len + w > width {
                 rows.push((base, base + start..base + i));
                 start = i;
@@ -207,7 +231,8 @@ impl App {
             return;
         }
         self.toolbar(frame, area, &p);
-        let mut body = Rect::new(0, 2, area.width, area.height - 4);
+        let top = self.areas.tabs.bottom();
+        let mut body = Rect::new(0, top, area.width, area.height - top - 2);
         if let Some(c) = self.place.comparison.clone() {
             self.compare_header(frame, &mut body, &p, &c);
         }
@@ -234,7 +259,7 @@ impl App {
                     format!(" {} · {} ", self.place.caption(), self.rows.len()),
                     bold(p.fg),
                 ));
-            let mut list = Rect::new(0, 2, split, body.height);
+            let mut list = Rect::new(0, body.y, split, body.height);
             if self.place.tab == Tab::Changes && list.height >= 10 {
                 let form_h = if list.height >= 16
                     && self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft)
@@ -351,13 +376,16 @@ impl App {
                 self.areas.divider = Some(split);
             }
             let detail = Rect::new(body.x + split, body.y, body.width - split, body.height);
+            let picks = self.line_marks();
+            let untracked = picks.as_ref().is_some_and(|p| p.untracked);
             let can_split = (self.place.split || browsing)
                 && detail.width >= 56
-                && self
-                    .preview
-                    .lines
-                    .iter()
-                    .any(|line| line.starts_with("@@ -"));
+                && (untracked
+                    || self
+                        .preview
+                        .lines
+                        .iter()
+                        .any(|line| line.starts_with("@@ -")));
             let columns = self.place.split && can_split;
             let mode = if columns { " · Before │ After" } else { "" };
             let block = Block::default()
@@ -384,11 +412,22 @@ impl App {
                     .buttons
                     .push((Rect::new(detail.x + 2, detail.y, 5, 1), Action::Layer));
             }
-            let lines = &self.preview.lines;
+            let lines = if untracked {
+                self.preview.additions()
+            } else {
+                &self.preview.lines
+            };
             if browsing && self.busy.is_some() {
                 frame.render_widget(Paragraph::new(" Reading…").style(style(p.muted)), inner);
             } else if columns {
-                split::render(frame, &p, lines, &mut self.place, &mut self.areas);
+                split::render(
+                    frame,
+                    &p,
+                    lines,
+                    &mut self.place,
+                    &mut self.areas,
+                    picks.as_ref(),
+                );
             } else {
                 self.place.top = self.place.top.min(lines.len().saturating_sub(1));
                 if self.place.cursor < self.place.top {
@@ -397,6 +436,11 @@ impl App {
                 if self.place.cursor >= self.place.top + inner.height as usize {
                     self.place.top = self.place.cursor + 1 - inner.height as usize
                 }
+                let visible = self.place.top..self.place.top + inner.height as usize;
+                let numbers = picks
+                    .as_ref()
+                    .map(|_| diff::numbers(lines, visible.clone()));
+                let marks = diff::Highlights::lines(lines, visible);
                 for (i, s) in lines
                     .iter()
                     .enumerate()
@@ -423,11 +467,27 @@ impl App {
                     } else {
                         p.bg
                     };
-                    let text = s.replace('\t', "    ");
+                    let text = marks.line(i, s, 0, &p);
                     let mut line = row(inner, (i - self.place.top) as u16);
-                    if self.place.focus && line.width > 32 {
+                    if let Some(picks) = &picks {
+                        self.areas.line_check(
+                            frame,
+                            Rect::new(line.x, line.y, 10, 1),
+                            i,
+                            picks.at(i, s),
+                            bold(fg).bg(bg),
+                        );
+                        line.x += 4;
+                        line.width -= 4;
+                    }
+                    if picks.is_some() || self.place.focus && line.width > 32 {
                         frame.render_widget(
-                            Paragraph::new(format!("{:>5} ", i + 1)).style(
+                            Paragraph::new(match &numbers {
+                                Some(rows) => rows[i - self.place.top]
+                                    .map_or_else(String::new, |n| format!("{n:>5} ")),
+                                None => format!("{:>5} ", i + 1),
+                            })
+                            .style(
                                 style(if self.place.cursor == i {
                                     p.accent
                                 } else {
@@ -475,11 +535,11 @@ impl App {
             " NORMAL "
         };
         let label = if self.prefix == Some(' ') {
-            " w trees   W previous   / search   g graph   p file   b blame   h versions   l lines   c commit   a AI "
+            " m menu   w trees   W previous   / search   g graph   p file   b blame   h versions   l lines   c commit   a AI "
         } else if self.prefix == Some('w') {
             " h/l focus   < > resize   = reset   z zoom "
         } else {
-            " F2 repos   F3 switch   F4 sync   F5 fetch   F6 branches   ; actions   : commands   ? help   Tab focus   Esc back   q quit "
+            " F9 menu   F2 repos   F3 switch   F4 sync   F5 fetch   F6 branches   ; actions   : commands   ? help   Tab focus   Esc back   q quit "
         };
         let status = Line::from(vec![
             Span::styled(mode, bold(p.bg).bg(p.accent)),
@@ -497,15 +557,9 @@ impl App {
             Span::styled(label, style(p.muted)),
         ]);
         frame.render_widget(Paragraph::new(status), row(area, area.height - 1));
-        if self.menu.is_some() {
-            self.draw_menu(frame, area, &p);
-            return;
-        }
         if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
             self.draw_composer(frame, body, &p);
-            return;
-        }
-        if let Some(editor) = &self.editor {
+        } else if let Some(editor) = &self.editor {
             let h = 3;
             let popup = Rect::new(1, area.height - h - 1, area.width - 2, h);
             let choices = editor.choices();
@@ -543,7 +597,7 @@ impl App {
                 if !choices.is_empty() {
                     "↑↓ choose  Tab fill  Enter run"
                 } else {
-                    "Enter  Esc"
+                    editor.command_hint().unwrap_or("Enter  Esc")
                 }
             );
             frame.render_widget(Clear, popup);
@@ -567,9 +621,18 @@ impl App {
             lines.extend(remaining.map(str::to_owned));
             let first = offset(cursor, lines.len(), body.height as usize);
             frame.render_widget(
-                Paragraph::new(lines[first..].join("\n")).block(block),
+                Paragraph::new(lines[first..].join("\n"))
+                    .style(if editor.select_all {
+                        style(p.bg).bg(p.accent)
+                    } else {
+                        style(p.fg)
+                    })
+                    .block(block),
                 popup,
             );
+        }
+        if self.menu.is_some() {
+            self.draw_menu(frame, area, &p);
         }
         self.draw_confirmation(frame, area, &p);
     }
@@ -580,12 +643,17 @@ impl App {
             frame.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
-                .title(" Review action · Y confirm · Esc cancel · ↑↓ scroll ")
+                .title(if confirm.opens_project() {
+                    " Open project · Enter/Y/Н · Esc "
+                } else {
+                    " Review action · Y confirm · Esc cancel · ↑↓ scroll "
+                })
                 .style(style(p.fg).bg(p.panel))
                 .border_style(bold(p.accent));
             self.areas.prompt = block.inner(popup);
+            let message = clean(&confirm.message);
             frame.render_widget(
-                Paragraph::new(clean(&confirm.message))
+                diff::Highlights::confirmation(&message, p)
                     .wrap(Wrap { trim: false })
                     .scroll((confirm.scroll, 0))
                     .block(block),
@@ -595,7 +663,11 @@ impl App {
             self.button(
                 frame,
                 Rect::new(popup.x + 2, y, 13, 1),
-                " Y Confirm ",
+                if confirm.opens_project() {
+                    "Enter/Y Open"
+                } else {
+                    " Y Confirm "
+                },
                 bold(p.bg).bg(p.accent),
                 Action::Confirm,
             );

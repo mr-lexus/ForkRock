@@ -15,9 +15,9 @@ use std::{
 };
 
 pub fn help() -> &'static str {
-    "project list [QUERY] | init NEW_PATH | add [PATH] | pin KEY | unpin KEY | alias KEY [NAME]
+    "project list [QUERY] | init NEW_PATH | clone URL NEW_PATH | add [PATH] | pin KEY | unpin KEY | alias KEY [NAME]
 project forget KEY | relocate KEY PATH    KEY = number, exact name or path
-project edit FILE [LINE] | files [DIR] | shell [DIR] | page FILE | copy TEXT
+project edit [FILE [LINE]] | open-with PROGRAM [ARGS...] | files [DIR] | shell [DIR] | page FILE | copy TEXT
 project tmux [new|%PANE] | tools | tool KIND [PROGRAM ARGS...]
 Tool kinds: editor, files, shell, pager, clipboard. Use {path} and {line} in arguments."
 }
@@ -602,12 +602,88 @@ fn tmux(repo: &Repo, arg: Option<&str>) -> Result<String> {
 }
 
 /// External programs run synchronously. A TUI caller must suspend its screen first.
+/// Read only on a user-initiated Paste in an active text field.
+pub fn clipboard_text(repo: &Repo) -> Result<String> {
+    let (name, args): (&str, &[&str]) = if cfg!(windows) || env::var_os("WSL_DISTRO_NAME").is_some()
+    {
+        (
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Write((Get-Clipboard -Raw))",
+            ],
+        )
+    } else if cfg!(target_os = "macos") {
+        ("pbpaste", &[])
+    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+        ("wl-paste", &["--no-newline"])
+    } else {
+        ("xclip", &["-selection", "clipboard", "-out"])
+    };
+    let result = command(repo, name)?
+        .args(args)
+        .output()
+        .context("Use terminal paste instead")?;
+    ensure!(
+        result.status.success(),
+        "Clipboard unavailable · use terminal paste"
+    );
+    ensure!(result.stdout.len() <= 4_000_000, "Clipboard text too large");
+    Ok(String::from_utf8(result.stdout)?
+        .trim_start_matches('\u{feff}')
+        .to_owned())
+}
+
+pub fn validate_clone(args: &[String]) -> Result<()> {
+    let [url, destination] = args else {
+        bail!("Use project clone URL ABSOLUTE_NEW_PATH");
+    };
+    crate::ops::validate_remote(url)?;
+    ensure!(!url.starts_with("http://"), "Use HTTPS or SSH to clone");
+    let path = Path::new(destination);
+    ensure!(
+        path.is_absolute() && path.file_name().is_some(),
+        "Use project clone URL ABSOLUTE_NEW_PATH"
+    );
+    ensure!(!path.try_exists()?, "Choose a new directory");
+    Ok(())
+}
+
+fn clone_project(repo: &Repo, args: &[String]) -> Result<String> {
+    validate_clone(args)?;
+    let url = &args[0];
+    let path = Path::new(&args[1]);
+    let parent = path.parent().context("Specify a new directory")?;
+    repo.verify()?;
+    std::fs::create_dir(path).context("Choose a new directory under an existing parent")?;
+    let status = crate::git::git(parent)
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh:file:git")
+        .args(["clone", "--", url])
+        .arg(path)
+        .output()?
+        .status;
+    ensure!(
+        status.success(),
+        "Clone failed · inspect the destination before retrying"
+    );
+    let cloned = Repo::discover(path)?;
+    ensure!(
+        cloned.root.canonicalize()? == path.canonicalize()?,
+        "Unexpected clone destination"
+    );
+    remember(&cloned)?;
+    Ok(format!("Cloned {}", cloned.root.display()))
+}
+
 pub fn execute(repo: &Repo, args: &[String]) -> Result<String> {
     let (verb, args) = args.split_first().context(help())?;
     match (verb.as_str(), args) {
         ("list", []) => list(),
         ("list", [term]) => Ok(read()?.list(term)),
         ("init", [path]) => init(Path::new(path)),
+        ("clone", args) => clone_project(repo, args),
         ("add", [] | [_]) => {
             if let Some(path) = args.first() {
                 remember(&Repo::discover(Path::new(path))?)?;
@@ -674,6 +750,12 @@ pub fn execute(repo: &Repo, args: &[String]) -> Result<String> {
             repo.verify()?;
             ensure!(!repo.bare, "Open a worktree before launching tools");
             match (verb.as_str(), args) {
+                ("edit", []) => run_tool(repo, "editor", Some(&repo.root), None, None),
+                ("open-with", [name, params @ ..]) => {
+                    let result = command(repo, name)?.args(params).arg(&repo.root).status()?;
+                    ensure!(result.success(), "Editor failed ({result})");
+                    Ok("Opened project".into())
+                }
                 ("edit", [file] | [file, _]) => run_tool(
                     repo,
                     "editor",

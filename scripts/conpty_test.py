@@ -229,15 +229,15 @@ def exercise(t, profile, head, unchanged):
     t.wait("FORKROCK", "alpha.txt", "disk-change")
     t.send(paste("sq") + "2")
     t.wait("Commits", "fixture-tip")
-    t.send("\x1b[<0;5;2M\x1b[<0;5;2m")
+    t.send("\x1b[<0;5;3M\x1b[<0;5;3m")
     t.wait("disk-change")
     t.send("\x1b[<0;51;6M\x1b[<32;67;6M")
-    t.wait("alpha.txt", check=lambda r: r[2][65:67] == "┐┌")
+    t.wait("alpha.txt", check=lambda r: r[3][65:67] == "┐┌")
     t.resize(86, 22)
-    t.wait("alpha.txt", check=lambda r: len(r) == 22 and "┐┌" not in r[2])
+    t.wait("alpha.txt", check=lambda r: len(r) == 22 and "┐┌" not in r[3])
     t.send("\x1b[<0;70;21m")
     t.resize(132, 35)
-    t.wait("disk-change", check=lambda r: len(r) == 35 and r[2][49:51] == "┐┌")
+    t.wait("disk-change", check=lambda r: len(r) == 35 and r[3][49:51] == "┐┌")
     print("OK normal-mode paste, mouse and resize")
     t.send(" palpha.txt" + key(51, 4, 35, 16) + "L42\r")
     t.wait("file alpha.txt", "42 change-42")
@@ -247,7 +247,7 @@ def exercise(t, profile, head, unchanged):
     t.send("\x1b[H")
     # A short commit ID can end in "42". Verify the first row and make
     # sure the previous record has scrolled out of view.
-    t.wait("blame alpha.txt", check=lambda r: "alpha.txt:1 │ disk-change" in r[3]
+    t.wait("blame alpha.txt", check=lambda r: "alpha.txt:1 │ disk-change" in r[4]
            and line_42 not in "\n".join(r))
     t.send(key(79, 24, 15, 8))
     t.wait("file alpha.txt", "42 change-42")

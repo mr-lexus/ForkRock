@@ -11,6 +11,7 @@ const PERIOD: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub(super) enum FetchAction {
+    Dropdown,
     Options(String),
     Once(FetchSource),
     Enable(FetchSource),
@@ -110,6 +111,10 @@ impl App {
     }
 
     pub(super) fn fetch_menu(&mut self) -> Result<()> {
+        self.open_fetch(false)
+    }
+
+    fn open_fetch(&mut self, dropdown: bool) -> Result<()> {
         self.ws.validate()?;
         if let Some(job) = &self.fetch.job {
             self.menu(
@@ -128,7 +133,7 @@ impl App {
         let names = std::str::from_utf8(&names)?.lines().collect::<Vec<_>>();
         let current = self.remote_name().to_owned();
         if names.contains(&current.as_str()) {
-            return self.fetch_for(&current);
+            return self.fetch_for(&current, dropdown);
         }
         match names.as_slice() {
             [] => self.menu(
@@ -138,7 +143,7 @@ impl App {
                     Action::Input(Mode::Command, "remote-add origin ".into()),
                 )],
             ),
-            [name] => return self.fetch_for(name),
+            [name] => return self.fetch_for(name, dropdown),
             _ => self.menu(
                 "Fetch from…",
                 names
@@ -155,9 +160,11 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn fetch_for(&mut self, name: &str) -> Result<()> {
+    fn fetch_for(&mut self, name: &str, dropdown: bool) -> Result<()> {
         let source = FetchSource::read(&self.ws.repo.root, name)?;
-        if !self.fetch_failed(name)
+        // Opening the arrow must never start a job, even for an approved remote.
+        if !dropdown
+            && !self.fetch_failed(name)
             && self
                 .profile
                 .fetch
@@ -209,6 +216,14 @@ impl App {
 
     pub(super) fn fetch_action(&mut self, action: FetchAction) -> Result<()> {
         match action {
+            FetchAction::Dropdown => {
+                self.open_fetch(true)?;
+                let menu = self.menu.as_mut().context("Expected Fetch options")?;
+                menu.dropdown = true;
+                menu.items
+                    .push(("Sync options  F4".into(), Action::Command("sync".into())));
+                menu.filter();
+            }
             FetchAction::Options(name) => {
                 let source = FetchSource::read(&self.ws.repo.root, &name)?;
                 self.fetch_options(source)?;

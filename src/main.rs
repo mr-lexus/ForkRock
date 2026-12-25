@@ -95,6 +95,13 @@ fn preview(repo: &Repo, args: &[String]) -> Result<String> {
         )?));
     }
     if args[0] == "project" {
+        if args.get(1).is_some_and(|s| s == "clone") {
+            projects::validate_clone(&args[2..])?;
+            return Ok(format!(
+                "Clone a trusted repository into a new directory.\nSource: {}\nDestination: {}\nGit filters can execute programs during checkout.",
+                args[2], args[3]
+            ));
+        }
         return Ok(format!(
             "Project settings and external tools\n{}\n{}\n{}",
             repo.root.display(),
@@ -288,8 +295,14 @@ fn run() -> Result<()> {
                 }
                 "project" => {
                     ensure!(trusted, "Review the repository before using --trust");
-                    if tail.first().is_some_and(|s| s == "init") {
-                        ensure!(confirmed, "Specify --yes to create a new project");
+                    if tail
+                        .first()
+                        .is_some_and(|s| matches!(s.as_str(), "init" | "clone" | "open-with"))
+                    {
+                        ensure!(
+                            confirmed,
+                            "Specify --yes to proceed with this project action"
+                        );
                     }
                     let repo = Repo::discover(&cwd)?;
                     println!("{}", clean(&projects::execute(&repo, &tail)?));

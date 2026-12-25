@@ -8,7 +8,7 @@ use std::process::Stdio;
 
 pub fn help() -> &'static str {
     "link [--host HOST[:HTTPS_PORT] github|gitlab] REMOTE ACTION\n\
-     repo · branch [BRANCH] · commit [REV] · pr [BRANCH [BASE]] · mr [BRANCH [BASE]]\n\
+     repo · issue · compare [BRANCH [BASE]] · branch [BRANCH] · commit [REV] · pr [BRANCH [BASE]] · mr [BRANCH [BASE]]\n\
      Defaults: current branch or HEAD commit. Preview before opening the HTTPS link.\n\
      GitHub.com and GitLab.com are built in. Other hosts require an exact --host match."
 }
@@ -176,6 +176,7 @@ pub fn preview(repo: &Repo, args: &[String]) -> Result<String> {
     };
     match action.as_str() {
         "repo" if params.is_empty() => Ok(root),
+        "issue" if params.is_empty() => Ok(format!("{base}/issues/new")),
         "commit" if params.len() <= 1 => {
             let rev = params.first().map_or("HEAD", String::as_str);
             ensure!(
@@ -200,13 +201,14 @@ pub fn preview(repo: &Repo, args: &[String]) -> Result<String> {
         "branch" if params.len() <= 1 => {
             Ok(format!("{base}/tree/{}", branch(repo, params.first())?))
         }
-        "pr" if !gitlab && params.len() <= 2 => {
+        "pr" | "compare" if !gitlab && params.len() <= 2 => {
             let head = branch(repo, params.first())?;
             let target = match params.get(1) {
                 Some(name) => branch(repo, Some(name))?,
                 None => "HEAD".into(),
             };
-            Ok(format!("{base}/compare/{target}...{head}?quick_pull=1"))
+            let suffix = if action == "pr" { "?quick_pull=1" } else { "" };
+            Ok(format!("{base}/compare/{target}...{head}{suffix}"))
         }
         "mr" if gitlab && params.len() <= 2 => {
             let head = branch(repo, params.first())?;
@@ -352,6 +354,14 @@ mod tests {
         let gh = "https://enterprise.invalid/acme/widget";
         let gl = "https://git.invalid:8443/group/child/widget/-";
         let check = |line: &str| preview(&repo, &args(line));
+        assert_eq!(
+            check(&format!("{github} issue"))?,
+            format!("{gh}/issues/new")
+        );
+        assert_eq!(
+            check(&format!("{github} compare topic/update main"))?,
+            format!("{gh}/compare/main...topic%2Fupdate")
+        );
         assert!(check("gh repo").is_err());
         assert!(check("--host enterprise.invalid gitlab gl repo").is_err());
         assert!(check("--host git.invalid gitlab gl repo").is_err());

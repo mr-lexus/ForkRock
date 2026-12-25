@@ -137,16 +137,30 @@ impl Journal {
         Ok(before)
     }
     pub fn file(&mut self, root: &Path, path: &str) -> Result<()> {
+        self.snapshot_file(root, path, None)
+    }
+    // A bulk discard must preserve exactly the version the user reviewed,
+    // including files that change temporarily during the backup itself.
+    pub fn snapshot_file(&mut self, root: &Path, path: &str, expected: Option<&str>) -> Result<()> {
         let f = file_path(root, path)?;
         let m = match fs::symlink_metadata(&f) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                ensure!(
+                    expected.is_none_or(|stamp| stamp == "absent"),
+                    "File disappeared during backup: {path:?}"
+                );
                 return self.log(&format!("absent {path:?}"));
             }
             Err(e) => return Err(e.into()),
         };
         if m.is_symlink() {
-            return self.log(&format!("link {path:?} -> {:?}", fs::read_link(f)?));
+            let target = fs::read_link(f)?;
+            ensure!(
+                expected.is_none_or(|stamp| stamp == format!("link {target:?}")),
+                "Link changed during backup: {path:?}"
+            );
+            return self.log(&format!("link {path:?} -> {target:?}"));
         }
         ensure!(
             m.is_file(),
@@ -161,10 +175,14 @@ impl Journal {
         let mode = u32::from(m.permissions().readonly());
         self.log(&format!("disk {path:?} mode={mode:o}"))?;
         self.save("file", &fs::read(&f)?)?;
-        fs::set_permissions(
-            self.dir.join(format!("{:04}-file", self.next - 1)),
-            m.permissions(),
-        )?;
+        let saved = self.dir.join(format!("{:04}-file", self.next - 1));
+        fs::set_permissions(&saved, m.permissions())?;
+        if let Some(stamp) = expected {
+            ensure!(
+                selection::file_fingerprint(&saved)? == stamp,
+                "File changed during backup: {path:?}"
+            );
+        }
         Ok(())
     }
     pub fn dirty(&mut self, root: &Path) -> Result<()> {

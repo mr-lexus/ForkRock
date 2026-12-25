@@ -1,4 +1,7 @@
 use super::*;
+use fetch::FetchAction;
+use menubar::Section;
+use navigation::{Direction, Nav, Sync};
 
 pub(in crate::ui) fn file_icon(path: &str) -> &'static str {
     let name = path
@@ -64,7 +67,9 @@ impl App {
             && self.areas.list.width >= 30
             && self.areas.divider.is_some();
         if !inline {
-            self.areas.buttons.clear();
+            self.areas
+                .buttons
+                .retain(|(_, action)| matches!(action, Action::Bar(_)));
             self.areas.list = Rect::default();
         }
         if body.height < 12 || body.width < 48 {
@@ -140,7 +145,11 @@ impl App {
                 Paragraph::new(format!(" {value}")).style(
                     (if n == 0 { bold(p.fg) } else { style(p.fg) })
                         .fg(if hint { p.muted } else { p.fg })
-                        .bg(if n == start { p.select } else { p.panel }),
+                        .bg(if e.select_all || n == start {
+                            p.select
+                        } else {
+                            p.panel
+                        }),
                 ),
                 row(field, i),
             );
@@ -183,9 +192,13 @@ impl App {
             .composer
             .scroll
             .min(self.composer.rows.len().saturating_sub(height));
-        let rows = self.composer.rows[self.composer.scroll..]
+        let visible = &self.composer.rows[self.composer.scroll..];
+        let visible = &visible[..height.min(visible.len())];
+        let from = visible.first().map_or(0, |(start, _)| *start);
+        let to = visible.last().map_or(0, |(start, _)| start + 1);
+        let marks = diff::Highlights::text(text, from..to);
+        let rows = visible
             .iter()
-            .take(height)
             .map(|(start, range)| {
                 let l = &text[*start..];
                 let paint = if l.starts_with('+') {
@@ -202,7 +215,9 @@ impl App {
                 } else {
                     p.fg
                 };
-                Line::styled(&text[range.clone()], style(paint))
+                marks
+                    .line(*start, &text[range.clone()], range.start - start, p)
+                    .style(style(paint))
             })
             .collect::<Vec<_>>();
         frame.render_widget(Paragraph::new(rows), content);
@@ -274,45 +289,87 @@ impl App {
         frame.render_widget(Paragraph::new(s).centered().style(paint), rect);
         self.areas.buttons.push((rect, action));
     }
-    fn sync_buttons(&self, width: u16) -> Vec<(String, Action)> {
+    fn sync_buttons(&self, width: u16, p: &Palette) -> Vec<(String, Style, Action)> {
         let name = self.remote_name();
-        let failed = self.fetch_failed(name);
-        let label = if self.fetch_running() {
+        let state = self.sync_direction();
+        let running = self.fetch_running();
+        let failed = !running && self.fetch_failed(name);
+        let fetch = if running {
             "Fetching…"
         } else if failed {
             if width >= 64 { "Retry Fetch" } else { "Retry" }
         } else {
             "Fetch"
         };
-        let fetch = if width >= 80 {
-            format!(
-                "{}{} F5 · {}  ",
-                self.icon(" "),
-                label,
-                self.fetch_age(name)
-            )
-        } else if width >= 52 {
-            format!("{label} F5  ")
-        } else {
-            format!("{label} ")
-        };
-        let mut buttons = vec![(fetch, Action::Command("fetch".into()))];
-        let status = &self.ws.status;
-        if width >= 110 && !status.upstream.is_empty() {
-            let upstream = clipped(&status.upstream, usize::from(width / 6));
-            buttons.push((format!("{upstream} · "), Action::Command("sync".into())));
+        let mut buttons = Vec::new();
+        let direct = matches!(
+            state,
+            Direction::Fetch | Direction::Push(_) | Direction::Pull(_)
+        );
+        let show_status = (failed || running) && state != Direction::Fetch;
+        if width >= 80 || !direct || show_status {
+            let caption = if state == Direction::Fetch {
+                format!("Last fetch · {} ", self.fetch_age(name))
+            } else if width >= 80 {
+                format!("{}{fetch} F5 · {} ", self.icon(" "), self.fetch_age(name))
+            } else if width >= 52 {
+                format!("{fetch} F5 ")
+            } else {
+                format!("{fetch} ")
+            };
+            buttons.push((
+                caption,
+                style(if failed { p.bad } else { p.muted }).bg(p.panel),
+                Action::Command("fetch".into()),
+            ));
         }
-        let label = self.sync_label();
-        let (glyph, action) = match label.split_whitespace().next().unwrap_or("") {
-            "Push" => (" ", "Push"),
-            "Pull" => (" ", "Pull"),
-            "Publish" => (" ", "Publish"),
-            "Resolve" if width >= 80 => (" ", "Resolve conflicts"),
-            "Fetch" => (" ", "Sync"),
-            other => (" ", other),
+        let status = &self.ws.status;
+        if !direct && width >= 110 && !status.upstream.is_empty() {
+            let upstream = clipped(&status.upstream, usize::from(width / 6));
+            buttons.push((
+                format!("{upstream} "),
+                style(p.fg).bg(p.panel),
+                Action::Command("sync".into()),
+            ));
+        }
+        let review = |action| {
+            Action::Nav(Nav::Sync {
+                expected: None,
+                action,
+            })
+        };
+        let sync = || Action::Command("sync".into());
+        let (glyph, label, action) = match state {
+            Direction::Push(_) => (" ", "Push", review(Sync::Push)),
+            Direction::Pull(_) => (" ", "Pull", review(Sync::Pull)),
+            Direction::Fetch => (" ", fetch, Action::Command("fetch".into())),
+            Direction::Compare(..) => (" ", "Compare", sync()),
+            Direction::Publish => (" ", "Publish", sync()),
+            Direction::Resolve if width >= 80 => (" ", "Resolve conflicts", sync()),
+            Direction::Resolve => (" ", "Resolve", sync()),
+            Direction::Worktrees => (" ", "Worktrees", sync()),
         };
         let icon = if width >= 80 { self.icon(glyph) } else { "" };
-        buttons.push((format!("{icon}{action} "), Action::Command("sync".into())));
+        let mut primary = format!(" {icon}{label} ");
+        // A background job may be fetching a different remote from this branch's upstream.
+        if direct && width >= 52 && !name.is_empty() && !(running && state == Direction::Fetch) {
+            let target = if width >= 110
+                && !status.upstream.is_empty()
+                && status.upstream != format!("{name}/{}", status.branch)
+            {
+                &status.upstream
+            } else {
+                name
+            };
+            primary.push_str(&clipped(target, usize::from(width / 6)));
+            primary.push(' ');
+        }
+        let warn = state == Direction::Resolve || state == Direction::Fetch && failed;
+        buttons.push((
+            primary,
+            bold(if warn { p.bad } else { p.fg }).bg(p.select),
+            action,
+        ));
         if let Some((up, down)) = self.sync_counts() {
             for (arrow, count, incoming) in [("↑", up, false), ("↓", down, true)] {
                 let n = if width < 100 && count > 9999 {
@@ -324,21 +381,61 @@ impl App {
                 };
                 buttons.push((
                     format!("{arrow}{n} "),
-                    Action::Nav(navigation::Nav::CompareUpstream(incoming)),
+                    bold(p.accent).bg(p.select),
+                    Action::Nav(Nav::CompareUpstream(incoming)),
                 ));
             }
         } else if !status.upstream.is_empty() {
-            buttons.push(("↑? ↓?".into(), Action::Command("sync".into())));
+            buttons.push(("↑? ↓? ".into(), bold(p.bad).bg(p.select), sync()));
         }
+        let arrow = if self.menu.as_ref().is_some_and(|m| m.dropdown) {
+            " ▴ "
+        } else {
+            " ▾ "
+        };
+        buttons.push((
+            arrow.into(),
+            bold(p.bg).bg(p.accent),
+            Action::Nav(Nav::Fetch(FetchAction::Dropdown)),
+        ));
         buttons
     }
 
     pub(super) fn toolbar(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         let w = area.width;
+        let y = u16::from(w >= 72 && area.height >= 18);
         frame.render_widget(
             Block::default().style(style(p.fg).bg(p.panel)),
-            Rect::new(0, 0, w, 2),
+            Rect::new(0, 0, w, y + 2),
         );
+        if y > 0 {
+            let mut x = 0;
+            for section in Section::ALL {
+                let width = section.title().width() as u16 + 4;
+                let active = self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|m| m.section == Some(section));
+                let paint = if active {
+                    bold(p.bg).bg(p.accent)
+                } else {
+                    style(p.fg).bg(p.bg)
+                };
+                self.button(
+                    frame,
+                    Rect::new(x, 0, width, 1),
+                    section.title(),
+                    paint,
+                    Action::Bar(section),
+                );
+                x += width;
+            }
+            frame.render_widget(
+                Paragraph::new(format!("{:>width$}", "F9  ", width = usize::from(w - x)))
+                    .style(style(p.muted).bg(p.bg)),
+                Rect::new(x, 0, w - x, 1),
+            );
+        }
         let short = self
             .ws
             .repo
@@ -355,9 +452,19 @@ impl App {
         let (a, b, c) = state.counts();
         let stats = format!(" I {a}   D {b}   ? {c} ");
         let operation = self.ws.repo.operation().unwrap_or("");
-        let controls = self.sync_buttons(w);
-        let sync_width: u16 = controls.iter().map(|(s, _)| s.width() as u16).sum();
-        let brand = if w >= 66 && w >= sync_width + 26 {
+        let mut controls = self.sync_buttons(w, p);
+        // Keep both pickers clickable next to the compact Menu even with
+        // large counts or a Fetch status. The arrow still provides Fetch.
+        if y == 0
+            && controls.iter().map(|(s, _, _)| s.width()).sum::<usize>() + 15 > usize::from(w)
+            && matches!(controls.first(), Some((_,_,Action::Command(cmd))) if cmd=="fetch")
+        {
+            controls.remove(0);
+        }
+        let sync_width: u16 = controls.iter().map(|(s, _, _)| s.width() as u16).sum();
+        let brand = if y == 0 {
+            7
+        } else if w >= 66 && w >= sync_width + 26 {
             10
         } else {
             0
@@ -367,10 +474,13 @@ impl App {
         } else {
             0
         };
-        let space = w - brand - sync_width - stat_width;
+        let space = w.saturating_sub(brand + sync_width + stat_width);
         let project_width = space / 2;
         let branch_width = space - project_width;
         let make = |glyph: &str, value: &str, width: u16| {
+            if width < 7 {
+                return clipped(value, usize::from(width));
+            }
             let icon = self.icon(glyph);
             format!(
                 "{icon}{} ▾",
@@ -382,22 +492,26 @@ impl App {
         if brand > 0 {
             self.button(
                 frame,
-                Rect::new(0, 0, brand, 1),
-                "FORKROCK",
+                Rect::new(0, y, brand, 1),
+                if y == 0 { "Menu ▾" } else { "FORKROCK" },
                 bold(p.bg).bg(p.accent),
-                Action::Context,
+                if y == 0 {
+                    Action::Bar(Section::Root)
+                } else {
+                    Action::Context
+                },
             );
         }
         self.button(
             frame,
-            Rect::new(brand, 0, project_width, 1),
+            Rect::new(brand, y, project_width, 1),
             &project,
             bold(p.fg).bg(p.panel),
             Action::Command("repos".into()),
         );
         self.button(
             frame,
-            Rect::new(brand + project_width, 0, branch_width, 1),
+            Rect::new(brand + project_width, y, branch_width, 1),
             &branch,
             bold(p.accent).bg(p.select),
             Action::Command("branches".into()),
@@ -405,30 +519,16 @@ impl App {
         if stat_width > 0 {
             frame.render_widget(
                 Paragraph::new(stats).style(style(p.muted).bg(p.panel)),
-                Rect::new(brand + space, 0, stat_width, 1),
+                Rect::new(brand + space, y, stat_width, 1),
             );
         }
         let mut x = w - sync_width;
-        for (text, action) in controls {
+        for (text, paint, action) in controls {
             let width = text.width() as u16;
-            let color = if text.contains("Retry")
-                || text.contains("Resolve")
-                || text.contains('↑') && self.tracking_missing()
-            {
-                p.bad
-            } else {
-                p.accent
-            };
-            self.button(
-                frame,
-                Rect::new(x, 0, width, 1),
-                &text,
-                bold(color).bg(p.panel),
-                action,
-            );
+            self.button(frame, Rect::new(x, y, width, 1), &text, paint, action);
             x += width;
         }
-        self.areas.tabs = row(area, 1);
+        self.areas.tabs = row(area, y + 1);
         let mut x = 0;
         let primary = [
             (Tab::Changes, " ", "1 Changes", "1 File"),
@@ -448,7 +548,7 @@ impl App {
             let active = self.place.tab == tab;
             self.button(
                 frame,
-                Rect::new(x, 1, width, 1),
+                Rect::new(x, y + 1, width, 1),
                 &label,
                 if active {
                     bold(p.accent).bg(p.select)
@@ -491,7 +591,7 @@ impl App {
             end -= size;
             self.button(
                 frame,
-                Rect::new(end, 1, size, 1),
+                Rect::new(end, y + 1, size, 1),
                 &s,
                 style(p.fg).bg(p.panel),
                 action,
@@ -510,7 +610,7 @@ impl App {
             frame.render_widget(
                 Paragraph::new(label)
                     .style(style(if operation.is_empty() { p.muted } else { p.bad }).bg(p.panel)),
-                Rect::new(x, 1, end - x, 1),
+                Rect::new(x, y + 1, end - x, 1),
             );
         }
     }
@@ -701,10 +801,33 @@ impl App {
     }
 
     pub(super) fn draw_menu(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
-        let m = self.menu.as_ref().unwrap();
-        let w = (area.width - 4).min(86);
+        let m = self.menu.as_mut().unwrap();
+        let w = if m.section.is_some() {
+            area.width.min(
+                (m.items.iter().map(|(s, _)| s.width()).max().unwrap_or(0) + 8).clamp(34, 56)
+                    as u16,
+            )
+        } else if m.dropdown {
+            area.width.min((m.title.width() + 5).clamp(48, 86) as u16)
+        } else {
+            (area.width - 4).min(86)
+        };
         let h = (area.height - 2).min(m.items.len().clamp(3, 18) as u16 + 4);
-        let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+        let rect = if let Some(section) = m.section {
+            let x = self
+                .areas
+                .buttons
+                .iter()
+                .find_map(|(button, action)| {
+                    matches!(action,Action::Bar(s) if *s==section).then_some(button.x)
+                })
+                .unwrap_or(0);
+            Rect::new(x.min(area.width - w), 1, w, h)
+        } else if m.dropdown {
+            Rect::new(area.width - w, self.areas.tabs.y, w, h)
+        } else {
+            Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h)
+        };
         let title = format!(" {} ", clipped(&m.title, w as usize - 5));
         let block = Block::default()
             .borders(Borders::ALL)
@@ -720,20 +843,48 @@ impl App {
             &m.query
         };
         frame.render_widget(
-            Paragraph::new(format!(" {}{} ", self.icon("  "), plain(input)))
-                .style(style(p.muted).bg(p.bg)),
+            Paragraph::new(format!(
+                " {}{} ",
+                if self.icons { "  " } else { "" },
+                plain(input)
+            ))
+            .style(style(p.muted).bg(p.bg)),
             row(inner, 0),
         );
-        let first = offset(m.selected, m.visible.len(), (h - 4) as usize);
+        // Hover must not scroll the row away before a click.
+        let capacity = usize::from(h - 4);
+        let first = if m.section.is_some() {
+            m.first = m
+                .first
+                .min(m.selected)
+                .min(m.visible.len().saturating_sub(capacity))
+                .max((m.selected + 1).saturating_sub(capacity));
+            m.first
+        } else {
+            offset(m.selected, m.visible.len(), capacity)
+        };
         self.areas.menu = Rect::new(inner.x, inner.y + 1, inner.width, h - 4);
         self.areas.menu_first = first;
         for n in first..(first + (h - 4) as usize).min(m.visible.len()) {
-            let text = clipped(m.label(n), inner.width as usize - 3);
+            let width = inner.width as usize - 3;
+            let label = m.label(n);
+            let text = if let Some((name, key)) = label.split_once('\t') {
+                let name = clipped(name, width.saturating_sub(key.width() + 2));
+                format!(
+                    "{name}{}{key} ",
+                    " ".repeat(width.saturating_sub(name.width() + key.width() + 1))
+                )
+            } else {
+                clipped(label, width)
+            };
             let active = n == m.selected;
+            let unavailable = matches!(m.items[m.visible[n]].1, Action::Unavailable(_));
             frame.render_widget(
                 Paragraph::new(format!("{}{}", if active { " › " } else { "   " }, text)).style(
                     if active {
                         bold(p.accent).bg(p.select)
+                    } else if unavailable {
+                        style(p.muted).bg(p.panel)
                     } else {
                         style(p.fg).bg(p.panel)
                     },
@@ -747,12 +898,19 @@ impl App {
                 row(self.areas.menu, 0),
             );
         }
+        let keys = match m.visible.get(m.selected).map(|&i| &m.items[i].1) {
+            Some(Action::Unavailable(reason)) => reason,
+            _ if m.section.is_some() => " ←→ menu  ↑↓ item  Enter  Esc",
+            _ => " ↑↓ choose   Enter open   Esc back",
+        };
+        let summary = format!("{keys}   {} results", m.visible.len());
+        let footer = if summary.width() <= usize::from(inner.width) {
+            &summary
+        } else {
+            keys
+        };
         frame.render_widget(
-            Paragraph::new(format!(
-                " ↑↓ choose   Enter open   Esc back   {} results",
-                m.visible.len()
-            ))
-            .style(style(p.muted).bg(p.panel)),
+            Paragraph::new(footer).style(style(p.muted).bg(p.panel)),
             row(inner, inner.height - 1),
         );
     }

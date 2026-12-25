@@ -78,7 +78,15 @@ fn contents(frame: &mut Frame, p: &Palette, s: &Resolver, area: Rect) {
         return;
     }
     let paired = s.columns.len() == 2;
+    let marks = match s.columns.as_slice() {
+        [(_, old), (_, new)] => diff::Highlights::pair(old, new),
+        [(_, lines)] if s.view == View::Index => {
+            diff::Highlights::lines(lines, s.scroll..s.scroll + area.height as usize)
+        }
+        _ => diff::Highlights::default(),
+    };
     for (i, (title, lines)) in s.columns.iter().enumerate() {
+        let start = if i == 1 { s.columns[0].1.len() } else { 0 };
         let mut pane = area;
         if paired {
             pane.width = area.width / 2;
@@ -110,7 +118,7 @@ fn contents(frame: &mut Frame, p: &Palette, s: &Resolver, area: Rect) {
                 p.fg
             };
             frame.render_widget(
-                Paragraph::new(line.as_str())
+                Paragraph::new(marks.line(start + s.scroll + i, line, usize::from(paired), p))
                     .scroll((0, s.horizontal))
                     .style(style(fg)),
                 row(inner, i as u16),

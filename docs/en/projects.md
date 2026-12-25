@@ -8,7 +8,7 @@ Use `F2` to switch repositories and `3` to switch worktrees in the current repos
 
 1. Click the project name in the top bar, press `F2`, or enter `:repos`.
 2. In **Repositories**, type part of the name, alias, or path. Click a result or use the arrow keys and press `Enter`.
-3. Check the directory. Click **Confirm** or press uppercase `Y` to open it. Press `Esc` to cancel.
+3. Check the directory. Click **Enter/Y Open** or press `Enter`, `Y`, `y`, Cyrillic `Н` or `н`. Press `Esc` to cancel. The initial trust prompt and Git operation reviews still require uppercase Latin `Y` or their confirmation button.
 
 For an existing repository, select **Open local repository** and enter its path. To initialize one, select **New project** and enter an absolute path to a new directory under an existing parent. Confirm creation, then confirm opening the directory.
 

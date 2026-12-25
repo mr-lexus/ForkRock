@@ -10,8 +10,14 @@ pub(super) enum Nav {
     CompareBranches,
     Compare(String),
     Track(String),
-    Publish { branch: String, remote: String },
-    Sync(Arc<Upstream>, Sync),
+    Publish {
+        branch: String,
+        remote: String,
+    },
+    Sync {
+        expected: Option<Arc<Upstream>>,
+        action: Sync,
+    },
     Fetch(FetchAction),
     CompareUpstream(bool),
     UpstreamOverview(String),
@@ -97,7 +103,9 @@ impl Upstream {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Direction {
+pub(super) enum Direction {
+    Worktrees,
+    Resolve,
     Fetch,
     Publish,
     Pull(u64),
@@ -199,6 +207,18 @@ impl App {
     }
 
     fn branch_choices(&mut self, to_track: Option<String>) -> Result<()> {
+        self.reference_choices(to_track, None)
+    }
+
+    pub(super) fn integration_choices(&mut self, op: &'static str) -> Result<()> {
+        self.reference_choices(None, Some(op))
+    }
+
+    fn reference_choices(
+        &mut self,
+        to_track: Option<String>,
+        integration: Option<&'static str>,
+    ) -> Result<()> {
         let mut args = vec![
             "for-each-ref",
             "--format=%(refname)%00%(symref)",
@@ -222,6 +242,8 @@ impl App {
             let display = local.unwrap_or_else(|| name.trim_start_matches("refs/remotes/"));
             let action = if let Some(branch) = &to_track {
                 Action::Run(vec!["track".into(), branch.clone(), name.into()])
+            } else if let Some(op) = integration {
+                Action::Main(menubar::Main::Integrate(op, name.into()))
             } else {
                 Action::Nav(Nav::Compare(name.into()))
             };
@@ -238,6 +260,8 @@ impl App {
         self.menu(
             if let Some(branch) = to_track {
                 format!("Set upstream for {}", plain_text(&branch))
+            } else if let Some(op) = integration {
+                format!("Review {op} · choose branch")
             } else {
                 "Compare with HEAD".into()
             },
@@ -283,8 +307,12 @@ impl App {
         Ok(())
     }
 
-    fn sync_direction(&self) -> Direction {
-        if self.tracking_missing() {
+    pub(super) fn sync_direction(&self) -> Direction {
+        if self.ws.repo.bare {
+            Direction::Worktrees
+        } else if self.resolving() {
+            Direction::Resolve
+        } else if self.tracking_missing() {
             Direction::Fetch
         } else {
             direction(&self.ws.status)
@@ -299,13 +327,9 @@ impl App {
     }
 
     pub(super) fn sync_label(&self) -> String {
-        if self.ws.repo.bare {
-            return "Worktrees".into();
-        }
-        if self.resolving() {
-            return "Resolve".into();
-        }
         match self.sync_direction() {
+            Direction::Worktrees => "Worktrees".into(),
+            Direction::Resolve => "Resolve".into(),
             Direction::Fetch => "Fetch".into(),
             Direction::Publish => "Publish".into(),
             Direction::Push(n) => format!("Push ↑{n}"),
@@ -344,7 +368,12 @@ impl App {
             if self.tracking_missing() {
                 title = format!("Upstream unavailable · {}", plain_text(&status.upstream));
             }
-            let action = |verb| Action::Nav(Nav::Sync(target.clone(), verb));
+            let action = |action| {
+                Action::Nav(Nav::Sync {
+                    expected: Some(target.clone()),
+                    action,
+                })
+            };
             match state {
                 Direction::Pull(n) => items.push((
                     format!("{}Pull ↓{n} · fetch, then review", self.icon("  ")),
@@ -518,17 +547,27 @@ impl App {
                 };
                 Ok(())
             }
-            Nav::Sync(up, action) => {
-                let status = &self.ws.status;
+            Nav::Sync { expected, action } => {
+                // Menu entries pin their target when opened. The toolbar resolves it on click.
+                let current = Upstream::read(&self.ws.repo, &self.ws.status.branch)?;
                 ensure!(
-                    Some(up.as_ref()) == Upstream::read(&self.ws.repo, &status.branch)?.as_ref(),
+                    expected.is_none() || expected.as_deref() == current.as_ref(),
                     "Upstream changed. Reopen Sync"
                 );
+                let Some(up) = current else {
+                    return self.sync_menu();
+                };
                 match (action, self.sync_direction()) {
                     (Sync::Push, Direction::Push(_)) => {
                         self.request(vec!["push".into(), up.remote.clone(), up.push_spec()])
                     }
-                    (Sync::Pull, Direction::Pull(_))
+                    (
+                        Sync::Pull,
+                        Direction::Pull(_)
+                        | Direction::Push(_)
+                        | Direction::Fetch
+                        | Direction::Compare(..),
+                    )
                     | (Sync::Integrate(_), Direction::Compare(..)) => {
                         self.request(vec![
                             "fetch".into(),
@@ -539,7 +578,7 @@ impl App {
                             Sync::Integrate(method) => Some(method),
                             _ => None,
                         };
-                        self.navigation = Pending::Pull(up, method);
+                        self.navigation = Pending::Pull(Arc::new(up), method);
                         Ok(())
                     }
                     _ => bail!("Branch state changed. Reopen Sync"),
@@ -638,8 +677,16 @@ impl App {
                     .context("Git operation completed, but the preference could not be saved")?;
             }
             Pending::None => match args[0].as_str() {
-                "project" if args.get(1).is_some_and(|s| s == "init") => {
-                    self.request(vec!["open".into(), args[2].clone()])?
+                "project"
+                    if args
+                        .get(1)
+                        .is_some_and(|s| matches!(s.as_str(), "init" | "clone")) =>
+                {
+                    self.reload_navigation()?;
+                    self.request(vec![
+                        "open".into(),
+                        args.last().context("Missing project path")?.clone(),
+                    ])?
                 }
                 "branch" => self.menu(
                     "Branch created",
