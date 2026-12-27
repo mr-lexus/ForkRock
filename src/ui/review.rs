@@ -43,7 +43,7 @@ fn current_change<'a>(status: &'a Status, path: &str) -> Option<&'a Change> {
 fn patch(repo: &Repo, change: &Change, side: Layer) -> Result<Preview> {
     let text = repo.diff(change, side)?;
     let title = format!("{side:?} · {}", change.path.display());
-    Ok(Preview::from(&title, &text))
+    Ok(Preview::file_change(&title, &text, change))
 }
 
 fn complete(lines: &[String]) -> bool {
@@ -401,6 +401,9 @@ impl App {
                 && patch(repo, &change, self.place.layer)?.lines == self.preview.lines,
             "Stale diff. Refresh first."
         );
+        if self.place.focus {
+            self.preview.view.require_source(&self.place)?;
+        }
         let selection = self.place.focus.then(|| self.selection());
         let entry = Review {
             path,
@@ -487,17 +490,20 @@ impl App {
                 self.busy = None;
                 self.deferred = None;
                 self.ws.status = status;
+                self.draft_key = draft_key(&self.ws);
+                self.refresh_selection();
                 self.place = Place {
                     item,
                     cursor: *cursor,
                     layer: side,
                     focus: true,
                     split: self.place.split,
+                    wrap: self.place.wrap,
                     ..Place::default()
                 };
                 self.rows();
                 self.stamp = Some(stamp);
-                self.preview = current;
+                self.preview = current.with_context(&self.ws.repo.root, &AtomicBool::new(false));
                 self.notice = notice;
             } else {
                 let details = comparison(note, &current.lines, state, verified);

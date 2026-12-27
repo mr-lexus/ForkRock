@@ -16,6 +16,7 @@ pub(super) struct Browser {
     pub parent: usize,
     pub filter: String,
     pub file: usize,
+    pub files_scroll: ListScroll,
     pub selected_file: Option<String>,
     pub files_focused: bool,
 }
@@ -78,7 +79,7 @@ impl App {
     }
 
     pub(super) fn history_back(&mut self) -> bool {
-        if self.place.tab != Tab::History {
+        if !self.place.tab.browser() {
             return false;
         }
         match self.history_panel() {
@@ -92,6 +93,19 @@ impl App {
 
     pub(super) fn history_has_files(&self) -> bool {
         self.place.history.pair.is_some() || self.current_oid().is_some()
+    }
+
+    pub(super) fn move_panel(&mut self, right: bool) {
+        if self.place.tab.browser() {
+            match (right, self.history_panel()) {
+                (true, Panel::Patch) | (false, Panel::Commits) => (),
+                (false, Panel::Files) if self.place.history.pair.is_some() => (),
+                _ => self.cycle_history(!right),
+            }
+        } else if self.place.tab != Tab::Page {
+            self.place.focus = right;
+            self.place.anchor = None;
+        }
     }
 
     pub(super) fn cycle_history(&mut self, reverse: bool) {
@@ -116,6 +130,7 @@ impl App {
         self.place = Place {
             tab: Tab::History,
             split: self.place.split,
+            wrap: self.place.wrap,
             history: Browser {
                 pair: Some((from, to, title)),
                 files_focused: true,
@@ -151,11 +166,14 @@ impl App {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        let stash = self.place.tab == Tab::Stashes;
         let pair = self.place.history.pair.clone();
         let parent = self.place.history.parent;
         self.preview = Preview::from("Patch", "");
         self.job(false, move |cancel| {
-            let view = if let Some((from, to, title)) = pair {
+            let view = if stash {
+                history::stash_view(&root, selection.first().context("Select a stash")?, cancel)?
+            } else if let Some((from, to, title)) = pair {
                 history::CommitView {
                     message: title,
                     files: history::range_files(&root, &from, &to, cancel)?,
@@ -217,10 +235,17 @@ impl App {
         let root = self.ws.repo.root.clone();
         let title = plain_text(&file.path);
         self.place.history.selected_file = Some(file.path.clone());
+        if image_path(&file.path) {
+            let source = file.source().to_owned();
+            self.load_image(title, Ok(vec![file.path, source]));
+            return;
+        }
         self.preview = Preview::from(&title, "");
         self.job(false, move |cancel| {
             let body = file.patch(&root, cancel)?;
-            Ok(Response::Preview(Preview::from(&title, &body)))
+            Ok(Response::Preview(
+                Preview::from(&title, &body).with_context(&root, cancel),
+            ))
         });
     }
 
@@ -235,6 +260,7 @@ impl App {
         self.place.history.filter = filter;
         self.place.history.selected_file = None;
         self.place.history.file = 0;
+        self.place.history.files_scroll.follow_selection();
         self.reset_patch();
         if let Some(listing) = self.listing.as_mut() {
             listing.filter(&self.place.history.filter);
@@ -252,6 +278,7 @@ impl App {
             .file
             .saturating_add_signed(delta)
             .min(listing.visible.len().saturating_sub(1));
+        self.place.history.files_scroll.follow_selection();
         if pos != self.place.history.file {
             self.place.history.file = pos;
             self.reset_patch();
@@ -263,6 +290,7 @@ impl App {
         self.place.history.parent = index;
         self.place.history.selected_file = None;
         self.place.history.file = 0;
+        self.place.history.files_scroll.follow_selection();
         self.reset_patch();
         self.listing = None;
         self.deferred = None;
@@ -273,7 +301,8 @@ impl App {
         if index >= self.rows.len() {
             return;
         }
-        let anchor = if extend {
+        self.place.list_scroll.follow_selection();
+        let anchor = if extend && self.place.tab == Tab::History {
             self.place
                 .history
                 .anchor
@@ -329,45 +358,41 @@ impl App {
             return Ok(false);
         }
         let panel = if files { Panel::Files } else { Panel::Commits };
-        match m.kind {
-            ScrollUp | ScrollDown => {
-                let previous = self.history_panel();
-                self.focus_history(panel);
-                self.step(if m.kind == ScrollUp { -3 } else { 3 });
-                self.focus_history(previous);
+        if let Down(button @ (MouseButton::Left | MouseButton::Right)) = m.kind {
+            let double = self.last_click.take().is_some_and(|(t, x, y)| {
+                x == m.column && y == m.row && t.elapsed() < Duration::from_millis(380)
+            });
+            if !double && button == MouseButton::Left {
+                self.last_click = Some((Instant::now(), m.column, m.row));
             }
-            Down(button @ (MouseButton::Left | MouseButton::Right)) => {
-                let double = self.last_click.take().is_some_and(|(t, x, y)| {
-                    x == m.column && y == m.row && t.elapsed() < Duration::from_millis(380)
-                });
-                if !double && button == MouseButton::Left {
-                    self.last_click = Some((Instant::now(), m.column, m.row));
+            if files {
+                let i = usize::from(m.row - self.areas.files.y) + self.areas.files_top;
+                if !self.listing.as_ref().is_some_and(|l| i < l.visible.len()) {
+                    return Ok(true);
                 }
-                if files {
-                    let i = usize::from(m.row - self.areas.files.y) + self.areas.files_top;
-                    if !self.listing.as_ref().is_some_and(|l| i < l.visible.len()) {
-                        return Ok(true);
-                    }
-                    self.focus_history(panel);
-                    self.step_file(i as isize - self.place.history.file as isize);
+                self.focus_history(panel);
+                self.step_file(i as isize - self.place.history.file as isize);
+            } else {
+                let i = usize::from((m.row - self.areas.list.y) / self.areas.commit_height.max(1))
+                    + self.areas.top;
+                if i >= self.rows.len() {
+                    return Ok(true);
+                }
+                if button == MouseButton::Right && self.history_span().contains(&i) {
+                    self.focus_history(Panel::Commits);
                 } else {
-                    let i =
-                        usize::from((m.row - self.areas.list.y) / self.areas.commit_height.max(1))
-                            + self.areas.top;
-                    if i >= self.rows.len() {
-                        return Ok(true);
-                    }
                     self.select_commit(i, m.modifiers.contains(KeyModifiers::SHIFT));
                 }
-                if button == MouseButton::Right {
-                    self.context_menu()?;
-                } else if (double || self.areas.tabs.width < 98)
-                    && !m.modifiers.contains(KeyModifiers::SHIFT)
-                {
-                    self.enter()?;
-                }
             }
-            _ => {}
+            if button == MouseButton::Right {
+                self.context_menu()?;
+            } else if (double
+                || self.areas.tabs.width < 98
+                    && !(files && self.selected_path().is_some_and(image_path)))
+                && !m.modifiers.contains(KeyModifiers::SHIFT)
+            {
+                self.enter()?;
+            }
         }
         Ok(true)
     }

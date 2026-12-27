@@ -138,7 +138,7 @@ impl App {
         let mut items = vec![
             (
                 format!("{}Open local repository…", self.icon("  ")),
-                Action::Input(Mode::Command, "open ".into()),
+                Action::Browse { add_only: false },
             ),
             (
                 format!("{}New project · absolute path…", self.icon("  ")),
@@ -308,9 +308,13 @@ impl App {
     }
 
     pub(super) fn sync_direction(&self) -> Direction {
+        self.direction_for(self.resolving())
+    }
+
+    pub(super) fn direction_for(&self, resolving: bool) -> Direction {
         if self.ws.repo.bare {
             Direction::Worktrees
-        } else if self.resolving() {
+        } else if resolving {
             Direction::Resolve
         } else if self.tracking_missing() {
             Direction::Fetch
@@ -721,6 +725,7 @@ impl App {
     pub(super) fn reload_navigation(&mut self) -> Result<()> {
         // A follow-up preview must not use a status queued before the Git operation.
         self.ws = Workspace::open(self.ws.repo.clone())?;
+        self.operation = self.ws.repo.operation();
         self.monitor = Monitor::start(&self.ws);
         self.draft_key = draft_key(&self.ws);
         self.refresh_selection();

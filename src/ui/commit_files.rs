@@ -4,12 +4,14 @@ use super::*;
 #[derive(Clone, Debug)]
 pub(super) enum HistoryAction {
     FocusFiles,
+    GraphScope,
     FilterFiles,
     Previous,
     Parents,
     Parent(usize),
     Compare(String, String),
     Branch(String),
+    CherryPick(Vec<String>, usize),
     Inspect(Vec<String>),
     Mark(String, bool),
     StartBisect,
@@ -20,6 +22,12 @@ impl App {
         use HistoryAction::*;
         let mut items = vec![];
         let files = self.history_panel() != Panel::Commits;
+        if self.selected_path().is_some_and(image_path) {
+            items.push((
+                format!("{}View image  i", self.icon("  ")),
+                Action::File("image"),
+            ));
+        }
         let matched_file = matches!(self.target(), Some(Target::Commit(e)) if e.path.is_some());
         if (files && self.selected_commit_file().is_some()) || (!files && matched_file) {
             for (icon, caption, verb) in [
@@ -34,12 +42,16 @@ impl App {
             items.push((format!("{}{caption}", self.icon(icon)), action));
         };
         if files {
+            if self.selected_path().is_some() {
+                add("  ", "Copy relative path  Y", Action::CopyPath);
+            }
             add("  ", "Filter files", Action::History(FilterFiles));
             add(
                 "  ",
                 "Split / unified diff  D",
                 Action::Command("split".into()),
             );
+            add("  ", "Wrap long lines  W", Action::Command("wrap".into()));
             add("  ", "Back  Ctrl+O", Action::History(Previous));
         }
         if let Some(oid) = self.current_oid() {
@@ -72,22 +84,39 @@ impl App {
                 "New branch from commit…",
                 Action::History(Branch(oid.clone())),
             );
-            if self.history_span().count() == 1 {
-                for (glyph, label, op) in [
-                    ("  ", "Cherry-pick", "cherry-pick"),
-                    ("  ", "Revert", "revert"),
-                ] {
-                    let mut args = vec![op.to_owned()];
-                    if merge {
-                        args.extend(["-m".into(), (self.place.history.parent + 1).to_string()]);
-                    }
-                    args.push(oid.clone());
-                    add(
-                        glyph,
-                        &format!("{label} {}…", short_id(&oid)),
-                        Action::Run(args),
-                    );
+            let span = self.history_span();
+            if span.clone().count() == 1 {
+                let parent = self.place.history.parent + 1;
+                add(
+                    "  ",
+                    &format!("Cherry-pick {}…", short_id(&oid)),
+                    Action::History(CherryPick(vec![oid.clone()], parent)),
+                );
+                let mut args = vec!["revert".to_owned()];
+                if merge {
+                    args.extend(["-m".into(), parent.to_string()]);
                 }
+                args.push(oid.clone());
+                add(
+                    "  ",
+                    &format!("Revert {}…", short_id(&oid)),
+                    Action::Run(args),
+                );
+            } else {
+                let mut commits = span
+                    .map(|i| match &self.rows[i].target {
+                        Target::Commit(e) => Ok(e.oid.clone()),
+                        _ => bail!("Select commits in History"),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if !history::parse(&self.place.query)?.oldest {
+                    commits.reverse();
+                }
+                add(
+                    "  ",
+                    &format!("Cherry-pick {} commits…", commits.len()),
+                    Action::History(CherryPick(commits, 1)),
+                );
             }
             if self.ws.status.oid != oid && !self.ws.status.oid.is_empty() {
                 add(
@@ -96,7 +125,6 @@ impl App {
                     Action::History(Compare(oid.clone(), self.ws.status.oid.clone())),
                 );
             }
-            add("  ", "Toggle graph  g", Action::Command("graph".into()));
             add(
                 "  ",
                 "Mark good for bisect  G",
@@ -119,6 +147,18 @@ impl App {
                 );
             }
         }
+        add("  ", "Toggle graph  g", Action::Command("graph".into()));
+        if self.place.graph {
+            add(
+                "  ",
+                if self.place.query == "scope:all" {
+                    "Graph of HEAD"
+                } else {
+                    "Graph of all refs"
+                },
+                Action::History(GraphScope),
+            );
+        }
         add(
             "  ",
             "Search history",
@@ -136,6 +176,26 @@ impl App {
     pub(super) fn history_action(&mut self, action: HistoryAction) -> Result<()> {
         match action {
             HistoryAction::FocusFiles => self.focus_history(Panel::Files),
+            HistoryAction::GraphScope => {
+                self.record();
+                self.place = Place {
+                    tab: Tab::History,
+                    graph: true,
+                    split: self.place.split,
+                    wrap: self.place.wrap,
+                    zoom: self.place.zoom,
+                    history_limit: self.place.history_limit,
+                    filter: self.place.filter.clone(),
+                    query: if self.place.query == "scope:all" {
+                        String::new()
+                    } else {
+                        "scope:all".into()
+                    },
+                    selected_oid: self.current_oid(),
+                    ..Default::default()
+                };
+                self.populate();
+            }
             HistoryAction::FilterFiles => {
                 self.focus_history(Panel::Files);
                 self.action(Action::Filter)?;
@@ -175,6 +235,7 @@ impl App {
                 self.show_range_files(from, to, label);
             }
             HistoryAction::Branch(oid) => self.new_branch_from(oid),
+            HistoryAction::CherryPick(commits, parent) => self.start_pick(commits, parent)?,
             HistoryAction::Inspect(args) => self.inspect(args, 0),
             HistoryAction::Mark(oid, good) => {
                 ensure!(
@@ -265,18 +326,41 @@ mod tests {
         for width in [98, 119] {
             draw(&mut app, width, 24)?;
             assert_eq!(app.areas.detail.width, 0);
+            assert_eq!(app.areas.files_divider.width, 0);
             assert!(app.areas.files.width > 0 && app.areas.list.width > 0);
             app.enter()?;
             draw(&mut app, width, 24)?;
             assert_eq!(app.areas.list.width, 0);
             assert!(app.areas.files.width > 0 && app.areas.detail.width > 0);
+            assert_eq!(app.areas.files_divider.width, 2);
             app.history_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT), 1)?;
         }
         let frame = draw(&mut app, 40, 10)?;
         assert!(frame.contains("Commits") && !frame.contains("Changed files"));
+        app.graph();
+        ready(&mut app)?;
+        let appearance = (app.icons, app.profile.light);
+        for icons in [true, false] {
+            app.icons = icons;
+            app.profile.light = !icons;
+            for (width, height) in [(40, 10), (120, 25), (180, 34)] {
+                let text = draw(&mut app, width, height)?;
+                assert!(text.contains("Graph · HEAD") && text.contains("●"));
+                assert_eq!(text.contains(''), icons);
+                if height > 10 {
+                    assert!(text.contains("Alice") && text.contains(short_id(&head)));
+                    assert!(text.contains("All refs") && text.contains('◆'));
+                }
+            }
+        }
+        (app.icons, app.profile.light) = appearance;
+        app.graph();
+        ready(&mut app)?;
+        assert_eq!(app.current_oid().as_deref(), Some(head.as_str()));
         app.enter()?;
         assert!(draw(&mut app, 97, 24)?.contains("Changed files"));
         assert_eq!(app.areas.detail.width, 0);
+        assert_eq!(app.areas.files_divider.width, 0);
         app.enter()?;
         assert!(draw(&mut app, 80, 24)?.contains("+third"));
         assert_eq!(app.areas.files.width, 0);
@@ -288,6 +372,17 @@ mod tests {
         ready(&mut app)?;
         let combined = draw(&mut app, 132, 35)?;
         assert!(combined.contains("2 commits"));
+        app.mouse(event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: app.areas.list.x,
+            row: app.areas.list.y,
+            modifiers: KeyModifiers::NONE,
+        })?;
+        choose(&mut app, "Cherry-pick 2 commits")?;
+        let picker = app.picker.take().context("Missing branch picker")?;
+        assert_eq!(picker.commits.len(), 2);
+        assert_eq!(picker.commits[1], head);
+        assert!(app.confirm.is_none());
         assert!(app.preview.lines.iter().any(|s| s == "+third"));
         assert!(!app.preview.lines.iter().any(|s| s == "-second"));
         let mouse = |x, y, modifiers| event::MouseEvent {
@@ -311,11 +406,45 @@ mod tests {
         assert!(app.history_back());
         app.select_commit(0, false);
         ready(&mut app)?;
-        for (label, cmd) in [
-            ("Copy SHA", "project"),
-            ("Cherry-pick", "cherry-pick"),
-            ("Revert", "revert"),
-        ] {
+        app.context_menu()?;
+        choose(&mut app, "Cherry-pick")?;
+        assert!(app.confirm.is_none());
+        assert!(draw(&mut app, 40, 10)?.contains("Target branch"));
+        assert_eq!(app.areas.menu.height, 1);
+        app.mouse(event::MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: app.areas.menu.x,
+            row: app.areas.menu.y,
+            modifiers: KeyModifiers::NONE,
+        })?;
+        draw(&mut app, 40, 10)?;
+        assert_eq!(app.areas.menu_first, 1);
+        assert_eq!(app.picker.as_ref().unwrap().selected, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.picker.as_ref().unwrap().result.is_none() {
+            app.tick()?;
+            ensure!(
+                Instant::now() < deadline,
+                "{}",
+                app.picker.as_ref().unwrap().text
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let panel = draw(&mut app, 120, 24)?;
+        assert!(panel.contains("No conflicts predicted") && panel.contains("+third"));
+        let ok = app.areas.pick_ok;
+        app.mouse(mouse(ok.x, ok.y, KeyModifiers::NONE))?;
+        let prompt = app
+            .confirm
+            .as_ref()
+            .context("Missing target confirmation")?;
+        assert_eq!(prompt.args, ["cherry-pick", "published"]);
+        assert!(prompt.message.contains(short_id(&head)));
+        app.action(Action::Cancel)?;
+        assert!(app.picker.is_some());
+        app.pick_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))?;
+        assert!(app.picker.is_none());
+        for (label, cmd) in [("Copy SHA", "project"), ("Revert", "revert")] {
             app.context_menu()?;
             choose(&mut app, label)?;
             let prompt = app.confirm.take().context("missing preview")?;
@@ -345,6 +474,177 @@ mod tests {
             &app.confirm.take().unwrap().args[..3],
             ["revert", "-m", "2"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn history_list_scrollbars() -> Result<()> {
+        use crate::ui::tests::{isolated_ui_test, ready, screen};
+        use MouseButton::Left;
+        use MouseEventKind::{Down, Drag, ScrollDown, ScrollUp, Up};
+
+        if !isolated_ui_test("ui::commit_files::tests::history_list_scrollbars")? {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let git = |args: &[&str]| forkrock::repository::output(root, args);
+        git(&["init", "-q", "--template="])?;
+        git(&["config", "user.name", "Test"])?;
+        git(&["config", "user.email", "test@example.invalid"])?;
+        for i in 0..40 {
+            fs::write(root.join(format!("{i:02}.txt")), format!("line {i}\n"))?;
+        }
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "many files"])?;
+
+        let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+        app.tab(Tab::History);
+        ready(&mut app)?;
+        // Reuse a real commit so every position has the same file list.
+        app.rows.resize(40, app.rows[0].clone());
+        app.focus_history(Panel::Patch);
+        screen(&mut app, 132, 25)?;
+        assert_eq!(app.areas.commit_height, 2);
+        let commits = app.areas.list;
+        let mouse = |kind, column, row| event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let patch = app.preview.lines.clone();
+        let check_selection = |app: &App| {
+            assert!(app.history_panel() == Panel::Patch);
+            assert_eq!((app.place.item, app.place.history.file), (0, 0));
+            assert_eq!(app.selected_commit_file().unwrap().path, "00.txt");
+            assert_eq!(app.preview.lines, patch);
+            assert!(app.busy.is_none() && app.deferred.is_none());
+        };
+        let drag_to_end = |app: &mut App, area: ratatui::layout::Rect| -> Result<()> {
+            app.mouse(mouse(Down(Left), area.right(), area.y))?;
+            app.mouse(mouse(Drag(Left), area.right(), area.bottom() - 1))?;
+            app.mouse(mouse(Up(Left), area.right(), area.bottom() - 1))?;
+            screen(app, 132, 25)?;
+            assert!(app.drag.is_none());
+            check_selection(app);
+            Ok(())
+        };
+
+        app.mouse(mouse(ScrollDown, commits.x, commits.y))?;
+        screen(&mut app, 132, 25)?;
+        assert!(app.areas.top > 0);
+        check_selection(&app);
+        app.mouse(mouse(ScrollUp, commits.x, commits.y))?;
+        screen(&mut app, 132, 25)?;
+        assert_eq!(app.areas.top, 0);
+        drag_to_end(&mut app, commits)?;
+        let top = 40 - usize::from(commits.height / 2);
+        assert_eq!(app.areas.top, top);
+        assert_eq!(app.areas.files_top, 0);
+        let files = app.areas.files;
+
+        app.mouse(mouse(ScrollDown, files.x, files.y))?;
+        screen(&mut app, 132, 25)?;
+        assert!(app.areas.files_top > 0);
+        check_selection(&app);
+        app.mouse(mouse(ScrollUp, files.x, files.y))?;
+        screen(&mut app, 132, 25)?;
+        assert_eq!(app.areas.files_top, 0);
+        drag_to_end(&mut app, files)?;
+        assert_eq!(app.areas.top, top);
+        assert_eq!(app.areas.files_top, 40 - usize::from(files.height));
+
+        let file = app.areas.files_top + 1;
+        app.mouse(mouse(Down(Left), files.x, files.y + 1))?;
+        ready(&mut app)?;
+        screen(&mut app, 132, 25)?;
+        assert_eq!(app.place.history.file, file);
+        assert!(app.preview.lines.contains(&format!("+line {file}")));
+        app.mouse(mouse(Down(Left), files.right(), files.y))?;
+        app.mouse(mouse(Up(Left), files.right(), files.y))?;
+        screen(&mut app, 132, 25)?;
+        assert_eq!(app.areas.files_top, 0);
+        assert_eq!(app.place.history.file, file);
+        app.step(-1);
+        ready(&mut app)?;
+        screen(&mut app, 132, 25)?;
+        let first = app.areas.files_top;
+        assert_eq!(app.place.history.file, file - 1);
+        assert!((first..first + usize::from(files.height)).contains(&(file - 1)));
+
+        assert_eq!(app.areas.top, top);
+        app.mouse(mouse(Down(Left), commits.x, commits.y + 3))?;
+        ready(&mut app)?;
+        assert_eq!(app.place.item, top + 1);
+        app.place.graph = true;
+        screen(&mut app, 80, 14)?;
+        assert_eq!(app.areas.commit_height, 1);
+        let graph = app.areas.list;
+        app.mouse(mouse(Down(Left), graph.right(), graph.y))?;
+        app.mouse(mouse(Up(Left), graph.right(), graph.y))?;
+        screen(&mut app, 80, 14)?;
+        assert_eq!(app.areas.top, 0);
+        assert_eq!(app.place.item, top + 1);
+        app.step(-1);
+        ready(&mut app)?;
+        screen(&mut app, 80, 14)?;
+        let first = app.areas.top;
+        assert_eq!(app.place.item, top);
+        assert!((first..first + usize::from(graph.height)).contains(&top));
+        Ok(())
+    }
+
+    #[test]
+    fn resize_history_files_without_a_commit_list() -> Result<()> {
+        use crate::ui::tests::{isolated_ui_test, screen};
+        use MouseEventKind::{Down, Drag, Up};
+
+        if !isolated_ui_test("ui::commit_files::tests::resize_history_files_without_a_commit_list")?
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        forkrock::repository::output(temp.path(), &["init", "-q", "--template="])?;
+        let mut app = App::open(Workspace::open(Repo::discover(temp.path())?)?)?;
+        app.place.tab = Tab::History;
+        app.place.history.pair = Some(("a".into(), "b".into(), "range".into()));
+        app.focus_history(Panel::Files);
+        screen(&mut app, 100, 24)?;
+        assert!(app.areas.divider.is_none());
+        let edge = app.areas.files_divider;
+        let mouse = |kind, column, row| event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let left = MouseButton::Left;
+        app.mouse(mouse(Down(left), edge.x, edge.y - 1))?;
+        assert!(app.drag.is_none());
+        app.mouse(mouse(Down(left), edge.x, edge.y))?;
+        app.mouse(mouse(Drag(left), 99, edge.y))?;
+        screen(&mut app, 100, 24)?;
+        assert_eq!(app.areas.detail.width + 2, 37);
+        app.mouse(mouse(Drag(left), 0, edge.y))?;
+        screen(&mut app, 100, 24)?;
+        assert_eq!(app.areas.files.width + 2, 24);
+        app.mouse(mouse(Drag(left), edge.x + 10, edge.y))?;
+        app.mouse(mouse(Up(left), edge.x + 10, edge.y))?;
+        app.profile = Profile::load(&app.ws.repo)?;
+        screen(&mut app, 200, 24)?;
+        assert_eq!(app.areas.files.width + 2, 70);
+        assert!(app.history_panel() == Panel::Files);
+
+        let edge = app.areas.files_divider;
+        app.mouse(mouse(Down(left), edge.x, edge.y))?;
+        app.mouse(mouse(Drag(left), 0, edge.y))?;
+        app.interrupt_gesture();
+        screen(&mut app, 200, 24)?;
+        assert_eq!(app.areas.files.width + 2, 70);
+        app.command("layout reset")?;
+        screen(&mut app, 200, 24)?;
+        assert_eq!(app.areas.files.width + 2, 50);
         Ok(())
     }
 

@@ -50,8 +50,9 @@ impl Section {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Main {
+    Palette,
     Preferences,
     Settings,
     Diagnostics,
@@ -82,8 +83,40 @@ fn project(verb: &str) -> Action {
     Action::Run(vec!["project".into(), verb.into()])
 }
 
+// Only compare actions shared by multiple menus. Similar labels can refer to
+// different targets, e.g. deleting a selected branch vs choosing one to delete.
+fn same_command(a: &Action, b: &Action) -> bool {
+    match (a, b) {
+        (Action::Command(a), Action::Command(b)) => a == b,
+        (Action::Input(am, a), Action::Input(bm, b)) => am == bm && a == b,
+        (Action::Main(a), Action::Main(b)) => a == b,
+        (Action::Help(a), Action::Help(b)) => a == b,
+        (Action::ChooseTheme, Action::ChooseTheme)
+        | (Action::OpenSettings, Action::OpenSettings)
+        | (Action::CopyPath, Action::CopyPath)
+        | (Action::Filter, Action::Filter)
+        | (Action::SelectFiles, Action::SelectFiles)
+        | (Action::All, Action::All)
+        | (Action::Draft, Action::Draft)
+        | (Action::Branch(BranchAction::New), Action::Branch(BranchAction::New))
+        | (Action::Nav(Nav::CompareBranches), Action::Nav(Nav::CompareBranches)) => true,
+        _ => false,
+    }
+}
+
+fn palette_label(group: &str, label: &str) -> String {
+    // The menu bar uses tabs for shortcuts, context menus use icons and two spaces.
+    let label = label
+        .trim_start_matches(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+        .trim_start();
+    match label.split_once('\t').or_else(|| label.rsplit_once("  ")) {
+        Some((name, key)) => format!("{}\t{group} · {key}", name.trim_end()),
+        None => format!("{label}\t{group}"),
+    }
+}
+
 impl App {
-    pub(super) fn open_bar(&mut self, section: Section) -> Result<()> {
+    fn bar_items(&self, section: Section) -> Vec<(String, Action)> {
         use Action::{Main as Item, Unavailable};
         use Main::*;
         use Section::*;
@@ -110,9 +143,13 @@ impl App {
                     .collect(),
                 File => vec![
                     ("New repository…".into(), input("project init ")),
-                    ("Add local repository…".into(), input("project add ")),
+                    (
+                        "Add local repository…".into(),
+                        Action::Browse { add_only: true },
+                    ),
                     ("Clone repository…".into(), input("project clone ")),
                     ("Open repository…\tF2".into(), command("repos")),
+                    ("Command palette…\tCtrl+P".into(), Item(Palette)),
                     ("Preferences…".into(), Item(Preferences)),
                     ("Quit\tq".into(), command("quit")),
                 ],
@@ -124,6 +161,14 @@ impl App {
                 ],
                 Edit => vec![
                     ("Edit commit message\tc".into(), Action::Draft),
+                    (
+                        "Copy relative path\tY".into(),
+                        if self.selected_path().is_some() {
+                            Action::CopyPath
+                        } else {
+                            Unavailable("Select a file first")
+                        },
+                    ),
                     (
                         "Copy selected lines\ty".into(),
                         if self.preview.lines.is_empty() {
@@ -141,9 +186,17 @@ impl App {
                         },
                     ),
                     (
-                        "Select / clear files\tX".into(),
+                        "Check / uncheck listed files\tX".into(),
                         if self.place.tab == Tab::Changes {
                             Action::All
+                        } else {
+                            Unavailable("Open Changes first")
+                        },
+                    ),
+                    (
+                        "Select all files\tCtrl+A".into(),
+                        if self.place.tab == Tab::Changes {
+                            Action::SelectFiles
                         } else {
                             Unavailable("Open Changes first")
                         },
@@ -158,10 +211,10 @@ impl App {
                     ("Changes\t1".into(), Action::Tab(Tab::Changes)),
                     ("History\t2".into(), Action::Tab(Tab::History)),
                     ("Repository list\tF2".into(), command("repos")),
-                    ("Branches list\tF6".into(), Action::Tab(Tab::Branches)),
-                    ("Worktrees list\t3".into(), Action::Tab(Tab::Worktrees)),
+                    ("Branches list\t3".into(), Action::Tab(Tab::Branches)),
+                    ("Worktrees list\t4".into(), Action::Tab(Tab::Worktrees)),
                     ("Go to summary\tc".into(), Action::Draft),
-                    ("Show stashed changes".into(), command("stash-list")),
+                    ("Stashes\t5".into(), Action::Tab(Tab::Stashes)),
                     (
                         if self.place.filter.is_empty() {
                             "Filter changes…"
@@ -172,6 +225,14 @@ impl App {
                         Item(Filter),
                     ),
                     ("Split / unified diff\tD".into(), command("split")),
+                    (
+                        format!("Wrap long lines · {}\tW", settings::on_off(self.place.wrap)),
+                        command("wrap"),
+                    ),
+                    (
+                        format!("Line numbers · {}\tL", self.number_label()),
+                        command("numbers"),
+                    ),
                     ("Toggle pane zoom\tCtrl+W z".into(), Item(Zoom)),
                     ("Expand active pane".into(), Item(Resize(5))),
                     ("Contract active pane".into(), Item(Resize(-5))),
@@ -203,6 +264,7 @@ impl App {
                         ("Fetch…\tF5".into(), command("fetch")),
                         ("Synchronize…\tF4".into(), command("sync")),
                         ("Remove from list…".into(), Item(Forget)),
+                        ("Revoke saved trust".into(), command("revoke-trust")),
                         ("View on GitHub".into(), Item(Link("repo"))),
                         ("Open in terminal".into(), project("shell")),
                         ("Show in file manager".into(), project("files")),
@@ -265,9 +327,14 @@ impl App {
                     ("Create pull request…".into(), on_branch(Item(Link("pr")))),
                 ],
                 Help => vec![
-                    ("Keyboard shortcuts\t?".into(), command("help")),
+                    ("Help & shortcuts\t?".into(), command("help")),
+                    (
+                        "Git operations".into(),
+                        Action::Help(help::Topic::Operations),
+                    ),
                     ("Project and tool guide".into(), command("project")),
                     ("Browser links guide".into(), command("link")),
+                    ("AI commit messages".into(), command("ai")),
                     ("Diagnostics".into(), Item(Diagnostics)),
                     (
                         format!("About ForkRock {}", env!("CARGO_PKG_VERSION")),
@@ -280,27 +347,68 @@ impl App {
         if editing && section == Root {
             items.retain(|(_, action)| matches!(action, Action::Bar(Edit)));
         }
-        self.menu(section.title(), items);
+        items
+    }
+
+    pub(super) fn open_bar(&mut self, section: Section) -> Result<()> {
+        self.menu(section.title(), self.bar_items(section));
         if let Some(menu) = &mut self.menu {
             menu.section = Some(section);
         }
         Ok(())
     }
 
+    pub(super) fn command_palette(&mut self) -> Result<()> {
+        if self.editor.is_some() {
+            return self.open_bar(Section::Edit);
+        }
+        // Capture the same target-bound actions as F10, without dispatching them.
+        self.context_menu()?;
+        let context = self.menu.take().context("Missing context menu")?;
+        let mut items = vec![
+            ("Open settings\tGeneral".into(), Action::OpenSettings),
+            ("Change theme\tGeneral".into(), Action::ChooseTheme),
+            ("Open command line\tGeneral · :".into(), input("")),
+        ];
+        let mut append = |group: &str, (label, action): (String, Action)| {
+            if matches!(
+                action,
+                Action::Unavailable(_)
+                    | Action::Main(Main::Palette | Main::Preferences)
+                    | Action::Tab(Tab::Bisect)
+                    | Action::Confirm
+                    | Action::Submit
+            ) || items
+                .iter()
+                .any(|(_, existing)| same_command(existing, &action))
+            {
+                return;
+            }
+            // Without a suitable upstream, Push and Pull open Synchronize.
+            let caption = match &action {
+                Action::Command(name) if name == "sync" => "Synchronize / push / pull…\tF4",
+                _ => &label,
+            };
+            items.push((palette_label(group, caption), action));
+        };
+        for section in Section::ALL {
+            for item in self.bar_items(section) {
+                append(section.title(), item);
+            }
+        }
+        for item in context.items {
+            append("Context", item);
+        }
+        self.menu("Command palette", items);
+        self.mark_palette();
+        Ok(())
+    }
+
     pub(super) fn main_action(&mut self, item: Main) -> Result<()> {
         use Main::*;
         match item {
-            Preferences => self.menu(
-                "Preferences",
-                vec![
-                    ("Light / dark theme".into(), command("theme")),
-                    ("Nerd Fonts / plain text".into(), command("icons")),
-                    ("Custom key bindings".into(), command("keys")),
-                    ("Configure external tool…".into(), input("project tool ")),
-                    ("Show configured tools".into(), command("project tools")),
-                    ("Toggle search history".into(), command("privacy")),
-                ],
-            ),
+            Palette => self.command_palette()?,
+            Preferences => self.open_settings(),
             Settings => self.menu(
                 "Repository settings",
                 vec![
@@ -347,8 +455,7 @@ impl App {
                 .edit(KeyCode::Char('u'), true),
             Resize(delta) => {
                 let d = if self.place.focus { -delta } else { delta };
-                self.set_width(self.width().saturating_add_signed(d));
-                self.store_width()?;
+                self.resize_pane(d)?;
             }
             Zoom => self.place.zoom = !self.place.zoom,
             Filter => {
@@ -358,8 +465,10 @@ impl App {
                 if self.place.filter.is_empty() {
                     self.open_editor(Mode::Filter, String::new());
                 } else {
+                    self.place.highlight = Default::default();
                     self.place.filter.clear();
                     self.place.item = 0;
+                    self.place.list_scroll.follow_selection();
                     self.rows();
                     self.soon();
                 }

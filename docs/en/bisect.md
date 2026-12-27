@@ -13,7 +13,7 @@ ForkRock uses `git bisect` to narrow the range between a known good commit and a
 Both endpoints are set in this example. The message `No ForkRock bisect session in this repository` means that you still need to confirm `start`.
 
 1. Open **2 History**. Select the known good commit and press uppercase `G`. Select the known bad commit and press uppercase `B`.
-2. Open **Actions** in the top right or press `F10` or `;`. Choose **Find a regression · Bisect**. In normal mode, `4` opens this screen directly. Select `start`, press `Enter`, check both endpoints and confirm with `Y`.
+2. Open **Actions** in the top right or press `F10` or `;`. Choose **Find a regression · Bisect**. Select `start`, press `Enter`, check both endpoints and confirm with `Y`.
 3. Test the candidate in the worktree shown. Use `Ctrl+O` to return from the report. Press lowercase `g` if the candidate is good, `b` if it reproduces the bug or `s` to skip it.
 4. Press `t` to run a command once or uppercase `R` to automate the search. Enter the program and arguments, review the command and confirm. Press `Esc` to request cancellation.
 5. On the Bisect screen, press `o`, double-click `result` or run `:bisect result`. If Git found one commit, ForkRock opens its details.

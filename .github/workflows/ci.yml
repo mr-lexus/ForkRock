@@ -13,8 +13,23 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  plan:
+    name: Select native targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.scope.outputs.matrix }}
+      apple_beta: ${{ steps.scope.outputs.apple_beta }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: scope
+        run: python3 -I scripts/package.py ci >> "$GITHUB_OUTPUT"
+
   stable:
     name: Stable Rust and lint
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -26,10 +41,14 @@ jobs:
       - run: cargo +stable fetch --locked
       - run: python3 -I scripts/licenses.py --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
+        if: needs.plan.outputs.apple_beta == 'false'
       - run: cargo +stable test --locked --all-targets
+        if: needs.plan.outputs.apple_beta == 'false'
 
   minimum:
     name: Rust 1.88 and Git 2.45
+    needs: plan
+    if: needs.plan.outputs.apple_beta == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -57,18 +76,12 @@ jobs:
 
   native:
     name: Native ${{ matrix.target }}
+    needs: plan
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {runner: windows-2025, target: x86_64-pc-windows-msvc}
-          - {runner: windows-11-arm, target: aarch64-pc-windows-msvc}
-          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
-          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
-          - {runner: macos-15-intel, target: x86_64-apple-darwin}
-          - {runner: macos-26, target: aarch64-apple-darwin}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     defaults:
       run:
         shell: bash
@@ -85,6 +98,11 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV
           rustc -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+      - name: Lint the Apple Silicon beta on its native target
+        if: needs.plan.outputs.apple_beta == 'true'
+        run: |
+          rustup component add clippy --toolchain "$RUSTUP_TOOLCHAIN"
+          cargo clippy --locked --all-targets --target "$TARGET" -- -D warnings
       - run: cargo test --locked --all-targets --target "$TARGET"
       - name: Build a release binary without build directory names
         run: |
@@ -124,13 +142,6 @@ jobs:
           else
             python3 -I scripts/benchmark.py --cases changes history --binary "target/$TARGET/release/forkrock"
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-${{ matrix.target }}
-          path: target/dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
       # Recent Homebrew tmux dependencies have no Intel bottles. Only build
       # the local terminal fixture, without an unused OpenSSL toolchain.
       - name: Prepare a private tmux for Intel macOS
@@ -190,10 +201,23 @@ jobs:
           path: target/kitty-failure.png
           if-no-files-found: ignore
           retention-days: 3
+      - name: Verify the single beta archive and checksum
+        if: needs.plan.outputs.apple_beta == 'true'
+        run: |
+          python3 -I scripts/package.py checksums
+          cd target/dist && shasum -a 256 --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.target }}
+          path: target/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   bundle:
     name: Verify all six archives and checksums
-    needs: [stable, minimum, native]
+    needs: [plan, stable, minimum, native]
+    if: needs.plan.outputs.apple_beta == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

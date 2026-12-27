@@ -75,6 +75,34 @@ fn field(path: &Path, flag: &str) -> Result<PathBuf> {
 }
 
 impl Repo {
+    /// Only fall back to the project picker for a genuinely unversioned cwd.
+    /// Git also exits 128 for damaged repositories and unsafe ownership.
+    pub fn from_current_dir() -> Result<Option<Self>> {
+        let cwd = std::env::current_dir()?;
+        match Self::discover(&cwd) {
+            Ok(repo) => Ok(Some(repo)),
+            Err(error) => {
+                if cwd
+                    .ancestors()
+                    .any(|p| p.join(".git").try_exists().unwrap_or(true))
+                {
+                    return Err(error);
+                }
+                let result = git(&cwd).args(["rev-parse", "--git-dir"]).output()?;
+                if !result.status.success()
+                    && (result.stderr.starts_with(
+                        b"fatal: not a git repository (or any of the parent directories): .git",
+                    ) || result.stderr.starts_with(
+                        b"fatal: not a git repository (or any parent up to mount point ",
+                    ))
+                {
+                    return Ok(None);
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Discovery must not read the index or start project-defined filters.
     pub fn discover(path: &Path) -> Result<Self> {
         // Most checkouts can be identified with one process. Keep the field-by-field
@@ -287,10 +315,15 @@ pub struct Status {
 }
 impl Status {
     pub fn counts(&self) -> (usize, usize, usize) {
-        let staged = self.changes.iter().filter(|c| c.staged()).count();
-        let disk = self.changes.iter().filter(|c| c.unstaged()).count();
-        let new = self.changes.iter().filter(|c| c.xy == "??").count();
-        (staged, disk, new)
+        self.changes
+            .iter()
+            .fold((0, 0, 0), |(staged, disk, new), c| {
+                (
+                    staged + usize::from(c.staged()),
+                    disk + usize::from(c.unstaged()),
+                    new + usize::from(c.xy == "??"),
+                )
+            })
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

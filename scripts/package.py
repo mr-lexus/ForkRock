@@ -15,11 +15,29 @@ import tempfile
 import zipfile
 
 DIST = Path("target/dist")
-TARGETS = {
-    f"{arch}-{system}"
-    for arch in ("x86_64", "aarch64")
-    for system in ("pc-windows-msvc", "unknown-linux-gnu", "apple-darwin")
+RUNNERS = {
+    "x86_64-pc-windows-msvc": "windows-2025",
+    "aarch64-pc-windows-msvc": "windows-11-arm",
+    "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+    "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
+    "x86_64-apple-darwin": "macos-15-intel",
+    "aarch64-apple-darwin": "macos-26",
 }
+APPLE_BETA = "1.3.0-beta.1"
+
+
+def release_targets(version):
+    return ("aarch64-apple-darwin",) if version == APPLE_BETA else tuple(RUNNERS)
+
+
+def ci_outputs():
+    """Choose runners before starting any build. Other versions keep the full matrix."""
+    import tomllib
+    with Path("Cargo.toml").open("rb") as file:
+        version = tomllib.load(file)["package"]["version"]
+    include = [{"runner": RUNNERS[t], "target": t} for t in release_targets(version)]
+    print("matrix=" + json.dumps({"include": include}))
+    print("apple_beta=" + json.dumps(version == APPLE_BETA))
 
 
 def run(*args, cwd=None):
@@ -146,8 +164,8 @@ def pack(target, version, revision):
     print(path, info)
 
 
-def verified_digests(version, revision):
-    archives = {filename(t, version): t for t in TARGETS}
+def verified_digests(version, revision, targets):
+    archives = {filename(t, version): t for t in targets}
     found = {f.name for f in DIST.iterdir() if f.name != "SHA256SUMS"}
     require(found == set(archives), f"Unexpected or missing archives: {found ^ set(archives)}")
     digests = {}
@@ -165,7 +183,7 @@ def manifest(version, digests):
 
 
 def checksums(version, revision):
-    digests = verified_digests(version, revision)
+    digests = verified_digests(version, revision, release_targets(version))
     (DIST / "SHA256SUMS").write_bytes(manifest(version, digests))
 
 
@@ -173,7 +191,7 @@ def formula(version, revision, check):
     """Validate all six files, then use the four native Unix archives unchanged."""
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version),
             "Expected a release or prerelease version")
-    digests = verified_digests(version, revision)
+    digests = verified_digests(version, revision, RUNNERS)
     sums = DIST / "SHA256SUMS"
     require(not sums.is_symlink() and sums.read_bytes() == manifest(version, digests),
             "SHA256SUMS does not match the six verified archives")
@@ -227,11 +245,15 @@ def formula(version, revision, check):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("pack").add_argument("target", choices=sorted(TARGETS))
+    commands.add_parser("ci", help="Print GitHub Actions outputs for this version")
+    commands.add_parser("pack").add_argument("target", choices=sorted(RUNNERS))
     commands.add_parser("checksums")
     brew = commands.add_parser("formula", help="Generate target/Formula/forkrock.rb")
     brew.add_argument("--check", type=Path, help="Verify an existing formula instead of writing one")
     args = parser.parse_args()
+    if args.command == "ci":
+        ci_outputs()
+        return
     revision = run("git", "rev-parse", "--verify", "HEAD")
     require(os.environ.get("GITHUB_SHA", revision) == revision, "Wrong Git revision")
     if os.environ.get("GITHUB_ACTIONS"):

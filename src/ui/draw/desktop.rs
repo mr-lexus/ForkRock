@@ -1,4 +1,7 @@
 use super::*;
+use settings::Kind;
+mod dialog;
+pub(super) mod message;
 use fetch::FetchAction;
 use menubar::Section;
 use navigation::{Direction, Nav, Sync};
@@ -51,7 +54,7 @@ pub(in crate::ui) fn file_icon(path: &str) -> &'static str {
     }
 }
 
-fn clipped(s: &str, n: usize) -> String {
+pub(super) fn clipped(s: &str, n: usize) -> String {
     let s = plain(s);
     if s.width() <= n {
         s
@@ -61,15 +64,21 @@ fn clipped(s: &str, n: usize) -> String {
 }
 impl App {
     pub(super) fn draw_composer(&mut self, frame: &mut Frame, body: Rect, p: &Palette) {
+        self.areas.shortcuts.retain(|(rect, _)| rect.y < body.y);
         let e = self.editor.as_ref().unwrap();
         let inline = body.width >= 98
             && body.height >= 16
             && self.areas.list.width >= 30
             && self.areas.divider.is_some();
+        self.areas
+            .scrollbars
+            .retain(|bar| inline && bar.pane == ScrollPane::List);
+        // The toolbar stays visible even when the editor replaces both panes.
+        let list = self.areas.list;
+        self.areas.buttons.retain(|(rect, _)| {
+            rect.y < body.y || (inline && rect.right() <= list.right() && rect.y < list.bottom())
+        });
         if !inline {
-            self.areas
-                .buttons
-                .retain(|(_, action)| matches!(action, Action::Bar(_)));
             self.areas.list = Rect::default();
         }
         if body.height < 12 || body.width < 48 {
@@ -85,7 +94,7 @@ impl App {
         }
         let (edit, review) = if inline {
             let w = self.areas.list.width + 2;
-            let h = 8;
+            let h = body.bottom() - self.areas.list.bottom() - 1;
             (
                 Rect::new(0, body.bottom() - h, w, h),
                 Rect::new(w, body.y, body.width - w, body.height),
@@ -97,7 +106,7 @@ impl App {
                 Rect::new(w, body.y, body.width - w, body.height),
             )
         } else {
-            let h = (body.height / 2).clamp(6, 9);
+            let h = (body.height / 2 + 2).min(body.height - 5);
             (
                 Rect::new(0, body.bottom() - h, body.width, h),
                 Rect::new(0, body.y, body.width, body.height - h),
@@ -114,46 +123,7 @@ impl App {
         let inner = message.inner(edit);
         frame.render_widget(message, edit);
         let field = Rect::new(inner.x, inner.y, inner.width, inner.height - 2);
-        self.areas.draft_field = field;
-        let before = &e.text[..e.cursor];
-        let start = before.matches('\n').count();
-        let lines: Vec<_> = e.text.split('\n').collect();
-        let first = offset(start, lines.len(), field.height as usize);
-        self.areas.draft_first = first;
-        let col = before.rsplit('\n').next().unwrap_or("").len();
-        for i in 0..field.height {
-            let n = i as usize + first;
-            let line = lines.get(n).copied().unwrap_or("");
-            let mut value = if n == start {
-                let head = format!("{}▏", plain(&line[..col]));
-                format!(
-                    "{}{}",
-                    crop_right(&head, field.width as usize - 2),
-                    plain(&line[col..])
-                )
-            } else {
-                plain(line)
-            };
-            let hint = value.is_empty() || value == "▏";
-            if hint && n == 0 {
-                value.push_str("Summary");
-            }
-            if hint && n == 2 && lines.len() <= 3 {
-                value.push_str("Description (optional)");
-            }
-            frame.render_widget(
-                Paragraph::new(format!(" {value}")).style(
-                    (if n == 0 { bold(p.fg) } else { style(p.fg) })
-                        .fg(if hint { p.muted } else { p.fg })
-                        .bg(if e.select_all || n == start {
-                            p.select
-                        } else {
-                            p.panel
-                        }),
-                ),
-                row(field, i),
-            );
-        }
+        self.areas.draft = message::Draft::draw(frame, field, p, &e.text, Some(e));
         let plan = self.composer.plan.as_ref();
         let brief = plan
             .map(|v| {
@@ -192,35 +162,30 @@ impl App {
             .composer
             .scroll
             .min(self.composer.rows.len().saturating_sub(height));
+        self.areas.scrollbar(
+            frame,
+            p,
+            ScrollPane::Review,
+            content,
+            self.composer.scroll,
+            self.composer.rows.len(),
+        );
         let visible = &self.composer.rows[self.composer.scroll..];
         let visible = &visible[..height.min(visible.len())];
-        let from = visible.first().map_or(0, |(start, _)| *start);
-        let to = visible.last().map_or(0, |(start, _)| start + 1);
-        let marks = diff::Highlights::text(text, from..to);
-        let rows = visible
-            .iter()
-            .map(|(start, range)| {
-                let l = &text[*start..];
-                let paint = if l.starts_with('+') {
-                    p.good
-                } else if l.starts_with('-') || !self.composer.problem.is_empty() {
-                    p.bad
-                } else if l.starts_with("@@")
-                    || l.starts_with("Commit (")
-                    || l.starts_with("Remaining staged")
-                    || l.starts_with("Mixed · ")
-                    || l.starts_with("Final commit · ")
-                {
-                    p.accent
-                } else {
-                    p.fg
-                };
-                marks
-                    .line(*start, &text[range.clone()], range.start - start, p)
-                    .style(style(paint))
-            })
-            .collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(rows), content);
+        if plan.is_some() {
+            self.composer.syntax.prepare(p.theme, || {
+                syntax::Input::text(&self.ws.repo.root, &syntax::Source::Patch, text, true)
+            });
+        }
+        diff::Highlights::render_wrapped(
+            frame,
+            content,
+            p,
+            text,
+            visible,
+            &self.composer.syntax.colors,
+            !self.composer.problem.is_empty(),
+        );
         self.areas.review_ready = plan.is_some_and(|v| v.branch == self.ws.status.branch)
             && self.draft_key == draft_key(&self.ws)
             && self.ws.unavailable.is_none();
@@ -252,15 +217,18 @@ impl App {
         let footer = Rect::new(0, body.bottom(), body.width, 2);
         frame.render_widget(Clear, footer);
         let total = self.composer.rows.len();
-        let hint = if self.ai_task.is_some() {
-            " Ctrl+S commit   Esc save draft   AI working · :stop-ai ".to_owned()
+        let keys = if self.ai_task.is_some() {
+            " Ctrl+S commit   Esc save draft   AI working ·  :stop-ai "
         } else if total > height {
-            format!(
-                " Ctrl+S commit   Esc save   PgUp/PgDn {}/{total}",
-                self.composer.scroll + height
-            )
+            " Ctrl+S commit   Esc save   PgUp/PgDn"
         } else {
-            " Ctrl+S commit   PgUp/PgDn review   Esc save draft ".to_owned()
+            " Ctrl+S commit   Esc save draft   PgUp/PgDn review"
+        };
+        self.areas.shortcuts(row(footer, 1), keys);
+        let hint = if total > height && self.ai_task.is_none() {
+            format!("{keys} {}/{total}", self.composer.scroll + height)
+        } else {
+            keys.to_owned()
         };
         frame.render_widget(
             Paragraph::new(hint).style(style(p.fg).bg(p.panel)),
@@ -291,7 +259,7 @@ impl App {
     }
     fn sync_buttons(&self, width: u16, p: &Palette) -> Vec<(String, Style, Action)> {
         let name = self.remote_name();
-        let state = self.sync_direction();
+        let state = self.direction_for(self.show_resolution());
         let running = self.fetch_running();
         let failed = !running && self.fetch_failed(name);
         let fetch = if running {
@@ -430,6 +398,9 @@ impl App {
                 );
                 x += width;
             }
+            if w - x >= 4 {
+                self.areas.shortcuts(Rect::new(w - 4, 0, 4, 1), "F9");
+            }
             frame.render_widget(
                 Paragraph::new(format!("{:>width$}", "F9  ", width = usize::from(w - x)))
                     .style(style(p.muted).bg(p.bg)),
@@ -451,7 +422,7 @@ impl App {
         };
         let (a, b, c) = state.counts();
         let stats = format!(" I {a}   D {b}   ? {c} ");
-        let operation = self.ws.repo.operation().unwrap_or("");
+        let operation = self.operation.unwrap_or("");
         let mut controls = self.sync_buttons(w, p);
         // Keep both pickers clickable next to the compact Menu even with
         // large counts or a Fetch status. The arrow still provides Fetch.
@@ -530,28 +501,38 @@ impl App {
         }
         self.areas.tabs = row(area, y + 1);
         let mut x = 0;
-        let primary = [
-            (Tab::Changes, " ", "1 Changes", "1 File"),
-            (Tab::History, " ", "2 History", "2 Log"),
-            (Tab::Branches, " ", "Branches", "Refs"),
-            (Tab::Worktrees, " ", "3 Worktrees", "3 WT"),
-        ];
-        for (tab, glyph, name, short) in primary {
-            let label = if w >= 64 {
-                format!("{}{name}", self.icon(glyph))
-            } else if w >= 56 {
-                name.to_string()
-            } else {
-                short.to_string()
+        for (index, tab) in Tab::NUMBERED.into_iter().enumerate() {
+            let (glyph, name, short) = match tab {
+                Tab::Changes => (" ", "Changes", "File"),
+                Tab::History => (" ", "History", "Log"),
+                Tab::Branches => (" ", "Branches", "Refs"),
+                Tab::Worktrees => (" ", "Worktrees", "WT"),
+                Tab::Stashes => (" ", "Stashes", "St"),
+                Tab::Bisect | Tab::Page => continue,
             };
-            let width = label.width() as u16 + 2;
+            let icon = if w >= 86 { self.icon(glyph) } else { "" };
+            let name = if w >= 67 { name } else { short };
+            let label = format!("{icon}{} {name}", index + 1);
+            let width = label.width() as u16 + if w < 46 { 1 } else { 2 };
             let active = self.place.tab == tab;
+            let mut selected = p.select;
+            if active
+                && let Some((_, level)) = self.tab_pulse
+                && let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (p.select, p.accent)
+            {
+                // Briefly tint the tab without changing its size or hit area.
+                let tint = |a: u8, b: u8| {
+                    let t = u16::from(level);
+                    ((u16::from(a) * (24 - t) + u16::from(b) * t) / 24) as u8
+                };
+                selected = Color::Rgb(tint(r, x), tint(g, y), tint(b, z));
+            }
             self.button(
                 frame,
                 Rect::new(x, y + 1, width, 1),
                 &label,
                 if active {
-                    bold(p.accent).bg(p.select)
+                    bold(p.accent).bg(selected)
                 } else {
                     style(p.muted).bg(p.panel)
                 },
@@ -583,11 +564,17 @@ impl App {
                 "View" => " ",
                 _ => " ",
             };
-            let s = format!("{}{label}", self.icon(glyph));
-            let size = s.width() as u16 + 2;
-            if end.saturating_sub(x) < size {
+            let space = end.saturating_sub(x);
+            if space < label.width() as u16 + 2 {
                 break;
             }
+            let icon = self.icon(glyph);
+            let s = if icon.width() + label.width() + 2 <= usize::from(space) {
+                format!("{icon}{label}")
+            } else {
+                label.to_owned()
+            };
+            let size = s.width() as u16 + 2;
             end -= size;
             self.button(
                 frame,
@@ -600,12 +587,8 @@ impl App {
         if end > x {
             let label = if !operation.is_empty() {
                 operation
-            } else if self.place.graph {
-                "graph"
-            } else if self.busy.is_some() {
-                "Working…"
             } else {
-                ""
+                &self.loading_label()
             };
             frame.render_widget(
                 Paragraph::new(label)
@@ -629,12 +612,23 @@ impl App {
         } else {
             "[-]"
         };
-        let badge = format!("{mark} {n}/{count}");
-        let l = (badge.width() as u16 + 2).min(rect.width - 13);
+        let available = rect.width.saturating_sub(2);
+        let mut badge = format!("{mark} {n}/{count}");
+        if badge.width() + 10 > usize::from(available) {
+            badge = mark.into();
+        }
+        let l = (badge.width() as u16 + 2).min(available.saturating_sub(6));
+        let m = available - l;
         let mut caption = format!("{}{} ▾", self.icon(" "), mode);
-        let m = rect.width - l - 2;
         if caption.width() > m as usize {
-            caption = mode.into();
+            caption = if m as usize >= mode.len() {
+                mode
+            } else if self.choices.index {
+                "Index▾"
+            } else {
+                "Pick ▾"
+            }
+            .into();
         }
         self.button(
             frame,
@@ -667,7 +661,8 @@ impl App {
         } else {
             ["[ ] ", "[-] ", "[x] "][checked as usize]
         };
-        let glyph = if self.icons {
+        let compact = rect.width < 18;
+        let glyph = if self.icons && !compact {
             format!("{} ", file_icon(&file))
         } else {
             String::new()
@@ -693,15 +688,19 @@ impl App {
         } else {
             status
         };
-        let state = format!(
-            "{}{}{label} ",
-            if c.staged() { "I " } else { " " },
-            if self.icons {
-                format!("{icon} ")
-            } else {
-                String::new()
-            }
-        );
+        let state = if compact {
+            format!("{}{label}", if c.staged() { "I" } else { " " })
+        } else {
+            format!(
+                "{}{}{label} ",
+                if c.staged() { "I " } else { " " },
+                if self.icons {
+                    format!("{icon} ")
+                } else {
+                    String::new()
+                }
+            )
+        };
         let path = clipped(
             &file,
             (rect.width as usize).saturating_sub(check.width() + glyph.width() + state.width()),
@@ -730,7 +729,7 @@ impl App {
         );
     }
     pub(super) fn commit_box(&mut self, frame: &mut Frame, rect: Rect, p: &Palette) {
-        if self.resolving() {
+        if self.show_resolution() {
             self.button(
                 frame,
                 row(rect, 1),
@@ -752,35 +751,24 @@ impl App {
             .get(&self.draft_key)
             .map(String::as_str)
             .unwrap_or("");
-        let mut lines = msg.lines().filter(|l| !l.is_empty());
-        for i in 0..inner.height - 1 {
-            let line = lines.next();
-            let text = line.unwrap_or(match i {
-                0 => "Summary",
-                1 => "Description (optional)",
-                _ => "",
-            });
-            frame.render_widget(
-                Paragraph::new(format!(" {}", plain(text)))
-                    .style(style(if line.is_none() { p.muted } else { p.fg }).bg(p.panel)),
-                row(inner, i),
-            );
-        }
-        self.areas.buttons.push((
-            Rect {
-                height: inner.height - 1,
-                ..inner
-            },
-            Action::Draft,
-        ));
-        let label = format!(
-            "{}Commit to {}",
-            self.icon(" "),
-            clipped(
-                &self.ws.status.branch,
-                (inner.width as usize).saturating_sub(13)
+        let field = Rect {
+            height: inner.height - 1,
+            ..inner
+        };
+        self.areas.draft = message::Draft::draw(frame, field, p, msg, None);
+        self.areas.buttons.push((field, Action::Draft));
+        let label = if inner.width < 16 {
+            "Commit".to_owned()
+        } else {
+            format!(
+                "{}Commit to {}",
+                self.icon(" "),
+                clipped(
+                    &self.ws.status.branch,
+                    (inner.width as usize).saturating_sub(13)
+                )
             )
-        );
+        };
         let button = row(inner, inner.height - 1);
         if self.picked_count() > 0 {
             self.button(
@@ -802,7 +790,12 @@ impl App {
 
     pub(super) fn draw_menu(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         let m = self.menu.as_mut().unwrap();
-        let w = if m.section.is_some() {
+        let themes = matches!(m.kind, Kind::Themes(_));
+        let w = if themes {
+            (area.width - 2).min(42)
+        } else if m.kind != Kind::Plain {
+            (area.width - 2).min(68)
+        } else if m.section.is_some() {
             area.width.min(
                 (m.items.iter().map(|(s, _)| s.width()).max().unwrap_or(0) + 8).clamp(34, 56)
                     as u16,
@@ -812,8 +805,18 @@ impl App {
         } else {
             (area.width - 4).min(86)
         };
-        let h = (area.height - 2).min(m.items.len().clamp(3, 18) as u16 + 4);
-        let rect = if let Some(section) = m.section {
+        let max_rows = match m.kind {
+            Kind::Themes(_) => 10,
+            Kind::Palette => 13,
+            _ => 18,
+        };
+        let sample = themes && (self.areas.detail.width == 0 || area.width < w + 27);
+        let header = 1 + u16::from(sample);
+        let h = (area.height - 2).min(m.items.len().clamp(3, max_rows) as u16 + header + 3);
+        let rect = if themes && area.width >= w + 27 {
+            // Keep the patch visible while previewing colours.
+            Rect::new(1, (area.height - h) / 2, w, h)
+        } else if let Some(section) = m.section {
             let x = self
                 .areas
                 .buttons
@@ -828,6 +831,7 @@ impl App {
         } else {
             Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h)
         };
+        self.areas.menu_popup = rect;
         let title = format!(" {} ", clipped(&m.title, w as usize - 5));
         let block = Block::default()
             .borders(Borders::ALL)
@@ -838,34 +842,64 @@ impl App {
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let input = if m.query.is_empty() {
-            "Type to filter…"
+            match m.kind {
+                Kind::Palette => "Search commands…",
+                Kind::Settings(_) => "Search settings…",
+                Kind::Themes(_) => "Search themes…",
+                Kind::Privacy => "Named searches will be kept.",
+                _ => "Type to filter…",
+            }
         } else {
             &m.query
         };
+        let input = clipped(input, usize::from(inner.width).saturating_sub(6));
         frame.render_widget(
             Paragraph::new(format!(
                 " {}{} ",
-                if self.icons { "  " } else { "" },
-                plain(input)
+                if self.icons && m.kind != Kind::Privacy {
+                    "  "
+                } else {
+                    ""
+                },
+                input
             ))
-            .style(style(p.muted).bg(p.bg)),
+            .style(style(if m.query.is_empty() { p.muted } else { p.fg }).bg(p.bg)),
             row(inner, 0),
         );
-        // Hover must not scroll the row away before a click.
-        let capacity = usize::from(h - 4);
-        let first = if m.section.is_some() {
-            m.first = m
-                .first
-                .min(m.selected)
-                .min(m.visible.len().saturating_sub(capacity))
-                .max((m.selected + 1).saturating_sub(capacity));
-            m.first
-        } else {
-            offset(m.selected, m.visible.len(), capacity)
-        };
-        self.areas.menu = Rect::new(inner.x, inner.y + 1, inner.width, h - 4);
+        if sample {
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" + Added ", style(p.good).bg(p.added)),
+                    Span::styled(" − Removed ", style(p.bad).bg(p.removed)),
+                    Span::styled(" › Selected ", bold(p.accent).bg(p.select)),
+                ]))
+                .centered(),
+                row(inner, 1),
+            );
+        }
+        self.areas.menu = Rect::new(
+            inner.x,
+            inner.y + header,
+            inner.width,
+            inner.height - header - 1,
+        );
+        let capacity = usize::from(self.areas.menu.height);
+        let first = m.scroll.position(m.selected, m.visible.len(), capacity);
         self.areas.menu_first = first;
-        for n in first..(first + (h - 4) as usize).min(m.visible.len()) {
+        self.areas.scrollbars.clear();
+        self.areas.scrollbar(
+            frame,
+            p,
+            ScrollPane::Menu,
+            self.areas.menu,
+            first,
+            m.visible.len(),
+        );
+        for n in first..(first + capacity).min(m.visible.len()) {
+            if m.kind != Kind::Plain {
+                dialog::render_item(frame, row(self.areas.menu, (n - first) as u16), p, m, n);
+                continue;
+            }
             let width = inner.width as usize - 3;
             let label = m.label(n);
             let text = if let Some((name, key)) = label.split_once('\t') {
@@ -900,10 +934,18 @@ impl App {
         }
         let keys = match m.visible.get(m.selected).map(|&i| &m.items[i].1) {
             Some(Action::Unavailable(reason)) => reason,
+            _ if m.kind != Kind::Plain => {
+                dialog::hint(m, inner.width, self.preferences.env_icons.is_some())
+            }
             _ if m.section.is_some() => " ←→ menu  ↑↓ item  Enter  Esc",
             _ => " ↑↓ choose   Enter open   Esc back",
         };
-        let summary = format!("{keys}   {} results", m.visible.len());
+        self.areas.shortcuts(row(inner, inner.height - 1), keys);
+        let summary = if m.kind != Kind::Plain && !m.visible.is_empty() {
+            format!("{keys}   {}/{}", m.selected + 1, m.visible.len())
+        } else {
+            format!("{keys}   {} results", m.visible.len())
+        };
         let footer = if summary.width() <= usize::from(inner.width) {
             &summary
         } else {

@@ -64,7 +64,7 @@ Undoing the only commit returns the local branch to an unborn state. For a merge
 
 ## Work with a second checkout
 
-Press `3` to open **Worktrees**. Check the branch and path of each worktree before transferring changes.
+Press `4` to open **Worktrees**. Check the branch and path of each worktree before transferring changes.
 
 ![Worktrees lists atlas, integration and review. The right pane shows the three changed paths in atlas](../screenshots/worktrees.png)
 
@@ -178,7 +178,11 @@ To handle a conflict from the command line, use these actions after `op`.
 
 ## Stash and recovery
 
-All linked worktrees share a stash list. Finish any merge or replay before stashing changes. Use `stash-push [keep-index] [untracked] [-- PATH...]`. Copy a full object ID from `stash-list` for subsequent operations.
+Press `5` for **Stashes**. Filter descriptions with `/`. Select a stash, then a file to see its diff. Use `Enter` and `Esc` to move between lists and the preview in a narrow window. Press `n` to save all changes including untracked files with a description. To save only highlighted paths, use **Stash selected…** in **Changes**.
+
+Open **Actions** to apply, pop, create a branch or drop a stash. **Pop** keeps the stash on conflicts. **Branch** creates a branch at the original base and keeps the entry. Use `Ctrl+R` after another worktree changes the list.
+
+All linked worktrees share a stash list. Finish any merge or replay before stashing changes. Use `stash-push [keep-index] [untracked] [message=TEXT] [-- PATH...]`. Copy a full object ID from `stash-list` for subsequent operations.
 
 | Command | Result |
 | --- | --- |

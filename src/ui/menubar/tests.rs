@@ -15,8 +15,10 @@ fn click(app: &mut App, column: u16, row: u16) -> Result<()> {
 }
 
 #[test]
-fn project_switch_only_accepts_a_deliberate_confirmation() {
+fn opening_a_project_requires_a_deliberate_confirmation() {
     let mut prompt = Confirmation {
+        project: None,
+        syntax: Default::default(),
         args: vec!["open".into(), "123".into()],
         message: String::new(),
         scroll: 0,
@@ -29,17 +31,28 @@ fn project_switch_only_accepts_a_deliberate_confirmation() {
         KeyCode::Char('Н'),
         KeyCode::Enter,
     ] {
+        assert_eq!(confirms_trust(key(code)), code != KeyCode::Enter);
         assert!(prompt.accepts(key(code)));
-        assert!(!prompt.accepts(KeyEvent {
-            kind: KeyEventKind::Repeat,
-            ..key(code)
-        }));
-        assert!(!prompt.accepts(KeyEvent {
-            kind: KeyEventKind::Release,
-            ..key(code)
-        }));
-        assert!(!prompt.accepts(KeyEvent::new(code, KeyModifiers::CONTROL)));
+        for event in [
+            KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..key(code)
+            },
+            KeyEvent {
+                kind: KeyEventKind::Release,
+                ..key(code)
+            },
+            KeyEvent::new(code, KeyModifiers::CONTROL),
+            KeyEvent::new(code, KeyModifiers::ALT),
+        ] {
+            assert!(!confirms_trust(event));
+            assert!(!prompt.accepts(event));
+        }
     }
+    assert!(confirms_trust(KeyEvent::new(
+        KeyCode::Char('y'),
+        KeyModifiers::SHIFT
+    )));
     assert!(prompt.accepts(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::SHIFT)));
     prompt.args[0] = "discard".into();
     assert!(prompt.accepts(key(KeyCode::Char('Y'))));
@@ -169,5 +182,95 @@ fn repository_actions_review_the_target_without_writing() -> Result<()> {
     );
     assert!(projects::execute(&app.ws.repo, &args).is_err());
     assert_eq!(Repo::discover(&clone)?.status()?.oid, app.ws.status.oid);
+    Ok(())
+}
+
+#[test]
+fn palette_reuses_the_menu_without_duplicates_or_unavailable_actions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    forkrock::repository::output(tmp.path(), &["init", "--template=", "-b", "main"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(tmp.path())?)?)?;
+    app.open_bar(Section::File)?;
+    let palette = app
+        .menu
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|(label, action)| {
+            label.contains("Ctrl+P") && matches!(action, Action::Main(Main::Palette))
+        })
+        .unwrap();
+    app.choose_menu(palette)?;
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.title, "Command palette");
+    assert!(matches!(menu.items[0].1, Action::OpenSettings));
+    assert!(matches!(menu.items[1].1, Action::ChooseTheme));
+    assert!(!menu.items.iter().any(|(_, action)| matches!(
+        action,
+        Action::Unavailable(_)
+            | Action::Main(Main::Palette | Main::Discard)
+            | Action::Confirm
+            | Action::Submit
+            | Action::CopyPath
+    )));
+    for name in ["repos", "split", "sync"] {
+        assert_eq!(
+            menu.items
+                .iter()
+                .filter(|(_, action)| matches!(action, Action::Command(s) if s == name))
+                .count(),
+            1,
+            "{name}"
+        );
+    }
+    for (width, height) in [(40, 10), (80, 24)] {
+        let frame = screen(&mut app, width, height)?;
+        assert!(frame.contains("Open settings") && frame.contains("Change theme"));
+    }
+    for c in "CLONE".chars() {
+        app.menu_key(key(KeyCode::Char(c)))?;
+    }
+    assert!(screen(&mut app, 80, 24)?.contains("Clone repository"));
+    assert!(app.editor.is_none());
+    app.menu_key(key(KeyCode::Enter))?;
+    assert!(
+        matches!(&app.editor, Some(e) if e.mode == Mode::Command && e.text == "project clone ")
+    );
+    assert!(app.menu.is_none() && app.confirm.is_none());
+    Ok(())
+}
+
+#[test]
+fn palette_context_action_still_requires_confirmation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    forkrock::repository::output(tmp.path(), &["init", "--template=", "-b", "main"])?;
+    std::fs::write(tmp.path().join("sample.txt"), "first\n")?;
+    let mut app = App::open(Workspace::open(Repo::discover(tmp.path())?)?)?;
+    for icons in [true, false] {
+        app.icons = icons;
+        app.command_palette()?;
+        for c in "stage".chars() {
+            app.menu_key(key(KeyCode::Char(c)))?;
+        }
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.label(0), "Stage\tContext · s");
+        screen(&mut app, 80, 24)?;
+        app.menu_key(KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..key(KeyCode::Enter)
+        })?;
+        assert!(app.menu.is_some() && app.confirm.is_none());
+        if icons {
+            app.menu_key(key(KeyCode::Esc))?;
+            assert!(app.menu.is_none() && app.confirm.is_none());
+        } else {
+            let area = app.areas.menu;
+            click(&mut app, area.x, area.y)?;
+            assert_eq!(app.confirm.as_ref().unwrap().args, ["stage", "sample.txt"]);
+            app.action(Action::Cancel)?;
+        }
+        assert_eq!(app.ws.repo.status()?.counts(), (0, 0, 1));
+    }
     Ok(())
 }

@@ -2,7 +2,7 @@
 //! short branch name is used only when Git expects a local branch.
 use super::*;
 
-mod integrate;
+pub(super) mod integrate;
 pub(super) mod network;
 mod stash;
 
@@ -205,6 +205,9 @@ fn worktree(root: &Path, op: &str, a: &[String], j: &mut Journal) -> Result<Stri
 }
 
 pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
+    if op == "undo" {
+        integrate::undo_parent(root, &rev(root, "HEAD")?)?;
+    }
     match op {
         "wt-prune" => text(root, &["worktree", "prune", "--dry-run", "--verbose"]),
         "stash-list" => stash::list(root),
@@ -235,6 +238,7 @@ pub(super) fn preview(root: &Path, op: &str, a: &[String]) -> Result<String> {
             ))
         }
         "wt-add" | "wt-repair" => Ok(format!("{a:?}\n{}", text(root, &["worktree", "list"])?)),
+        "stash-selected" => stash::selected_preview(root, a),
         "stash-drop" | "stash-pop" | "stash-apply" | "stash-branch" | "stash-push" => Ok(format!(
             "{a:?}\n{}\n{}",
             stash::list(root)?,
@@ -297,7 +301,20 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
         }
         "merge" | "ff" | "squash" | "rebase" | "rebase-i" | "cherry-pick" | "revert" | "abort"
         | "continue" | "skip" | "reset" | "undo" | "mergetool" | "resolve" => {
-            return integrate::execute(root, op, a, j);
+            let result = integrate::execute(root, op, a, j, None);
+            // Merge can report conflicts only on stdout. Consult the index
+            // instead of forwarding arbitrary Git or hook output.
+            if result.is_err()
+                && matches!(
+                    op,
+                    "merge" | "squash" | "rebase" | "cherry-pick" | "revert" | "continue"
+                )
+                && bytes(root, &["ls-files", "-u", "-z"]).is_ok_and(|entries| !entries.is_empty())
+            {
+                return result
+                    .context("Unresolved conflicts. Open Resolve (F4) or inspect git status");
+            }
+            return result;
         }
         _ => {}
     }

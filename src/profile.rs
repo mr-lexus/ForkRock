@@ -28,11 +28,39 @@ pub struct Profile {
     pub reviewed: BTreeMap<String, Review>,
     pub review_tip: BTreeMap<String, String>,
     pub light: bool,
+    pub line_numbers: LineNumbers,
     pub keys: BTreeMap<String, String>,
     /// Last successful choice for diverged branches, shared by linked worktrees.
     pub sync_preference: Option<SyncPreference>,
     /// Fetch approval and freshness belong to one effective URL per remote.
     pub fetch: BTreeMap<String, FetchPreference>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineNumbers {
+    #[default]
+    Focus,
+    Off,
+    Always,
+}
+
+impl LineNumbers {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Focus => "Focus only",
+            Self::Off => "Off",
+            Self::Always => "Always",
+        }
+    }
+
+    pub fn next_mode(self) -> Self {
+        match self {
+            Self::Focus => Self::Off,
+            Self::Off => Self::Always,
+            Self::Always => Self::Focus,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -74,14 +102,19 @@ pub fn hash(s: &[u8]) -> String {
     format!("{:x}", Sha256::digest(s))
 }
 
-fn with_profile_lock<T>(file: fs::File, write: impl FnOnce() -> Result<T>) -> Result<T> {
-    fs2::FileExt::try_lock_exclusive(&file).context("Another process is updating the profile")?;
+/// Hold a user-state lock only for the duration of a single update.
+pub fn with_write_lock<T>(
+    file: fs::File,
+    busy: &'static str,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    fs2::FileExt::try_lock_exclusive(&file).context(busy)?;
     let result = write();
     // On Unix a child between fork and exec can still own a duplicate of the
     // open file description. Closing our handle alone may leave the lock held.
     let unlocked = fs2::FileExt::unlock(&file);
     let value = result?;
-    unlocked.context("Cannot release the profile lock")?;
+    unlocked.context("Cannot release the state file lock")?;
     Ok(value)
 }
 
@@ -117,7 +150,9 @@ impl Profile {
             .read(true)
             .write(true)
             .open(path.with_extension("lock"))?;
-        with_profile_lock(lock, || Self::write_profile(path, change))
+        with_write_lock(lock, "Another process is updating the profile", || {
+            Self::write_profile(path, change)
+        })
     }
     fn write_profile(path: &Path, change: impl FnOnce(&mut Profile)) -> Result<Profile> {
         let mut current = Self::read(path)?;
@@ -179,7 +214,7 @@ mod tests {
         for fail in [false, true] {
             let file = fs::File::create(path.with_extension("lock"))?;
             let inherited = file.try_clone()?;
-            let result = with_profile_lock(file, || {
+            let result = with_write_lock(file, "Profile busy", || {
                 assert!(Profile::update(&path, |_| panic!("concurrent writer")).is_err());
                 ensure!(!fail, "interrupted update");
                 Ok(())

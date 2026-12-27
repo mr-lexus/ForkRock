@@ -33,6 +33,8 @@ const ACTIONS: &[(&str, &str)] = &[
     ("stage ", "PATH"),
     ("unstage ", "PATH"),
     ("split", "Toggle split diff"),
+    ("wrap", "Toggle line wrapping in diffs"),
+    ("numbers", "Cycle line numbers · focus / off / always"),
     ("discard ", "PATH"),
     ("review ", "Decision"),
     ("note", "Add review note"),
@@ -82,8 +84,12 @@ const ACTIONS: &[(&str, &str)] = &[
     ("resolve ", "PATH ours|theirs|manual|delete"),
     ("recovery", "Operation journal"),
     ("reflog", "Recent ref changes"),
-    ("theme", "Toggle theme"),
+    ("palette", "Command palette · Ctrl+P"),
+    ("settings", "Open settings"),
+    ("themes", "Preview and choose a theme"),
+    ("theme", "Toggle light / dark for this repository"),
     ("mouse", "Toggle mouse capture"),
+    ("revoke-trust", "Ask again next time this project opens"),
     ("keys", "Show custom bindings"),
     ("map ", "KEY ACTION-KEY"),
     ("refresh", "Reload Git state"),
@@ -118,6 +124,7 @@ impl Editor {
             self.text = cmd.to_string();
             self.cursor = self.text.len();
             self.choice = 0;
+            self.choice_scroll.follow_selection();
         }
     }
 }

@@ -121,7 +121,7 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
     if op == "amend" {
         no_sequence(root)?;
         let oid = prior.as_deref().context("No commit to amend")?;
-        expected_parents = parents(root, oid)?;
+        expected_parents = checked_parents(root, oid)?;
         j.rescue(root, oid, "amend")?;
         args.push("--amend");
     } else {

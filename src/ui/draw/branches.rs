@@ -191,19 +191,12 @@ impl App {
         let inner = block.inner(area);
         self.areas.detail = inner;
         frame.render_widget(block, area);
-        let mut y = inner.y;
+        let mut details = Vec::new();
         let mut info = |label: &str, value: String| {
-            if y >= inner.bottom() {
-                return;
-            }
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(format!(" {label:<10}"), style(p.muted)),
-                    Span::styled(plain(&value), style(p.fg)),
-                ])),
-                Rect::new(inner.x, y, inner.width, 1),
-            );
-            y += 1;
+            details.push(Line::from(vec![
+                Span::styled(format!(" {label:<10}"), style(p.muted)),
+                Span::styled(plain(&value), style(p.fg)),
+            ]));
         };
         info("Latest", format!("{} · {}", short_id(&b.oid), b.date));
         info("Message", b.subject.clone());
@@ -223,19 +216,31 @@ impl App {
             }
         }
         let items = self.branch_items(&b);
-        let columns = if inner.width >= 58 { 2u16 } else { 1 };
-        let width = (inner.width - 1) / columns;
-        if inner.height >= 10 {
-            y += 1;
+        let columns = if inner.width >= 58 { 2 } else { 1 };
+        let width = (inner.width - 1) / columns as u16;
+        let actions = details.len() + usize::from(inner.height >= 10);
+        let spacing = if inner.height >= 15 { 2 } else { 1 };
+        let total = actions + (items.len().div_ceil(columns) - 1) * spacing + 1;
+        let height = usize::from(inner.height);
+        let top = self.place.top.min(total.saturating_sub(height));
+        self.place.top = top;
+        self.areas
+            .scrollbar(frame, p, ScrollPane::Detail, inner, top, total);
+        for (i, line) in details.into_iter().skip(top).take(height).enumerate() {
+            frame.render_widget(Paragraph::new(line), row(inner, i as u16));
         }
         for (n, (label, action)) in items.into_iter().enumerate() {
-            let col = n as u16 % columns;
-            if y >= inner.bottom() {
+            let y = actions + n / columns * spacing;
+            if y < top {
+                continue;
+            }
+            if y >= top + height {
                 break;
             }
+            let x = inner.x + 1 + (n % columns) as u16 * width;
             self.button(
                 frame,
-                Rect::new(inner.x + 1 + col * width, y, width - 1, 1),
+                Rect::new(x, inner.y + (y - top) as u16, width - 1, 1),
                 &label,
                 if n == 0 {
                     bold(p.bg).bg(p.accent)
@@ -244,9 +249,6 @@ impl App {
                 },
                 action,
             );
-            if col + 1 == columns {
-                y += if inner.height >= 15 { 2 } else { 1 };
-            }
         }
     }
 }

@@ -16,7 +16,9 @@ impl App {
         let w = area.width;
         let panel = self.history_panel();
         let pair = self.place.history.pair.is_some();
-        let compact = w < 98 || self.place.zoom;
+        let image_split =
+            w >= 61 && panel != Panel::Commits && self.selected_path().is_some_and(image_path);
+        let compact = (w < 98 && !image_split) || self.place.zoom;
         let files = self.history_has_files();
         let commits_visible =
             !pair && (panel == Panel::Commits || (!compact && (w >= 120 || !files)));
@@ -43,7 +45,10 @@ impl App {
             self.commit_summary(frame, &mut area, p, !commits_visible);
             if show_files {
                 let width = if show_patch {
-                    (w / 4).clamp(24, area.width - 56)
+                    let width = self.history_files_width(w, area.width);
+                    self.areas.files_divider =
+                        Rect::new(area.x + width - 1, area.y, 2, area.height);
+                    width
                 } else {
                     area.width
                 };
@@ -56,19 +61,64 @@ impl App {
     fn commit_rows(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         let count = self.rows.len();
         let active = self.history_panel() == Panel::Commits;
+        let scope = plain(&self.place.caption());
+        let caption = if self.place.graph {
+            let label = format!(" {}Graph · {scope} · {count} ", self.icon(" "));
+            if label.width() + 22 > usize::from(area.width) {
+                format!(" Graph · {scope} ")
+            } else {
+                label
+            }
+        } else {
+            format!(" {scope} · {count} ")
+        };
+        let title_width = caption.width();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(style(if active { p.accent } else { p.muted }))
-            .title(Span::styled(
-                format!(" {} · {count} ", plain(&self.place.caption())),
-                bold(p.fg),
-            ));
+            .title(Span::styled(caption, bold(p.fg)));
         let inner = block.inner(area);
         self.areas.list = inner;
         frame.render_widget(block, area);
+        if self.place.tab == Tab::Stashes && title_width + 8 <= usize::from(area.width) {
+            self.button(
+                frame,
+                Rect::new(area.right() - 8, area.y, 7, 1),
+                "New n",
+                bold(p.accent).bg(p.select),
+                Action::Input(Mode::StashAll, String::new()),
+            );
+        } else if title_width + 12 <= usize::from(area.width) {
+            self.button(
+                frame,
+                Rect::new(area.right() - 10, area.y, 9, 1),
+                if self.place.graph {
+                    "List g"
+                } else {
+                    "Graph g"
+                },
+                style(p.accent).bg(p.panel),
+                Action::Command("graph".into()),
+            );
+            if self.place.graph && title_width + 22 <= usize::from(area.width) {
+                self.button(
+                    frame,
+                    Rect::new(area.right() - 20, area.y, 9, 1),
+                    if self.place.query == "scope:all" {
+                        "HEAD"
+                    } else {
+                        "All refs"
+                    },
+                    style(p.accent).bg(p.panel),
+                    Action::History(HistoryAction::GraphScope),
+                );
+            }
+        }
         if count == 0 {
             let text = if self.busy.is_some() {
-                " Reading…"
+                &self.loading_label()
+            } else if self.place.tab == Tab::Stashes {
+                " No stashes · n New"
             } else {
                 " No matching commits"
             };
@@ -79,8 +129,12 @@ impl App {
         let capacity = usize::from(inner.height / h);
         self.areas.list.height = (capacity as u16) * h;
         self.areas.commit_height = h;
-        let top = offset(self.place.item, count, capacity);
-        self.areas.top = top;
+        self.draw_list_scrollbar(frame, p);
+        let top = self.areas.top;
+        if self.place.graph {
+            self.draw_graph(frame, p);
+            return;
+        }
         let selected = self.history_span();
         for (i, item) in self.rows.iter().enumerate().skip(top).take(capacity) {
             let Target::Commit(e) = &item.target else {
@@ -101,7 +155,6 @@ impl App {
             let line = Line::from(vec![
                 Span::styled(marker, bold(p.accent)),
                 Span::styled(glyph, style(fg)),
-                Span::styled(plain(&e.graph), style(p.accent)),
                 Span::styled(
                     plain(&e.title),
                     if selected.contains(&i) {
@@ -232,8 +285,13 @@ impl App {
             frame.render_widget(Paragraph::new(msg).style(style(p.muted)), inner);
             return;
         }
-        let top = offset(self.place.history.file, count, usize::from(inner.height));
+        let history = &mut self.place.history;
+        let top = history
+            .files_scroll
+            .position(history.file, count, usize::from(inner.height));
         self.areas.files_top = top;
+        self.areas
+            .scrollbar(frame, p, ScrollPane::Files, inner, top, count);
         for (pos, i) in listing
             .visible
             .iter()

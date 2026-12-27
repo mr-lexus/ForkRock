@@ -12,11 +12,14 @@ use tempfile::{NamedTempFile, TempDir};
 mod changes;
 pub mod conflict;
 mod discard_all;
+pub mod ignore;
 mod journal;
+mod pick;
+pub use pick::apply_pick;
 mod refs;
 mod selection;
 mod series;
-pub use discard_all::{DiscardPlan, prepare_discard_all};
+pub use discard_all::{DiscardPlan, prepare_discard_all, prepare_discard_selected};
 use journal::Journal;
 pub use refs::network::FetchSource;
 pub(crate) use refs::network::validate as validate_remote;
@@ -35,7 +38,7 @@ remote-list   remote-add|remote-url NAME URL   remote-rename OLD NEW   remote-re
 fetch REMOTE [prune]   push REMOTE REF [EXPECTED_OID]   push-delete REMOTE REF EXPECTED_OID
 ff|merge|squash|rebase REV   rebase-i REV [autosquash]   cherry-pick|revert [-m N] REV...
 continue|skip|abort merge|rebase|cherry-pick|revert   conflict|mergetool PATH
-resolve PATH ours|theirs|manual|delete   stash-list   stash-push [keep-index] [untracked] [-- PATH...]
+resolve PATH ours|theirs|manual|delete   stash-list   stash-push [keep-index] [untracked] [message=TEXT] [-- PATH...]
 stash-apply|stash-pop OID [index]   stash-drop OID   stash-branch NAME OID
 reflog [REF]   features [PATH]   recovery [ID]   extract ID DEST"
 }
@@ -174,6 +177,23 @@ fn rev(root: &Path, s: &str) -> Result<String> {
         ],
     )
 }
+// Git hides parents at a shallow boundary. Treating such a commit as a
+// root would drop ancestry on amend, delete a branch on undo, or replay
+// the whole tree instead of a single change.
+fn checked_parents(root: &Path, oid: &str) -> Result<String> {
+    let parents = text(root, &["show", "-s", "--format=%P", oid])?;
+    if parents.is_empty() {
+        let raw = bytes(root, &["--no-replace-objects", "cat-file", "commit", oid])?;
+        ensure!(
+            !raw.split(|&b| b == b'\n')
+                .take_while(|line| !line.is_empty())
+                .any(|line| line.starts_with(b"parent ")),
+            "Missing parent at a shallow or rewritten history boundary. Inspect HEAD and fetch the missing history"
+        );
+    }
+    Ok(parents)
+}
+
 fn head(root: &Path) -> Result<Option<String>> {
     opt(root, &["rev-parse", "--verify", "-q", "HEAD"])
 }
@@ -262,6 +282,9 @@ fn validate(op: &str, a: &[String]) -> Result<()> {
         "recovery" | "features" | "reflog" => (0, 1),
         "stage" | "stage-ignored" | "unstage" | "cherry-pick" | "revert" => (1, usize::MAX),
         "stash-push" => (0, usize::MAX),
+        "discard-selected" => (3, usize::MAX),
+        "stash-selected" | "ignore-rules" => (4, usize::MAX),
+        "stop-ignore" => (4, 4),
         "branch" | "tag" | "rescue" | "fetch" | "wt-lock" | "stash-apply" | "stash-pop"
         | "rebase-i" => (1, 2),
         "wt-add" | "push" => (2, 3),
@@ -278,7 +301,10 @@ fn validate(op: &str, a: &[String]) -> Result<()> {
         _ => bail!("Unknown operation. See operations help"),
     };
     ensure!(
-        (min..=max).contains(&a.len()) && a.iter().all(|v| !v.is_empty() && !v.contains('\0')),
+        (op != "discard-selected" || a.first().is_some_and(|s| s == "selected"))
+            && (op != "discard-all" || a.first().is_some_and(|s| s != "selected"))
+            && (min..=max).contains(&a.len())
+            && a.iter().all(|v| !v.is_empty() && !v.contains('\0')),
         "Invalid {op} arguments. See operations help"
     );
     Ok(())
@@ -303,7 +329,8 @@ pub fn preview(root: &Path, args: &[String]) -> Result<String> {
     validate(op, a)?;
     let state = repo_version(&root)?;
     let detail = match op {
-        "discard-all" => discard_all::preview(&root, a)?,
+        "ignore-rules" | "stop-ignore" => ignore::preview(&root, op, a)?,
+        "discard-all" | "discard-selected" => discard_all::preview(&root, a)?,
         "commit" | "amend" => {
             let mut opts = vec![
                 "diff",
@@ -314,7 +341,7 @@ pub fn preview(root: &Path, args: &[String]) -> Result<String> {
                 "--stat",
                 "--patch",
             ];
-            if op == "amend" && rev(&root, "HEAD^").is_ok() {
+            if op == "amend" && !checked_parents(&root, &rev(&root, "HEAD")?)?.is_empty() {
                 opts.push("HEAD^");
             }
             let diff = String::from_utf8_lossy(&bytes(&root, &opts)?).into_owned();
@@ -338,7 +365,7 @@ pub fn preview(root: &Path, args: &[String]) -> Result<String> {
         state == repo_version(&root)?,
         "Git state changed during preview"
     );
-    if op == "discard-all" {
+    if matches!(op, "discard-all" | "discard-selected") {
         return Ok(format!("{detail}\n\n{state}"));
     }
     Ok(format!("{op} · {state}\n{detail}"))
@@ -363,7 +390,8 @@ pub fn execute(root: &Path, args: &[String]) -> Result<String> {
     }
     let mut journal = Journal::begin(&root, op)?;
     let result = match op {
-        "discard-all" => discard_all::execute(&root, a, &mut journal),
+        "ignore-rules" | "stop-ignore" => ignore::execute(&root, op, a, &mut journal),
+        "discard-all" | "discard-selected" => discard_all::execute(&root, a, &mut journal),
         "stage" | "stage-ignored" | "unstage" | "stage-hunk" | "unstage-hunk" | "stage-lines"
         | "unstage-lines" | "discard" | "discard-hunk" | "ignore" => {
             changes::edit(&root, op, a, &mut journal)

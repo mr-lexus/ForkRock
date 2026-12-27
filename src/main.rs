@@ -77,22 +77,14 @@ fn read_op(name: &str) -> bool {
 
 fn open_preview(repo: &Repo) -> String {
     format!(
-        "Open and trust {} and its linked worktrees?\nGit filters and hooks can run with your permissions.\nGit directory: {}",
+        "Open and trust {} and its linked worktrees?\nGit filters and hooks can run with your permissions. ForkRock will remember this checkout.\nGit directory: {}",
         repo.root.display(),
         repo.admin.display()
     )
 }
 fn preview(repo: &Repo, args: &[String]) -> Result<String> {
-    if args[0] == "image" {
-        return forkrock::media::preview(repo, &args[1..]);
-    }
     if args[0] == "link" {
         return links::preview(repo, &args[1..]);
-    }
-    if args[0] == "open" {
-        return Ok(open_preview(&projects::resolve(
-            args.get(1).context("Choose a project")?,
-        )?));
     }
     if args[0] == "project" {
         if args.get(1).is_some_and(|s| s == "clone") {
@@ -168,6 +160,7 @@ fn supported(version: &str) -> bool {
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mut first = args.next();
+    let interactive = first.is_none();
     let mut cwd = PathBuf::from(".");
     let mut trusted = false;
     let mut confirmed = false;
@@ -377,7 +370,12 @@ fn run() -> Result<()> {
                         path.is_dir(),
                         "Expected a repository directory. Use --help for commands."
                     );
-                    ui::run(Repo::discover(&path)?, trusted)?;
+                    let repo = if interactive {
+                        Repo::from_current_dir()?
+                    } else {
+                        Some(Repo::discover(&path)?)
+                    };
+                    ui::run(repo, trusted)?;
                 }
             }
         }

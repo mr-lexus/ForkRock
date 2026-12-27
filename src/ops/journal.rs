@@ -185,8 +185,8 @@ impl Journal {
         }
         Ok(())
     }
-    pub fn dirty(&mut self, root: &Path) -> Result<()> {
-        self.index(root)?;
+    pub fn dirty(&mut self, root: &Path) -> Result<Option<Vec<u8>>> {
+        let index = self.index(root)?;
         let mut files = BTreeSet::new();
         for args in [
             &["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"][..],
@@ -205,7 +205,7 @@ impl Journal {
         for f in files {
             self.file(root, &f)?;
         }
-        Ok(())
+        Ok(index)
     }
     pub fn rescue(&mut self, root: &Path, oid: &str, label: &str) -> Result<()> {
         let target = format!("refs/forkrock/rescue/{}/{label}", self.id());

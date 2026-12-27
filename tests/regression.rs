@@ -340,7 +340,8 @@ fn conflict_preview_detects_manual_edits() {
         write(r, "file", "ours\n");
         git(r, &["commit", "-qam", "ours"]);
         let main = git(r, &["rev-parse", "HEAD"]);
-        assert!(ops::execute(r, &args(&["rebase", "side"])).is_err());
+        let error = ops::execute(r, &args(&["rebase", "side"])).unwrap_err();
+        assert!(format!("{error:#}").contains("Unresolved conflicts"));
         let stages = git(r, &["ls-files", "-u"]);
         assert_eq!(stages.lines().count(), 3);
         let first = preview(r, &["resolve", "file", "ours"]);
@@ -586,25 +587,74 @@ fn reintroduced_path_and_blame_whitespace() {
     });
 }
 
+fn shallow_tip(r: &Path) -> PathBuf {
+    write(r, "file", "later\n");
+    git(r, &["commit", "-qam", "visible tip"]);
+    let dst = r.parent().unwrap().join("shallow");
+    git(
+        r,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth=1",
+            "--",
+            ".",
+            dst.to_str().unwrap(),
+        ],
+    );
+    git(&dst, &["remote", "remove", "origin"]);
+    dst
+}
+
+#[test]
+fn shallow_tip_rejects_undo_amend_and_replay() {
+    isolated("shallow_tip_rejects_undo_amend_and_replay", |r| {
+        let dst = shallow_tip(r);
+        let before = snapshot(&dst);
+        for cmd in [
+            ["undo", "soft"],
+            ["undo", "mixed"],
+            ["amend", "new message"],
+            ["cherry-pick", "HEAD"],
+            ["revert", "HEAD"],
+        ] {
+            let argv = args(&cmd);
+            for result in [ops::preview(&dst, &argv), ops::execute(&dst, &argv)] {
+                let message = format!("{:#}", result.unwrap_err());
+                assert!(message.contains("shallow"), "{cmd:?}: {message}");
+            }
+            assert_eq!(snapshot(&dst), before);
+        }
+    });
+}
+
+#[test]
+fn mixed_undo_of_root_requires_the_index_lock_before_deleting_the_branch() {
+    isolated(
+        "mixed_undo_of_root_requires_the_index_lock_before_deleting_the_branch",
+        |r| {
+            write(r, "file", "staged\n");
+            git(r, &["add", "file"]);
+            write(r, "file", "working\n");
+            let lock = r.join(".git/index.lock");
+            fs::write(&lock, "another writer").unwrap();
+            protected(r, &["undo", "mixed"]);
+            assert_eq!(fs::read(&lock).unwrap(), b"another writer");
+            fs::remove_file(lock).unwrap();
+            op(r, &["undo", "mixed"]);
+            assert_eq!(git(r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+            assert!(git(r, &["branch", "--list"]).is_empty());
+            assert!(git(r, &["ls-files"]).is_empty());
+            assert_eq!(read(r, "file"), b"working\n");
+        },
+    );
+}
+
 #[test]
 fn shallow_search_discloses_missing_history() {
     isolated("shallow_search_discloses_missing_history", |r| {
-        write(r, "file", "later\n");
-        git(r, &["commit", "-qam", "visible tip"]);
-        let dst = r.parent().unwrap().join("shallow");
-        git(
-            r,
-            &[
-                "clone",
-                "-q",
-                "--no-local",
-                "--depth=1",
-                "--",
-                ".",
-                dst.to_str().unwrap(),
-            ],
-        );
-        git(&dst, &["remote", "remove", "origin"]);
+        let dst = shallow_tip(r);
         let before = snapshot(&dst);
         let command = |query: &str| {
             forkrock::history::execute(

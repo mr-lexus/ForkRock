@@ -99,10 +99,8 @@ def exercise(home, repo, env, multiplex):
         wait("FORKROCK", "alpha.txt", "disk-change")
         if multiplex:
             require(options() == b"on", "tmux passthrough not enabled on fixture")
-        send(":image test.png\r")
-        wait("Review action", "200 × 200")
         color(False)
-        send("Y")
+        send(":image test.png\r")
         wait("Press Enter")
         color(True)
         send("\r")
@@ -116,7 +114,13 @@ def exercise(home, repo, env, multiplex):
         require(run("xclip", "-selection", "clipboard", "-o").stdout == message.encode(),
                 "Clipboard mismatch")
         send("2")
-        wait("Commits", "fixture-tip")
+        wait("Commits", "fixture-tip", "Changed files", "1 binary")
+        send("\rj")
+        wait("Image i", "test.png")
+        color(True)
+        send("k")
+        wait("alpha.txt", "initial")
+        color(False)
         send("q")
         wait("ORIGINAL_SCREEN", "FORKROCK_EXIT 0", "TERMIOS_RESTORED True")
         if multiplex:

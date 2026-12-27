@@ -51,39 +51,6 @@ pub(super) fn records<'a>(data: &'a str, boundaries: &HashSet<String>) -> Result
 }
 
 #[derive(Default)]
-struct Lanes<'a>(Vec<&'a str>);
-
-impl<'a> Lanes<'a> {
-    fn next(&mut self, c: &Commit<'a>) -> String {
-        let idx = self.0.iter().position(|v| *v == c.id).unwrap_or_else(|| {
-            self.0.push(c.id);
-            self.0.len() - 1
-        });
-        let mut cells = String::new();
-        for i in 0..self.0.len() {
-            if i != idx {
-                cells.push_str("│ ");
-            } else if c.boundary {
-                cells.push_str("◇ ");
-            } else if c.parents.len() > 1 {
-                cells.push_str("●╲");
-            } else if c.parents.is_empty() {
-                cells.push_str("◆ ");
-            } else {
-                cells.push_str("● ");
-            }
-        }
-        self.0.remove(idx);
-        for &p in c.parents.iter().rev() {
-            if !self.0.contains(&p) {
-                self.0.insert(idx, p);
-            }
-        }
-        cells
-    }
-}
-
-#[derive(Default)]
 struct Scope {
     roots: BTreeSet<String>,
     exclude: BTreeSet<String>,
@@ -870,8 +837,7 @@ impl Repo<'_> {
                 || terms.iter().any(|t| {
                     t.field == "status" || (!had_text && (t.file() || t.field.is_empty()))
                 });
-            let mut lanes = Lanes::default();
-            let mut hidden = 0;
+            let mut position = 0;
             for batch in commits.chunks(2048) {
                 let edges = if need_files {
                     self.edges(batch, need_patch, false)?
@@ -880,8 +846,7 @@ impl Repo<'_> {
                 };
                 'commit: for c in batch {
                     self.check()?;
-                    let mut prefix = if graph { lanes.next(c) } else { String::new() };
-                    hidden += 1;
+                    position += 1;
                     if c.boundary {
                         summary.shallow = true;
                     }
@@ -944,9 +909,6 @@ impl Repo<'_> {
                     };
                     reasons.extend(hit.reasons);
                     if graph {
-                        if hidden > 1 {
-                            prefix = format!("⋮{} {prefix}", hidden - 1);
-                        }
                         let parents = c
                             .parents
                             .iter()
@@ -957,7 +919,6 @@ impl Repo<'_> {
                             reasons.push(format!("← {parents}"));
                         }
                     }
-                    hidden = 0;
                     let detail = label(&format!(
                         "{} · {} {} {}",
                         c.author,
@@ -980,7 +941,21 @@ impl Repo<'_> {
                                 publication: None,
                                 title: label(c.title),
                                 detail,
-                                graph: prefix,
+                                graph: String::new(),
+                                node: graph.then(|| {
+                                    Box::new(super::graph::GraphNode {
+                                        parents: c.parents.iter().map(|p| p.to_string()).collect(),
+                                        boundary: c.boundary,
+                                        position: (!query.oldest && query.clauses.len() == 1)
+                                            .then_some(position - 1),
+                                        author: label(
+                                            c.author.split(" <").next().unwrap_or(c.author),
+                                        ),
+                                        date: c.date.get(..10).unwrap_or_default().into(),
+                                        refs: label(c.refs),
+                                        ..Default::default()
+                                    })
+                                }),
                                 path: hit.path,
                                 line: hit.line,
                                 source: hit.source,
@@ -997,16 +972,12 @@ impl Repo<'_> {
                 let order = if query.oldest { a.cmp(b) } else { b.cmp(a) };
                 order.then_with(|| x.oid.cmp(&y.oid))
             });
-            if graph {
-                for (_, item) in &mut entries {
-                    if !item.oid.is_empty() {
-                        item.graph = "● ".to_string();
-                    }
-                }
-            }
         }
         summary.truncated = entries.len() > limit;
         entries.truncate(limit);
+        if graph {
+            super::graph::layout(entries.iter_mut().map(|(_, item)| item));
+        }
         if summary.shallow || summary.skipped > 0 {
             let note = format!(
                 "Неполная выдача · {}пропущено {} (бинарные, LFS, крупные или недоступные файлы и копии)",

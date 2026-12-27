@@ -20,6 +20,8 @@
 
 Press `Enter` to go deeper. Press `Esc` or `Ctrl+O` to go back. `Tab` and `Shift+Tab` cycle through panes. The mouse wheel scrolls the pane under the pointer.
 
+To widen **Changed files**, drag the divider between the list and the patch to the right. If the scrollbar is visible, grab the divider just to its right. The commit list keeps its width. You can also focus the file list and press `Ctrl+W`, then `>` or `<`. ForkRock saves pane widths for the project. Press `Esc` during a drag to cancel it. Press `Ctrl+W =` to reset both dividers.
+
 ![Changed files in a 75-column terminal with src/routes.rs selected](../screenshots/compact.png)
 
 *At 75 columns, press `Enter` here to open the patch or `Esc` to return to the commits.*
@@ -31,10 +33,21 @@ Press `Enter` to go deeper. Press `Esc` or `Ctrl+O` to go back. `Tab` and `Shift
 Right-click, press `F10` or press `;`.
 
 - In a patch, choose **File history**, **Open file** or **Blame** to inspect revisions, read that version or find the author of a line. For a deleted file, ForkRock opens the selected parent's version.
-- In the commit list, **Full commit** shows the complete message and patch. You can also copy the SHA, create a branch at that commit, cherry-pick or revert. Check the commit and the current branch before confirming. **Compare with HEAD** shows the file-by-file difference between two trees.
+- In the commit list, **Full commit** shows the complete message and patch. You can also copy the SHA, create a branch at that commit, cherry-pick or revert. **Compare with HEAD** shows the file-by-file difference between two trees.
 - For a merge, click the parent indicator (for example `P1/2`) or choose **Choose parent**. The file list, counts, cherry-pick and revert all use the selected parent.
 
 Press `g` to toggle the graph. Use `G` to mark a known good commit and `B` to mark a bad one, then [start a bisect](bisect.md) from the menu.
+
+## Cherry-pick to another branch
+
+1. Select a commit in **History**. Hold `Shift` and press `↑` or `↓` to extend the selection. Choose **Actions → Cherry-pick**.
+2. Click a local branch or use the arrow keys. Type to filter names. An asterisk marks the current branch.
+3. Check the commit order, IDs and patch. Use `PgUp` and `PgDn` to scroll. The preview stops at the first predicted conflict and lists the affected paths. Later commits depend on the resolution.
+4. Click **OK** or press `Enter`. Check the destination again and press uppercase `Y` to apply. Press `Esc` to return to the branch list.
+
+ForkRock applies only the selected commits, oldest first. A single merge uses the parent you chose. A range uses the first parent. If the branch moves, review the target again.
+
+ForkRock keeps the source branch checked out. If the target already has a worktree, check its path in the confirmation and save any tracked changes there first. Otherwise ForkRock creates a separate worktree and removes it after a successful pick if clean. If Git stops, open the target under **Worktrees** to [resolve or abort](conflicts.md).
 
 ## Inspect several commits together
 
@@ -99,7 +112,15 @@ forkrock --trust series v1..old v1..new
 forkrock --trust origin feature main
 ```
 
-In the graph, `●` marks a commit, `◆` a root and `◇` a shallow boundary. `⋮` with a count indicates hidden rows. The arrow points to direct parents in Git order. With OR queries and date sorting, the graph shows parent IDs in place of lanes.
+In **History**, press `g` or click **Graph g**. From other tabs, press `Space g`. Press `Ctrl+W` then `z` to expand the commit pane. Repeat to restore the other panes.
+
+**HEAD** shows the history of the current commit. Click **All refs** to include unmerged branches, remote refs and tags. You can also switch views from **Actions**. Your checkout stays on the same branch. Enter `:more` to load the next 1,000 commits.
+
+Colored lines connect commits to their parents. Labels identify branches and tags. A solid highlight marks the current branch. Use `:icons plain` to turn off Nerd Fonts icons.
+
+- `●` marks an ordinary commit, `◉` a merge, `◆` a root and `◇` a shallow boundary.
+- `⋮` counts commits hidden by a filter. A dotted line `┊` means a parent falls outside the visible history.
+- In the output of the `graph` command, the arrow points to direct parents in Git order. Use these IDs for OR queries and date sorting. The graph omits connecting lines in these views.
 
 A fast-forward moves a ref. A squash usually leaves one parent. A rebase rewrites a chain. Similar messages alone cannot establish ancestry.
 

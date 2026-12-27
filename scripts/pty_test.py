@@ -119,14 +119,14 @@ def bisect_navigation(pane):
     """Keep regression search accessible without making it a primary tab."""
     pane.contains("alpha.txt", "disk-change", "Actions")
     tabs = "".join(pane.grid[2])
-    require(all(label in tabs for label in ("1 Changes", "2 History", "3 Worktrees"))
-            and "Bisect" not in tabs and "4 " not in tabs, f"Unexpected tab strip: {tabs}")
+    require(all(label in tabs for label in ("1 Changes", "2 History", "3 Branches", "4 Worktrees"))
+            and "Bisect" not in tabs and "5 Stashes" in tabs, f"Unexpected tab strip: {tabs}")
     item = "Find a regression · Bisect"
     screen = ("Bisect", "good", "bad", "skip", "cleanup", "Back")
     pane.click("Actions", 3)
     pane.contains("Type to filter", item)
     _, y = pane.locate(item)
-    require("4" in pane.grid[y - 1], "Missing Bisect shortcut in Actions")
+    require("5" not in pane.grid[y - 1], "Obsolete Bisect shortcut in Actions")
     pane.click(item)
     pane.contains(*screen)
     pane.click("Back", 3)
@@ -137,8 +137,8 @@ def bisect_navigation(pane):
         pane.contains("Type to filter", item)
         pane.send("\x1b")
         pane.wait("close Actions", lambda rows: "Type to filter" not in "\n".join(rows))
-    pane.send("4")
-    pane.contains(*screen)
+    pane.send("5")
+    pane.contains("New stash", "Apply, Pop")
     pane.send("\x0f")  # Ctrl+O
     pane.contains("For commit", "alpha.txt", "disk-change")
 
@@ -157,6 +157,14 @@ def exercise(pane, state):
     require(all(pane.modes.get(mode) for mode in ("1049", "1006", "1004", "2004")),
             "Missing alternate screen, SGR mouse, focus or paste mode")
     pane.split(38)
+    for label, marker in (("Ctrl+P palette", "Search commands"), ("F9 menu", "Clone repository"),
+                          ("F2 repos", "Open local repository"), ("F3 switch", "Manage local and remote branches"),
+                          ("F5 fetch", "Add remote…")):
+        pane.click(label, pane.rows)
+        pane.contains(marker)
+        pane.click("Esc", next(n for n, line in enumerate(pane.grid, 1)
+                               if n < pane.rows - 1 and "Esc" in "".join(line)))
+        pane.wait("closed " + label, lambda rows: marker not in "\n".join(rows))
     pane.click("Repository", 1)
     pane.contains("New worktree", "Repository settings", "Fetch")
     pane.send("\x1b[C")
@@ -209,8 +217,35 @@ def exercise(pane, state):
         width(50)
         print("OK drag cancelled on", action)
 
+    # The two History borders resize independently. Grab either edge of the second one.
+    pane.click("History", 3)
+    pane.contains("Commits", "Changed files", "alpha.txt")
+
+    def files_divider(col):
+        pane.wait(f"History dividers at 50 and {col}", lambda rows:
+                  rows[3][49] == "┐" and any("Changed files" in row and
+                  row[col - 1:col + 1] == "┐┌" for row in rows))
+
+    files_divider(76)
+    mouse(0, 76, 10)
+    mouse(32, 86, 10)
+    files_divider(86)
+    mouse(0, 86, 10, release=True)
+    pane.click("Changes", 3)
+    pane.split(50)
+    pane.click("History", 3)
+    files_divider(86)
+    mouse(0, 87, 10)
+    mouse(32, 82, 10)
+    files_divider(81)
+    pane.send("\x1b")
+    files_divider(86)
+    mouse(0, 82, 10, release=True)
+    pane.send("\x17=")
+    files_divider(76)
+
     # Real SGR mouse events on the tab strip and the Actions menu.
-    for tab, label in (("History", "Commits"), ("Worktrees", "Checkouts"), ("Changes", "alpha.txt")):
+    for tab, label in (("Worktrees", "Checkouts"), ("Changes", "alpha.txt")):
         pane.click(tab, 3)
         pane.contains(label)
     pane.click("Branches", 3)
@@ -298,6 +333,8 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
     (other / "other-file.txt").write_text("another project\n")
 
     def switch_projects(pane):
+        pane.contains("Trust and open")
+        pane.send("н")
         pane.contains("alpha.txt", "disk-change")
         for key in ("Y", "y", "Н", "н", "\r", None):
             pane.send(f":open {other}\r")
@@ -313,16 +350,107 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
             else:
                 pane.click("Enter/Y Open")
             pane.contains("other-file.txt", "another project")
+            if key is not None:
+                # Exercise every confirmation method against an untrusted target.
+                pane.send(":revoke-trust\r")
+                pane.contains("Trust removed")
             pane.send(f":open {repo}\r")
-            pane.contains("Open and trust")
-            pane.send("\r")
             pane.contains("alpha.txt", "disk-change")
+
+        # A registered, trusted checkout switches with a single click or Enter.
+        pane.send("\x1bOQ")
+        pane.contains("Repositories", "other-project")
+        pane.click("other-project")
+        pane.contains("other-file.txt", "another project")
+        pane.send("\x1bOQ")
+        pane.contains("Repositories", "Open local repository")
+        pane.send("/repo\r")
+        pane.contains("alpha.txt", "disk-change")
+
+        # The path picker filters locally, completes a name and opens the result.
+        pane.click("F2 repos", pane.rows)
+        pane.contains("Repositories", "Open local repository")
+        pane.click("Open local repository")
+        pane.contains("F6 Find Git", "Filter folders or paste a path")
+        pane.send("othprj")
+        pane.contains("Folders · 1", "other-file.txt", "Enter Open")
+        pane.send("\t")
+        pane.wait("completed folder name", lambda rows: "other-project" in rows[2])
+        pane.send("\r")
+        pane.contains("other-file.txt", "another project")
+
+        pane.send("\x1bOQ")
+        pane.contains("Open local repository")
+        pane.send("\r")
+        pane.contains("F6 Find Git", "Preview")
+        pane.click("F6 Find Git")
+        pane.contains("Git repositories", "F6 Folders", "other-project")
+        pane.send("\x1b")
+        pane.contains("F6 Find Git", "Folders ·")
+        pane.send("repo")
+        pane.contains("Folders · 1", "alpha.txt", "Enter Open")
+        pane.click(" git ")
+        pane.contains("alpha.txt", "disk-change")
         pane.quit()
 
-    session(repo, env, pane_type, switch_projects)
+    session(repo, env, pane_type, switch_projects, trusted=False)
+
+    def reopen(pane):
+        pane.contains("alpha.txt", "disk-change")
+        pane.quit()
+
+    nested = repo / "subdirectory" / "deeper"
+    nested.mkdir(parents=True)
+    session(nested, env, pane_type, reopen, trusted=False)
+
+    def outside(pane):
+        pane.contains("ForkRock · Repositories", "Open local repository", "New project")
+        pane.send("other-project\r")
+        pane.contains("other-file.txt", "another project")
+        pane.quit()
+
+    session(home, env, pane_type, outside, trusted=False)
+    spare = home / "spare checkout"
+    run("git", "init", "--template=", "-q", "-b", "main", str(spare))
+    (spare / "registered.txt").write_text("new checkout\n")
+
+    def register_only(pane):
+        pane.contains("alpha.txt", "disk-change")
+        pane.send("\x1b[20~")
+        pane.contains("Add local repository")
+        pane.click("Add local repository")
+        pane.contains("Add repository", "F6 Find Git")
+        pane.send(f"\x1b[200~{spare}\x1b[201~")
+        pane.contains("Enter Add", "registered.txt")
+        pane.send("\r")
+        pane.contains("Added ", "alpha.txt", "disk-change")
+        pane.send("c")
+        pane.contains("Commit message")
+        pane.send("keep my draft")
+        pane.contains("keep my draft")
+        pane.send("\x1bOQ")
+        pane.contains("Repositories", "spare checkout")
+        pane.click("spare checkout")
+        pane.contains("Open and trust", "Enter/Y Open")
+        pane.send("\x1b")
+        pane.wait("cancel untrusted project", lambda rows: "disk-change" in "\n".join(rows)
+                  and "Open and trust" not in "\n".join(rows))
+        pane.send("c")
+        pane.contains("Commit message", "keep my draft")
+        pane.send("\x1b")
+        pane.contains("Draft saved")
+        pane.quit()
+
+    session(repo, env, pane_type, register_only, trusted=False)
     require(before == snapshot(), "HEAD, index or files changed")
     print("OK termios, exit status, HEAD, index and file")
     line_commit_smoke(home, env, pane_type)
+    help_smoke(home, env, pane_type)
+    code_scroll_smoke(home, env, pane_type)
+    copy_path_smoke(home, env, pane_type)
+    ignore_smoke(home, env, pane_type)
+    graph_smoke(home, env, pane_type)
+    cherry_pick_smoke(home, env, pane_type)
     commit_smoke(home, env, pane_type)
     commit_smoke(home, env, pane_type, mouse=True)
     resolve_smoke(home, env, pane_type)
@@ -361,6 +489,342 @@ sys.exit(0 if code == 0 else 1)
         os.close(master)
 
 
+def help_smoke(home, env, pane_type):
+    repo = home / "guide"
+    repo.mkdir()
+    subprocess.check_call(["git", "init", "--template=", "-q", "-b", "main"],
+                          cwd=repo, env=env, timeout=15)
+    (repo / "return.txt").write_text("back to changes\n")
+
+    def inspect(pane):
+        pane.contains("return.txt")
+        pane.send("?")
+        pane.contains("Getting started", "MOVE AROUND", "Ctrl+O", "Files & diffs")
+        pane.click("Files & diffs")
+        pane.contains("READ A PATCH", "NUMBERING AND LAYOUT", "Copy the relative file path")
+        pane.send("/cherry")
+        pane.contains(":cherry-pick", "Cherry-pick")
+        pane.send("\r")
+        pane.contains("Esc Clear")
+        pane.send("\x1b")
+        pane.contains("READ A PATCH")
+        pane.send("t")
+        pane.contains("Help topics")
+        pane.send("Browser links\r")
+        pane.contains("OPEN A BROWSER LINK", ":link origin repo")
+        pane.resize(40, 11)
+        pane.contains("/ Find", "OPEN A BROWSER LINK")
+        pane.send("\x1b[C")
+        pane.contains("Git operations", "FILES AND HUNKS")
+        pane.send("\x1b[<65;24;7M")
+        pane.wait("scroll help", lambda rows: "FILES AND HUNKS" not in "\n".join(rows))
+        pane.send("G")
+        pane.contains("Compare file versions")
+        pane.resize(132, 35)
+        pane.contains("Search help", "Git operations")
+        pane.send("\x1b")
+        pane.contains("return.txt")
+        pane.send(":project\r")
+        pane.contains("OPEN A PROJECT")
+        pane.send("/Shift+Y")
+        pane.contains("Copy the relative file path")
+        pane.send("\x0f")
+        pane.contains("return.txt")
+        pane.quit()
+
+    session(repo, env, pane_type, inspect)
+    print("OK help topics, search, wrapping and return")
+
+
+def code_scroll_smoke(home, env, pane_type):
+    repo = home / "scroll"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.check_call(["git", *args], cwd=repo, env=env, timeout=15)
+
+    git("init", "--template=", "-q", "-b", "main")
+    path = repo / "lines.txt"
+    path.write_text("".join(f"before_{n:03}\n" for n in range(1, 101)))
+    git("add", path.name)
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+    path.write_text("".join(f"after_{n:03}\n" for n in range(1, 101)))
+
+    def inspect(pane):
+        pane.contains("▐", "-before_001")
+        pane.wait("focus-only gutter hidden", lambda rows: "1 -before_001" not in "".join(rows))
+        pane.send("\t")
+        pane.contains("1 -before_001")
+        pane.send("L")
+        pane.contains("Line numbers · Off")
+        pane.wait("no gutter with focus", lambda rows: "1 -before_001" not in "".join(rows))
+        pane.send("D")
+        pane.contains("Before │ After", "- before_001", "+ after_001")
+        pane.send("Д")  # Shift+L in a Russian layout
+        pane.contains("Line numbers · Always", "1- before_001", "1+ after_001")
+        pane.send("\t")
+        pane.contains("x pick", "1+ after_001")
+        # The right border is the scrollbar. The file list keeps focus.
+        pane.send("\x1b[<0;132;5M\x1b[<32;132;32M\x1b[<0;132;32m")
+        pane.contains("100- before_100", "100+ after_100", "x pick")
+        pane.send("\x1b[<0;132;5M\x1b[<0;132;5m")
+        pane.contains("1+ after_001")
+        pane.send("\x1b[<65;120;12M")
+        pane.wait("wheel scrolls code immediately", lambda rows:
+                  "1+ after_001" in "".join(rows) and "diff --git" not in "".join(rows))
+        pane.send("L")
+        pane.contains("Line numbers · Focus only")
+        pane.wait("split gutter hidden", lambda rows: "1+ after_001" not in "".join(rows))
+        pane.send(":numbers always\r")
+        pane.contains("Line numbers · Always", "1+ after_001")
+        pane.quit()
+
+    def reopen(pane):
+        pane.contains("1 -before_001", "x pick")
+        pane.quit()
+
+    session(repo, env, pane_type, inspect)
+    session(repo, env, pane_type, reopen)
+    print("OK line number modes, persistence, split scrolling and focus")
+
+
+def copy_path_smoke(home, env, pane_type):
+    repo = home / "paths"
+    repo.mkdir()
+    # Capture WSL's UTF-16LE input without touching the desktop clipboard.
+    clip = home / "clip.exe"
+    clip.write_text('#!/bin/sh\ncat > "$HOME/path.bin"\n')
+    clip.chmod(0o700)
+    env = dict(env, WSL_DISTRO_NAME="test", PATH=f"{home}:{env['PATH']}",
+               FORKROCK_STATE_DIR=str(home / "copy-state"))
+
+    def git(*args):
+        subprocess.check_call(["git", *args], cwd=repo, env=env, timeout=15)
+
+    git("init", "--template=", "-q", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    path = "src/long folder/another folder/длинное имя файла.rs"
+    new = repo / path
+    new.parent.mkdir(parents=True)
+    old = repo / "old.rs"
+    old.write_text("first\nsecond\nthird\n")
+    deleted = repo / "gone.txt"
+    deleted.write_text("removed\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    deleted.unlink()
+    old.rename(new)
+    new.write_text("first\nsecond\nthird\nfourth\n")
+    git("add", "-A")
+    git("commit", "-qm", "rename and delete")
+    new.write_text("local edit\n")
+
+    def inspect(pane):
+        def copied(expected):
+            output = home / "path.bin"
+            pane.contains("Copied path · " + expected)
+            require(output.read_bytes() == expected.encode("utf-16-le"), "Wrong clipboard path")
+            output.unlink()
+
+        pane.contains("Changes", "local edit")
+        pane.send(":icons nerd\r")
+        pane.contains(" Y")
+        pane.click(" Y", 4)
+        copied(path)
+        pane.click("Disk", 4)
+        pane.contains("Index")
+        pane.click("History", 3)
+        pane.contains("Changed files", "gone.txt", "rename and delete")
+        pane.send("\rY")
+        copied("gone.txt")
+        pane.send("/длинное\r")
+        pane.contains("Split D", "+fourth")
+        pane.send("Y")
+        copied(path)
+        pane.send("\rD")
+        pane.contains("Unified D", "Before │ After")
+        pane.send(":icons plain\r")
+        pane.contains("Copy Y")
+        pane.click("Copy Y")
+        copied(path)
+        pane.send("y")
+        pane.contains("project copy", "Confirm with Y")
+        pane.send("\x1b")
+        pane.contains("Unified D")
+        pane.send("Н")  # Shift+Y with a Russian keyboard layout
+        copied(path)
+        clip.write_text("#!/bin/sh\ncat > /dev/null\nexit 1\n")
+        pane.send("Y")
+        pane.contains("clipboard failed", "Unified D")
+        pane.send("\x1b")
+        pane.contains("Enter patch")
+        pane.send("/no-match\r")
+        pane.contains("No matching files")
+        pane.send("Y")
+        pane.contains("Select a file first")
+        require(not any("Copy Y" in "".join(row) for row in pane.grid), "Stale copy button")
+        pane.quit()
+
+    session(repo, env, pane_type, inspect)
+
+    def copy_group(pane):
+        pane.contains("Changes", "z.txt")
+        pane.send("\x01")
+        pane.contains("2 files selected")
+        pane.send("Y")
+        pane.contains("Copied 2 relative paths")
+        paths = (home / "path.bin").read_bytes().decode("utf-16-le").splitlines()
+        require(sorted(paths) == [path, "z.txt"], "Wrong clipboard paths")
+        pane.quit()
+
+    clip.write_text('#!/bin/sh\ncat > "$HOME/path.bin"\n')
+    (repo / "z.txt").write_text("extra\n")
+    session(repo, env, pane_type, copy_group)
+    print("OK relative paths from Changes, filtered files and split patch")
+
+
+def ignore_smoke(home, env, pane_type):
+    repo = home / "ignore"
+    repo.mkdir()
+    subprocess.check_call(["git", "init", "--template=", "-q", "-b", "main"], cwd=repo, env=env)
+    (repo / "debug.log").write_text("local\n")
+
+    def inspect(pane):
+        pane.contains("Changes", "debug.log")
+        pane.send(";ignore\r")
+        pane.contains("File · /debug.log")
+        pane.send("\r")
+        pane.contains("Local · .git/info/exclude")
+        pane.send("local\r")
+        pane.contains("Tracked files remain tracked", "+ /debug.log")
+        pane.send("Y")
+        pane.contains("Ignore rules · Local", "/debug.log")
+        require((repo / ".git/info/exclude").read_text() == "/debug.log\n", "Missing local rule")
+        require(not (repo / ".gitignore").exists(), "Changed project rules")
+        pane.send("debug\r")
+        pane.contains("Remove rule")
+        pane.send("remove\r")
+        pane.contains("- /debug.log")
+        pane.send("Y")
+        pane.contains("Ignore rules · Local", "debug.log")
+        require((repo / ".git/info/exclude").read_text() == "", "Rule was not removed")
+        pane.send("\x1b")
+        pane.wait("restored file and diff after closing rules", lambda rows:
+                  "Ignore rules" not in "\n".join(rows) and "debug.log" in "\n".join(rows)
+                  and "+local" in "\n".join(rows) and "recovery" in "\n".join(rows))
+        pane.quit()
+
+    session(repo, env, pane_type, inspect)
+    print("OK local ignore rule editor refreshes changed files after add and remove")
+
+
+def graph_smoke(home, env, pane_type):
+    repo = home / "graph"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, timeout=15).strip()
+
+    git("init", "--template=", "-q", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    git("commit", "--allow-empty", "-qm", "root commit")
+    git("switch", "-qc", "feature")
+    git("commit", "--allow-empty", "-qm", "side work")
+    git("switch", "-q", "main")
+    git("commit", "--allow-empty", "-qm", "main work")
+    git("merge", "--no-ff", "-qm", "integrate", "feature")
+    git("tag", "v1.0")
+    git("switch", "-qc", "pending")
+    git("commit", "--allow-empty", "-qm", "unmerged work")
+    git("switch", "-q", "main")
+
+    def inspect(pane):
+        pane.contains("Changes")
+        pane.click("History", 3)
+        pane.contains("Graph g", "integrate")
+        pane.click("Graph g", 4)
+        pane.contains("Graph · HEAD · 4", "◉──╮", "◆──╯", "v1.0")
+        pane.send("\x17z")  # Ctrl+W z
+        pane.wait("zoom graph", lambda rows: "List g" in rows[3][-12:])
+        pane.click("All refs", 4)
+        pane.contains("Graph · All refs · 5", "unmerged work")
+        pane.wait("keep selection and zoom", lambda rows:
+                  "List g" in rows[3][-12:] and any("▌" in r and "integrate" in r for r in rows))
+        pane.click("HEAD", 4)
+        pane.contains("Graph · HEAD · 4", "◉──╮", "◆──╯")
+        pane.send("g")
+        pane.contains("Commits", "Graph g", "integrate")
+        pane.quit()
+
+    session(repo, env, pane_type, inspect)
+    require(git("branch", "--show-current") == b"main", "Graph switched branches")
+    print("OK graph joins, labels, scope, zoom and selection")
+
+
+def cherry_pick_smoke(home, env, pane_type):
+    repo = home / "picks"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, timeout=15).strip()
+
+    git("init", "--template=", "-q", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    path = repo / "topic.txt"
+
+    def commit(value):
+        path.write_text(value + "\n")
+        git("add", path.name)
+        git("commit", "-qm", value)
+
+    commit("base")
+    base = git("rev-parse", "HEAD")
+    git("branch", "release")
+    git("switch", "-qc", "conflicting")
+    commit("incompatible")
+    git("switch", "-q", "main")
+    commit("first change")
+    commit("second change")
+    head = git("rev-parse", "HEAD")
+    path.write_text("local work\n")
+
+    def pick(pane):
+        pane.contains("Changes", "local work")
+        pane.click("History", 3)
+        pane.contains("second change", "first change")
+        pane.send("\x1b[1;2B")  # Shift+Down
+        pane.contains("2 commits")
+        pane.click("Actions", 3)
+        pane.contains("Cherry-pick 2 commits")
+        pane.click("Cherry-pick 2 commits")
+        pane.contains("Target branch", "conflicting", "release")
+        branch_row = next(i for i, row in enumerate(pane.grid, 1) if "conflicting" in "".join(row[:40]))
+        pane.click("conflicting", branch_row)
+        pane.contains("Conflicts predicted", "topic.txt", "<<<<<<<")
+        pane.send("release")
+        pane.contains("No conflicts predicted", "+second change")
+        pane.click("Enter  OK")
+        pane.contains("Apply to release?", "Y Confirm")
+        pane.send("\x1b")
+        pane.contains("Target branch")
+        require(git("rev-parse", "release") == base, "Cancelling changed the target")
+        pane.send("\r")
+        pane.contains("Apply to release?", "Y Confirm")
+        pane.send("Y")
+        pane.contains("Cherry-picked 2", "Commits")
+        pane.quit()
+
+    session(repo, env, pane_type, pick)
+    require(git("branch", "--show-current") == b"main" and git("rev-parse", "HEAD") == head
+            and path.read_text() == "local work\n", "Cherry-pick changed the source checkout")
+    require(git("log", "-2", "--format=%s", "release") == b"second change\nfirst change",
+            "Cherry-pick changed commit order")
+    print("OK cherry-pick conflict preview, cancellation and range")
+
+
 def line_commit_smoke(home, env, pane_type):
     repo = home / "partial"
     repo.mkdir()
@@ -381,6 +845,8 @@ def line_commit_smoke(home, env, pane_type):
 
     def select(pane):
         pane.contains("1946a7c", "42b9031", "title: Ready")
+        pane.send(":numbers always\r")
+        pane.contains("Line numbers · Always", "2 -title: Draft")
         # Clear one side by clicking its line number, the other with p.
         _, y = pane.locate("-title: Draft")
         pane.click("2 -title: Draft", y)

@@ -411,7 +411,7 @@ impl App {
         self.place = Place {
             tab: Tab::History,
             scope: Some(scope),
-            ..Default::default()
+            ..self.initial_place()
         };
         self.populate();
     }

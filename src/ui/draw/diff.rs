@@ -11,7 +11,7 @@ const MAX_BYTES: usize = 16 * 1024;
 const MAX_TOKENS: usize = 512;
 const MAX_CELLS: usize = 256 * 1024;
 
-pub(super) fn hunk(header: &str) -> Option<[(usize, usize); 2]> {
+pub(in crate::ui) fn hunk(header: &str) -> Option<[(usize, usize); 2]> {
     fn range(field: &str, sign: char) -> Option<(usize, usize)> {
         let field = field.strip_prefix(sign)?;
         let (start, count) = field.split_once(',').unwrap_or((field, "1"));
@@ -167,9 +167,34 @@ struct Row {
 /// Keys are line numbers for a preview, or source line byte offsets when
 /// the commit editor wraps a single string into multiple visual rows.
 #[derive(Default)]
-pub(super) struct Highlights(BTreeMap<usize, Row>);
+pub(super) struct Highlights(BTreeMap<usize, Row>, BTreeMap<usize, u8>);
 
 impl Highlights {
+    pub(super) fn viewport(
+        lines: &[String],
+        sources: Range<usize>,
+        height: usize,
+        pairs: impl Iterator<Item = split::Pair>,
+    ) -> Self {
+        // A split replacement shows old and new lines side by side, but their
+        // source indices can be thousands of lines apart. Such a replacement
+        // already exceeds the inline comparison budget. Tint only visible code.
+        if sources.len() <= 2 * height + MAX_ROWS {
+            return Self::lines(lines, sources);
+        }
+        let mut marks = Self::default();
+        for pair in pairs {
+            if let split::Pair::Code(cells) = pair {
+                for cell in cells.into_iter().flatten() {
+                    marks
+                        .1
+                        .insert(cell.source, lines[cell.source].as_bytes()[0]);
+                }
+            }
+        }
+        marks
+    }
+
     /// Two conflict panes have raw lines, without a Git header or +/-.
     /// Keep a single set of row IDs, left pane followed by right pane.
     pub(super) fn pair(old: &[String], new: &[String]) -> Self {
@@ -190,11 +215,7 @@ impl Highlights {
 
     pub(super) fn lines(lines: &[String], visible: Range<usize>) -> Self {
         let top = visible.start.min(lines.len());
-        if visible.is_empty()
-            || !lines[top..visible.end.min(lines.len())]
-                .iter()
-                .any(|s| s.starts_with(['-', '+']))
-        {
+        if visible.is_empty() {
             return Self::default();
         }
         let start = lines[..top]
@@ -234,6 +255,9 @@ impl Highlights {
             let marker = line.as_bytes().first();
             let side = usize::from(marker == Some(&b'+'));
             if matches!(marker, Some(b'-' | b'+')) && left[side] > 0 {
+                if visible.contains(&i) {
+                    marks.1.insert(i, line.as_bytes()[0]);
+                }
                 left[side] -= 1;
                 in_view |= visible.contains(&i);
                 if rows[side].len() <= MAX_ROWS {
@@ -250,10 +274,13 @@ impl Highlights {
                 in_view = false;
             }
             rows.iter_mut().for_each(Vec::clear);
-            if i >= visible.end || budget == 0 {
+            if i >= visible.end {
                 break;
             }
             if marker == Some(&b' ') && left[0] > 0 && left[1] > 0 {
+                if visible.contains(&i) {
+                    marks.1.insert(i, b' ');
+                }
                 left[0] -= 1;
                 left[1] -= 1;
             } else {
@@ -267,7 +294,8 @@ impl Highlights {
     }
 
     fn replacement(&mut self, old: &[(usize, &str)], new: &[(usize, &str)], budget: &mut usize) {
-        if old.is_empty()
+        if *budget == 0
+            || old.is_empty()
             || new.is_empty()
             || old.len() + new.len() > MAX_ROWS
             || old.iter().chain(new).map(|(_, s)| s.len()).sum::<usize>() > MAX_BYTES
@@ -313,26 +341,77 @@ impl Highlights {
         }
     }
 
-    pub(super) fn confirmation<'a>(message: &'a str, p: &Palette) -> Paragraph<'a> {
-        if !message.contains("\n@@ -") {
-            return Paragraph::new(message);
+    pub(super) fn tint(&self, id: usize, p: &Palette) -> Option<Color> {
+        match self.1.get(&id) {
+            Some(b'+') => Some(p.added),
+            Some(b'-') => Some(p.removed),
+            _ => None,
         }
-        let rows = message.split('\n').enumerate();
-        let marks = Self::scan(rows.clone(), 0..usize::MAX);
-        let lines = rows
-            .map(|(i, s)| marks.line(i, s, 0, p))
-            .collect::<Vec<_>>();
-        Paragraph::new(lines)
     }
 
-    /// 'offset' is relative to the original row including its +/- marker.
-    /// Split panes omit that marker. Wrapped rows can start mid-token.
+    pub(super) fn render_wrapped(
+        frame: &mut Frame,
+        area: Rect,
+        p: &Palette,
+        text: &str,
+        visible: &[(usize, Range<usize>)],
+        colors: &syntax::Colors,
+        problem: bool,
+    ) {
+        let from = visible.first().map_or(0, |(start, _)| *start);
+        let to = visible.last().map_or(0, |(start, _)| start + 1);
+        let marks = Self::text(text, from..to);
+        for (i, (start, range)) in visible.iter().enumerate() {
+            let l = &text[*start..];
+            let fg = if l.starts_with('+') {
+                p.good
+            } else if l.starts_with('-') || problem {
+                p.bad
+            } else if l.starts_with("@@")
+                || l.starts_with("Commit (")
+                || l.starts_with("Remaining staged")
+                || l.starts_with("Mixed · ")
+                || l.starts_with("Final commit · ")
+            {
+                p.accent
+            } else {
+                p.fg
+            };
+            let mut paint = style(fg);
+            if let Some(bg) = marks.tint(*start, p) {
+                paint = paint.bg(bg);
+            }
+            let line = marks.paint(
+                *start,
+                &text[range.clone()],
+                range.start - start,
+                p,
+                colors.runs(*start, false),
+            );
+            frame.render_widget(Paragraph::new(line).style(paint), row(area, i as u16));
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn line<'a>(
         &self,
         id: usize,
         text: &'a str,
         offset: usize,
         p: &Palette,
+    ) -> Line<'a> {
+        self.paint(id, text, offset, p, &[])
+    }
+
+    /// 'offset' is relative to the original row including its +/- marker.
+    /// Both sets of ranges are relative to the code, before tab expansion.
+    pub(super) fn paint<'a>(
+        &self,
+        id: usize,
+        text: &'a str,
+        offset: usize,
+        p: &Palette,
+        mut runs: &[(Range<usize>, Color)],
     ) -> Line<'a> {
         let expand = |s: &'a str| {
             if s.contains('\t') {
@@ -341,33 +420,49 @@ impl Highlights {
                 Cow::Borrowed(s)
             }
         };
-        let Some(row) = self.0.get(&id) else {
+        let row = self.0.get(&id);
+        if row.is_none() && runs.is_empty() {
             return Line::raw(expand(text));
+        }
+        let mut changes = row.map_or(&[][..], |r| r.changes.as_slice());
+        let color = match self.1.get(&id) {
+            Some(b'+') => p.good,
+            Some(b'-') => p.bad,
+            _ if row.is_some_and(|r| r.added) => p.good,
+            _ if row.is_some() => p.bad,
+            _ => p.fg,
         };
-        let color = if row.added { p.good } else { p.bad };
+        let prefix = usize::from(offset > 0 || row.is_some() || self.1.contains_key(&id));
         let mut spans = Vec::new();
         let mut cursor = 0;
-        if offset == 0 && !text.is_empty() {
+        if prefix == 1 && offset == 0 && !text.is_empty() {
             spans.push(Span::styled(&text[..1], style(color)));
             cursor = 1;
         }
-        for range in &row.changes {
-            let local = |i: usize| (1 + i).saturating_sub(offset).min(text.len());
-            let (start, end) = (local(range.start), local(range.end));
-            if start >= end {
-                continue;
+        while cursor < text.len() {
+            let pos = offset + cursor - prefix;
+            runs = &runs[runs.partition_point(|(range, _)| range.end <= pos)..];
+            changes = &changes[changes.partition_point(|range| range.end <= pos)..];
+            let mut end = text.len();
+            let mut paint = style(if row.is_some() { p.muted } else { p.fg });
+            if let Some((range, fg)) = runs.first() {
+                if range.start <= pos {
+                    paint = style(*fg);
+                    end = end.min(cursor + range.end - pos);
+                } else {
+                    end = end.min(cursor + range.start - pos);
+                }
             }
-            if cursor < start {
-                spans.push(Span::styled(expand(&text[cursor..start]), style(p.muted)));
+            if let Some(range) = changes.first() {
+                if range.start <= pos {
+                    paint = bold(p.bg).bg(color);
+                    end = text.len().min(cursor + range.end - pos);
+                } else {
+                    end = end.min(cursor + range.start - pos);
+                }
             }
-            spans.push(Span::styled(
-                expand(&text[start..end]),
-                bold(p.bg).bg(color),
-            ));
+            spans.push(Span::styled(expand(&text[cursor..end]), paint));
             cursor = end;
-        }
-        if cursor < text.len() {
-            spans.push(Span::styled(expand(&text[cursor..]), style(p.muted)));
         }
         Line::from(spans)
     }

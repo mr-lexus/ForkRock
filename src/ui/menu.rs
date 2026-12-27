@@ -1,7 +1,14 @@
 use super::*;
+use settings::{Kind, Setting};
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Browse { add_only: bool },
+    OpenSettings,
+    Ignore(ignore::Command),
+    ChooseTheme,
+    Setting(Setting),
+    Help(help::Topic),
     Bar(menubar::Section),
     Main(menubar::Main),
     Unavailable(&'static str),
@@ -14,6 +21,8 @@ pub(super) enum Action {
     Nav(navigation::Nav),
     History(commit_files::HistoryAction),
     File(&'static str),
+    CopyPath,
+    SelectFiles,
     Change(&'static str),
     ToggleUntracked(bool),
     Pick,
@@ -32,8 +41,10 @@ pub(super) enum Action {
 }
 
 pub(super) struct Menu {
+    pub kind: Kind,
+    pub parent: Option<Box<Menu>>,
     pub section: Option<menubar::Section>,
-    pub first: usize,
+    pub scroll: ListScroll,
     pub title: String,
     pub dropdown: bool,
     pub items: Vec<(String, Action)>,
@@ -45,18 +56,30 @@ impl Menu {
     pub fn label(&self, n: usize) -> &str {
         &self.items[self.visible[n]].0
     }
+    pub fn current(&self) -> Option<&Action> {
+        self.visible.get(self.selected).map(|&i| &self.items[i].1)
+    }
     pub(super) fn filter(&mut self) {
         let q = self.query.to_lowercase();
         self.visible = self
             .items
             .iter()
             .enumerate()
-            .filter(|(_, (s, _))| s.to_lowercase().contains(&q))
+            .filter(|(_, (s, _))| {
+                let label = s.to_lowercase();
+                if self.kind == Kind::Plain {
+                    label.contains(&q)
+                } else {
+                    q.split_whitespace().all(|word| label.contains(word))
+                }
+            })
             .map(|(i, _)| i)
             .collect();
         self.selected = 0;
+        self.scroll.follow_selection();
     }
     fn move_by(&mut self, n: isize) {
+        self.scroll.follow_selection();
         self.selected = self
             .selected
             .saturating_add_signed(n)
@@ -70,8 +93,10 @@ impl App {
         self.count = 0;
         self.last_click = None;
         self.menu = Some(Menu {
+            kind: Kind::Plain,
+            parent: None,
             section: None,
-            first: 0,
+            scroll: ListScroll::default(),
             title: title.into(),
             dropdown: false,
             query: String::new(),
@@ -85,19 +110,41 @@ impl App {
     }
     pub(super) fn bisect_entry(&self) -> (String, Action) {
         (
-            format!("{}Find a regression · Bisect  4", self.icon("  ")),
+            format!("{}Find a regression · Bisect", self.icon("  ")),
             Action::Tab(Tab::Bisect),
         )
     }
     pub(super) fn context_menu(&mut self) -> Result<()> {
+        if let Some(topic) = self.place.help {
+            self.topic_menu(topic);
+            return Ok(());
+        }
         if self.place.comparison.is_some() {
             return self.compare_menu();
+        }
+        if self.place.tab == Tab::Stashes {
+            self.stash_menu();
+            return Ok(());
         }
         if self.place.tab == Tab::Branches {
             return self.branch_actions();
         }
         if self.place.tab == Tab::History || self.place.cmd.first().is_some_and(|s| s == "patch") {
             return self.history_menu();
+        }
+        if self.place.tab == Tab::Changes && !self.place.focus && !self.rows.is_empty() {
+            let files = self.highlighted();
+            if files.len() != 1
+                || !self
+                    .rows
+                    .get(self.place.item)
+                    .is_some_and(|row| matches!(&row.target,Target::File(c) if c == files[0]))
+            {
+                let mut actions = self.group_items(&files);
+                actions.push(self.bisect_entry());
+                self.menu(format!("{} files selected", files.len()), actions);
+                return Ok(());
+            }
         }
         let mut items = Vec::new();
         let mut add = |icon: &str, label: &str, a: Action| {
@@ -110,6 +157,9 @@ impl App {
         match self.target() {
             Some(Target::File(c)) => {
                 title = plain_text(&c.path.to_string_lossy());
+                if image_path(&title) {
+                    add("  ", "View image  i", Action::File("image"));
+                }
                 add(
                     "  ",
                     if self.place.focus {
@@ -120,7 +170,22 @@ impl App {
                     Action::Pick,
                 );
                 if !self.place.focus {
-                    add("  ", "Select / clear listed files  X", Action::All);
+                    add("  ", "Check / uncheck listed files  X", Action::All);
+                    add("", "Select all files  Ctrl+A", Action::SelectFiles);
+                    add(
+                        "  ",
+                        "Stash selected…",
+                        Action::Input(Mode::StashSelected, String::new()),
+                    );
+                    if c.xy == "??" {
+                        add("", "Ignore…", Action::Ignore(ignore::Command::Choose));
+                    } else if !c.xy.contains('D') && c.old.is_none() && !resolve::unmerged(&c) {
+                        add(
+                            "",
+                            "Stop tracking and ignore…",
+                            Action::Ignore(ignore::Command::Stop),
+                        );
+                    }
                 }
                 if !self.choices.index && c.staged() && c.unstaged() && !c.xy.contains('U') {
                     add(
@@ -142,12 +207,14 @@ impl App {
                     "Split / unified diff  D",
                     Action::Command("split".into()),
                 );
+                add("  ", "Wrap long lines  W", Action::Command("wrap".into()));
                 if c.unstaged() || c.xy == "??" {
                     add("  ", "Stage  s", Action::Change("stage"));
                 }
                 if c.staged() {
                     add("  ", "Unstage  u", Action::Change("unstage"));
                 }
+                add("  ", "Copy relative path  Y", Action::CopyPath);
                 add("  ", "View file", Action::File("file"));
                 add("  ", "File history", Action::File("versions"));
                 add("  ", "Blame", Action::File("blame"));
@@ -156,8 +223,16 @@ impl App {
                     "Add review note",
                     Action::Input(Mode::Note, String::new()),
                 );
-                if c.unstaged() {
-                    add("  ", "Review discard…", Action::Change("discard"));
+                if !self.place.focus || c.unstaged() {
+                    add(
+                        "  ",
+                        if self.place.focus {
+                            "Discard change block…"
+                        } else {
+                            "Discard selected changes…"
+                        },
+                        Action::Change("discard"),
+                    );
                 }
             }
             Some(Target::Tree(_)) => {
@@ -177,20 +252,20 @@ impl App {
             Some(Target::Bisect(_)) => add("  ", "Open selected action", Action::Open),
             _ => {}
         }
-        add("  ", "Repositories  F2", Action::Command("repos".into()));
-        add("  ", "Branches  F3", Action::Command("branches".into()));
-        add("  ", "Synchronize  F4", Action::Command("sync".into()));
         if self.place.tab != Tab::Bisect {
             let (label, action) = self.bisect_entry();
             add("", &label, action);
         }
+        add("  ", "Repositories  F2", Action::Command("repos".into()));
+        add("  ", "Branches  F3", Action::Command("branches".into()));
+        add("  ", "Synchronize  F4", Action::Command("sync".into()));
         add("  ", "Find  /", Action::Filter);
         add(
             "  ",
             "Commands  :",
             Action::Input(Mode::Command, String::new()),
         );
-        add("  ", "Light / dark theme", Action::Command("theme".into()));
+        add("  ", "Change theme", Action::ChooseTheme);
         add("  ", "Nerd Fonts / text", Action::Command("icons".into()));
         add("  ", "Keyboard help  ?", Action::Command("help".into()));
         self.menu(title, items);
@@ -200,6 +275,12 @@ impl App {
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
         self.notice.clear();
         match action {
+            Action::OpenSettings => self.open_settings(),
+            Action::Browse { add_only } => self.browse = Some(add_only),
+            Action::Ignore(cmd) => self.ignore_action(cmd)?,
+            Action::ChooseTheme => self.choose_theme(),
+            Action::Setting(option) => self.setting_action(option)?,
+            Action::Help(topic) => self.help_topic(topic),
             Action::Bar(section) => self.open_bar(section)?,
             Action::Main(item) => self.main_action(item)?,
             Action::Unavailable(reason) => self.notice = reason.to_owned(),
@@ -212,6 +293,12 @@ impl App {
             Action::Nav(nav) => self.navigate(nav)?,
             Action::History(h) => self.history_action(h)?,
             Action::File(v) => self.file(v)?,
+            Action::CopyPath => self.copy_path()?,
+            Action::SelectFiles => {
+                self.place.focus = false;
+                self.place.anchor = None;
+                self.select_files();
+            }
             Action::Change(v) => self.selected_action(v)?,
             Action::ToggleUntracked(include) => self.discard_options(include),
             Action::Pick => self.pick_current()?,
@@ -224,9 +311,11 @@ impl App {
             Action::Open => self.enter()?,
             Action::Back => self.restore(true)?,
             Action::Filter => {
-                if self.place.focus {
+                if self.place.help.is_some() {
+                    self.open_editor(Mode::Find, self.place.filter.clone());
+                } else if self.place.focus {
                     self.open_editor(Mode::Find, String::new())
-                } else if self.place.tab == Tab::History && self.history_panel() == Panel::Files {
+                } else if self.place.tab.browser() && self.history_panel() == Panel::Files {
                     self.open_editor(Mode::Filter, self.place.history.filter.clone())
                 } else {
                     self.open_editor(Mode::Filter, self.place.filter.clone())
@@ -248,7 +337,10 @@ impl App {
             return Ok(());
         };
         let action = m.items[i].1.clone();
-        if !matches!(action, Action::Unavailable(_)) {
+        if !matches!(
+            action,
+            Action::Unavailable(_) | Action::Setting(_) | Action::Browse { .. }
+        ) {
             self.menu = None;
         }
         self.action(action)
@@ -259,14 +351,23 @@ impl App {
             return Ok(());
         };
         match k.code {
-            Esc | F(9) => self.menu = None,
+            Esc | F(9) => self.close_menu(),
+            Tab | BackTab if m.kind.scope().is_some() && k.kind == KeyEventKind::Press => {
+                self.setting_action(Setting::Scope)?;
+            }
+            Delete
+                if matches!(m.kind, Kind::Settings(Scope::Repository))
+                    && k.kind == KeyEventKind::Press =>
+            {
+                self.reset_setting()?;
+            }
             Left | Right if m.section.is_some() => {
                 let section = m.section.unwrap().adjacent(k.code == Right);
                 self.open_bar(section)?;
             }
             Up | BackTab => m.move_by(-1),
             Down | Tab => m.move_by(1),
-            Home => m.selected = 0,
+            Home => m.move_by(-isize::MAX),
             End => m.move_by(isize::MAX),
             PageUp => m.move_by(-10),
             PageDown => m.move_by(10),
@@ -279,6 +380,7 @@ impl App {
                 let n = m.selected;
                 self.choose_menu(n)?;
             }
+            Backspace | Char(_) if m.kind == Kind::Privacy => {}
             Backspace => {
                 m.query.pop();
                 m.filter();
@@ -322,18 +424,21 @@ impl App {
                     self.menu = None;
                 }
             }
-            Moved if menu.section.is_some() && area.contains(Position::new(m.column, m.row)) => {
+            Down(MouseButton::Left) if area.contains(Position::new(m.column, m.row)) => {
                 let index = self.areas.menu_first + usize::from(m.row - area.y);
                 if index < menu.visible.len() {
                     menu.selected = index;
+                    menu.scroll.follow_selection();
+                    self.choose_menu(index)?;
                 }
             }
-            Down(MouseButton::Left) if area.contains(Position::new(m.column, m.row)) => {
-                self.choose_menu(self.areas.menu_first + (m.row - area.y) as usize)?;
-            }
-            Down(_) => self.menu = None,
-            ScrollUp => menu.move_by(-1),
-            ScrollDown => menu.move_by(1),
+            Down(_)
+                if menu.kind != Kind::Plain
+                    && self
+                        .areas
+                        .menu_popup
+                        .contains(Position::new(m.column, m.row)) => {}
+            Down(_) => self.close_menu(),
             _ => {}
         }
         Ok(())

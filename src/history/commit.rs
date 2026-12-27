@@ -49,6 +49,8 @@ impl CommitFile {
             "--no-relative",
             "--no-color",
             "--patch",
+            "--unified=3",
+            "--inter-hunk-context=0",
             "--src-prefix=a/",
             "--dst-prefix=b/",
         ];
@@ -160,7 +162,7 @@ pub struct CommitView {
     pub files: Vec<CommitFile>,
 }
 
-fn check_oid(oid: &str) -> Result<()> {
+pub(super) fn check_oid(oid: &str) -> Result<()> {
     ensure!(
         matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit()),
         "Expected a full commit ID"
@@ -344,6 +346,48 @@ impl Repo<'_> {
         ensure!(fields.next().is_none(), "Unmatched numstat data");
         Ok(files)
     }
+}
+
+/// Resolve actions by object id. The reflog selector is a display label only.
+pub fn stash_list(root: &Path, cancel: &AtomicBool) -> Result<Vec<Entry>> {
+    let repo = Repo { root, cancel };
+    let list = repo.text(&["stash", "list", "--no-color", "--format=%H%x09%gd%x09%gs"])?;
+    list.lines()
+        .map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let oid = fields.next().context("Missing stash object")?;
+            check_oid(oid)?;
+            Ok(Entry {
+                oid: oid.into(),
+                detail: fields.next().context("Missing stash selector")?.into(),
+                title: fields.next().context("Missing stash description")?.into(),
+                ..Entry::default()
+            })
+        })
+        .collect()
+}
+
+pub fn stash_view(root: &Path, oid: &str, cancel: &AtomicBool) -> Result<CommitView> {
+    let repo = Repo { root, cancel };
+    let mut view = browse_commits(root, &[oid.into()], 0, cancel)?;
+    let parents = std::mem::take(&mut view.parents);
+    ensure!((2..=3).contains(&parents.len()), "Invalid stash");
+    // Default diff is against the pre-stash HEAD. Include index-only edits
+    // whose working file had already been restored, and the optional third tree.
+    let displayed: HashSet<_> = view.files.iter().map(|f| f.path.clone()).collect();
+    for mut f in repo.list_pair(Some(&parents[0]), &parents[1], None)? {
+        if !displayed.contains(&f.path) {
+            f.status = format!("I{}", f.status);
+            view.files.push(f);
+        }
+    }
+    if let Some(extra) = parents.get(2) {
+        view.files.extend(repo.list_pair(None, extra, None)?);
+    }
+    for f in &mut view.files {
+        f.merge_side = None;
+    }
+    Ok(view)
 }
 
 #[cfg(test)]

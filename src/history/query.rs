@@ -6,7 +6,7 @@ use regex::{Regex, RegexBuilder};
 #[derive(Debug)]
 pub struct Query {
     pub(super) clauses: Vec<Vec<Term>>,
-    pub(super) oldest: bool,
+    pub oldest: bool,
     pub(super) all: bool,
     pub(super) snapshots: bool,
 }

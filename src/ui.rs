@@ -1,31 +1,44 @@
 mod branches;
 mod commit_files;
 mod compare;
+mod context;
 mod discard_all;
 mod draw;
 mod explorer;
+mod files;
+mod help;
+mod ignore;
+mod images;
+mod pick;
 use explorer::Panel;
 mod fetch;
 mod menu;
 mod menubar;
 mod navigation;
+mod navigator;
 mod selection;
+mod start;
 use menu::{Action, Menu};
 use selection::{Choices, Composer};
 mod editor;
 mod motion;
 mod resolve;
 mod review;
+mod settings;
+mod stashes;
+mod syntax;
+mod theme;
+use settings::{Preferences, Scope};
 #[cfg(test)]
 mod tests;
-use self::draw::Areas;
+use self::draw::{Areas, ListScroll};
 use anyhow::{Context, Result, bail, ensure};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use forkrock::{
-    ai, bisect, history, ops,
-    profile::Profile,
+    ai, bisect, history, media, ops,
+    profile::{LineNumbers, Profile},
     projects,
     repository::{Change, Layer, Repo, Status, Worktree, clean},
     terminal::Screen,
@@ -52,26 +65,42 @@ enum Tab {
     #[default]
     Changes,
     History,
-    Worktrees,
     Branches,
+    Worktrees,
+    Stashes,
     Bisect,
     Page,
 }
 impl Tab {
-    fn from_index(index: usize) -> Self {
-        [Self::Changes, Self::History, Self::Worktrees, Self::Bisect][index.min(3)]
+    fn pane_width(self, percent: u16) -> u16 {
+        percent.clamp(if self == Self::Changes { 10 } else { 20 }, 75)
+    }
+
+    const NUMBERED: [Self; 5] = [
+        Self::Changes,
+        Self::History,
+        Self::Branches,
+        Self::Worktrees,
+        Self::Stashes,
+    ];
+    fn browser(self) -> bool {
+        matches!(self, Self::History | Self::Stashes)
     }
 }
 #[derive(Clone, Default)]
 struct Place {
+    highlight: files::Highlight,
+    help: Option<help::Topic>,
     history: explorer::Browser,
     comparison: Option<Arc<history::Comparison>>,
     scope: Option<branches::LogScope>,
     selected_oid: Option<String>,
     split: bool,
+    wrap: bool,
     history_limit: usize,
     tab: Tab,
     item: usize,
+    list_scroll: ListScroll,
     focus: bool,
     cursor: usize,
     top: usize,
@@ -85,12 +114,23 @@ struct Place {
     cmd: Vec<String>,
 }
 impl Place {
+    fn paged_history(&self) -> bool {
+        self.query.is_empty() || self.query == "scope:all"
+    }
+
     fn caption(&self) -> String {
         let name = match self.tab {
             Tab::Changes => format!("{:?}", self.layer),
             Tab::History => {
                 if let Some(scope) = &self.scope {
                     scope.title.clone()
+                } else if self.graph && self.paged_history() {
+                    if self.query.is_empty() {
+                        "HEAD"
+                    } else {
+                        "All refs"
+                    }
+                    .into()
                 } else if self.query.is_empty() {
                     "Commits".into()
                 } else {
@@ -99,6 +139,7 @@ impl Place {
             }
             Tab::Worktrees => "Checkouts".to_string(),
             Tab::Branches => "Branches".into(),
+            Tab::Stashes => "Stashes".into(),
             Tab::Bisect => "Bisect".into(),
             Tab::Page => "Details".into(),
         };
@@ -127,32 +168,58 @@ struct Row {
 }
 #[derive(Default, Clone)]
 struct Preview {
+    picture: Option<Arc<media::Picture>>,
     title: String,
     lines: Vec<String>,
     additions: std::sync::OnceLock<Vec<String>>,
+    view: draw::PatchView,
+    source: syntax::Source,
+    syntax: syntax::Cache,
 }
 impl Preview {
     fn from(title: &str, text: &str) -> Self {
         Self {
             title: clean(title),
             lines: clean(text).lines().map(str::to_string).collect(),
-            additions: Default::default(),
+            source: if text.contains("@@ -") {
+                syntax::Source::Patch
+            } else {
+                syntax::Source::Plain
+            },
+            ..Self::default()
         }
     }
 
-    // Keep review anchors, copy and search on the original untracked text.
-    // A display-only hunk gives the same row indices to both diff layouts.
-    fn additions(&self) -> &[String] {
-        self.additions.get_or_init(|| {
-            std::iter::once(format!("@@ -0,0 +1,{} @@ Untracked", self.lines.len() - 1))
-                .chain(self.lines.iter().skip(1).map(|s| format!("+{s}")))
-                .collect()
-        })
+    fn with_context(mut self, root: &std::path::Path, cancel: &AtomicBool) -> Self {
+        if self.source.is_patch() {
+            self.view.gaps = context::load(root, &self.lines, cancel);
+        }
+        self
+    }
+
+    fn file_change(title: &str, text: &str, change: &Change) -> Self {
+        let mut preview = Self::from(title, text);
+        if change.xy == "??" && text.starts_with("Untracked") {
+            preview.source = syntax::Source::File(change.path.to_string_lossy().into_owned(), 1);
+        }
+        preview
+    }
+
+    fn command(title: &str, text: &str, args: &[String]) -> Self {
+        let mut preview = Self::from(title, text);
+        preview.source = syntax::Source::command(args, text);
+        preview
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    Binding(Scope),
     BranchName,
+    StashAll,
+    StashSelected,
+    StashBranch,
+    Rule,
+    Pattern,
     Command,
     Search,
     Filter,
@@ -166,7 +233,12 @@ enum Mode {
 impl Mode {
     fn title(self) -> &'static str {
         match self {
+            Mode::Binding(_) => "Shortcut · KEY ACTION-KEY · e.g. J j",
             Mode::BranchName => "Local branch name",
+            Mode::StashAll => "Stash all changes including untracked files · Description",
+            Mode::StashSelected => "Stash selected files · Description",
+            Mode::StashBranch => "New branch from stash · Name",
+            Mode::Rule | Mode::Pattern => "Ignore pattern · e.g. /logs/ or *.log",
             Mode::Command => "Command",
             Mode::Search => "Search history",
             Mode::Filter => "Filter list",
@@ -182,31 +254,49 @@ impl Mode {
 struct Editor {
     select_all: bool,
     choice: usize,
+    choice_scroll: ListScroll,
     mode: Mode,
     text: String,
     cursor: usize,
 }
 struct Confirmation {
+    project: Option<Box<Repo>>,
+    syntax: syntax::Cache,
     message: String,
     scroll: u16,
     args: Vec<String>,
     preview: String,
 }
+
+fn confirmation_press(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press && (key.modifiers - KeyModifiers::SHIFT).is_empty()
+}
+
+fn confirms_trust(key: KeyEvent) -> bool {
+    confirmation_press(key) && matches!(key.code, KeyCode::Char('Y' | 'y' | 'Н' | 'н'))
+}
+
 impl Confirmation {
     fn opens_project(&self) -> bool {
         self.args.first().is_some_and(|s| s == "open")
     }
 
     fn accepts(&self, key: KeyEvent) -> bool {
-        if key.kind != KeyEventKind::Press || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
-            return false;
+        if self.opens_project() {
+            return confirms_trust(key) || key.code == KeyCode::Enter && confirmation_press(key);
         }
-        key.code == KeyCode::Char('Y')
-            || self.opens_project()
-                && matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Н' | 'н'))
+        confirmation_press(key) && key.code == KeyCode::Char('Y')
     }
 }
 type JobResult = Result<Response>;
+
+// Keep fast reads quiet. Long jobs animate at most ten times per second.
+fn animation_frame(elapsed: Duration) -> Option<usize> {
+    elapsed
+        .as_millis()
+        .checked_sub(150)
+        .map(|t| ((t / 100) % 8) as usize)
+}
 struct Suggestion {
     origin: Repo,
     args: Vec<String>,
@@ -226,6 +316,7 @@ enum Response {
     Report(String),
 }
 struct Task<T = Response> {
+    started: Instant,
     progress: Option<mpsc::Receiver<String>>,
     rx: mpsc::Receiver<Result<T>>,
     cancel: Arc<AtomicBool>,
@@ -240,6 +331,7 @@ impl<T: Send + 'static> Task<T> {
             let _ = tx.send(action(&c));
         });
         Self {
+            started: Instant::now(),
             rx,
             cancel,
             write,
@@ -253,9 +345,30 @@ impl<T> Drop for Task<T> {
     }
 }
 
+// Thousandths of the terminal width keep one-column adjustments on wide screens.
+const HISTORY_FILES_WIDTH: &str = "HistoryFilesPermille";
+
+fn fit_files_width(width: i32, available: u16) -> u16 {
+    // Keep at least 24 columns for paths and 37 for the unified patch.
+    width.clamp(24, i32::from(available) - 37) as u16
+}
+
+enum PaneDrag {
+    Main(u16),
+    Files { offset: i32, width: Option<u16> },
+    Scroll(draw::ScrollPane, u16),
+}
+
 struct App {
+    activity: Option<usize>,
+    tab_pulse: Option<(Instant, u8)>,
+    operation: Option<&'static str>,
+    browse: Option<bool>,
+    picker: Option<pick::Picker>,
+    last_pick_branch: Option<String>,
     branches: Vec<Arc<branches::Branch>>,
     branch_input: Option<branches::BranchInput>,
+    rule_input: Option<Vec<String>>,
     menu: Option<Menu>,
     navigation: navigation::Pending,
     icons: bool,
@@ -265,11 +378,15 @@ struct App {
     monitor: Monitor,
     fetch: fetch::Fetcher,
     profile: Profile,
+    preferences: Preferences,
+    mouse_enabled: bool,
     place: Place,
     rows: Vec<Row>,
     log: Vec<history::Entry>,
     listing: Option<explorer::Listing>,
     preview: Preview,
+    images: images::Pane,
+    fullscreen: Option<Arc<media::Picture>>,
     back: Vec<(Repo, Place, Preview)>,
     forward: Vec<(Repo, Place, Preview)>,
     previous: Option<Workspace>,
@@ -277,7 +394,7 @@ struct App {
     confirm: Option<Confirmation>,
     resolver: Option<resolve::Resolver>,
     areas: Areas,
-    drag: Option<u16>,
+    drag: Option<PaneDrag>,
     last_click: Option<(Instant, u16, u16)>,
     notice: String,
     prefix: Option<char>,
@@ -306,6 +423,14 @@ fn file_stamp(repo: &Repo, c: &Change) -> FileStamp {
 fn short_id(s: &str) -> &str {
     s.get(..8).unwrap_or(s)
 }
+fn image_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["png", "jpg", "jpeg", "jfif", "gif", "webp"]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    })
+}
+
 fn plain_text(s: &str) -> String {
     clean(s).replace(['\n', '\t'], " ")
 }
@@ -345,27 +470,58 @@ fn append_history(
 }
 
 impl App {
+    fn loading_label(&self) -> String {
+        let Some(task) = &self.busy else {
+            return String::new();
+        };
+        let Some(i) = self.activity else {
+            return if task.write {
+                " Working…".into()
+            } else {
+                String::new()
+            };
+        };
+        let glyph = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][i];
+        let label = if task.write { "Working" } else { "Reading" };
+        format!(" {glyph} {label}…")
+    }
     fn open(ws: Workspace) -> Result<Self> {
         let profile = Profile::load(&ws.repo)?;
+        let preferences = Preferences::load(&ws.repo)?;
         let monitor = Monitor::start(&ws);
         let draft_key = draft_key(&ws);
         let mut app = Self {
+            activity: None,
+            tab_pulse: None,
+            operation: ws.repo.operation(),
+            browse: None,
+            picker: None,
+            last_pick_branch: None,
             branches: Vec::new(),
             branch_input: None,
+            rule_input: None,
             menu: None,
             navigation: Default::default(),
-            icons: selection::icons_enabled()?,
+            icons: preferences.icons(),
+            mouse_enabled: preferences.mouse(),
+            place: Place {
+                split: preferences.split(),
+                wrap: preferences.wrap(),
+                ..Default::default()
+            },
+            preferences,
             choices: Default::default(),
             composer: Default::default(),
             ws,
             profile,
             monitor,
             fetch: Default::default(),
-            place: Place::default(),
             rows: vec![],
             log: vec![],
             listing: None,
             preview: Preview::default(),
+            images: Default::default(),
+            fullscreen: None,
             back: vec![],
             forward: vec![],
             previous: None,
@@ -407,43 +563,116 @@ impl App {
         Ok(())
     }
     fn width(&self) -> u16 {
+        if let Some(PaneDrag::Main(width)) = self.drag {
+            return width;
+        }
         *self
             .profile
             .widths
             .get(&format!("{:?}", self.place.tab))
             .unwrap_or(&38)
     }
-    fn set_width(&mut self, n: u16) {
-        self.profile
-            .widths
-            .insert(format!("{:?}", self.place.tab), n.clamp(20, 75));
+    fn history_files_width(&self, total: u16, available: u16) -> u16 {
+        let width = match self.drag {
+            Some(PaneDrag::Files { width: Some(w), .. }) => w,
+            _ => match self.profile.widths.get(HISTORY_FILES_WIDTH) {
+                Some(&ratio) => {
+                    ((u32::from(total) * u32::from(ratio.min(1000)) + 500) / 1000) as u16
+                }
+                // Leave room for a split patch until the user chooses a width.
+                None => (total / 4).min(available - 56),
+            },
+        };
+        fit_files_width(i32::from(width), available)
     }
-    fn store_width(&mut self) -> Result<()> {
-        let key = format!("{:?}", self.place.tab);
-        let val = self.width();
+    fn store_files_width(&mut self, width: u16) -> Result<()> {
+        let total = u32::from(self.areas.tabs.width);
+        let ratio = (u32::from(width) * 1000 + total / 2) / total;
         self.save(|p| {
-            p.widths.insert(key, val);
+            p.widths.insert(HISTORY_FILES_WIDTH.into(), ratio as u16);
         })
     }
+    fn resize_pane(&mut self, delta: i16) -> Result<()> {
+        if self.areas.files_divider.width > 0 && self.history_panel() != Panel::Commits {
+            let width = i32::from(self.areas.files.width + 2);
+            let change = i32::from(delta) * i32::from(self.areas.tabs.width) / 100;
+            self.store_files_width(fit_files_width(
+                width + change,
+                self.areas.files_and_patch_width(),
+            ))
+        } else {
+            self.store_width(self.width().saturating_add_signed(delta))
+        }
+    }
+    fn store_width(&mut self, width: u16) -> Result<()> {
+        let key = format!("{:?}", self.place.tab);
+        let width = self.place.tab.pane_width(width);
+        self.save(|p| {
+            p.widths.insert(key, width);
+        })
+    }
+    fn reset_widths(&mut self) -> Result<()> {
+        self.drag = None;
+        let tab = self.place.tab;
+        self.save(|p| {
+            p.widths.insert(format!("{tab:?}"), 38);
+            if tab.browser() {
+                p.widths.remove(HISTORY_FILES_WIDTH);
+            }
+        })
+    }
+    fn number_label(&self) -> &'static str {
+        self.line_numbers().label()
+    }
+
+    fn set_numbers(&mut self, mode: &str) -> Result<()> {
+        let next = match mode {
+            "" => self.line_numbers().next_mode(),
+            "focus" => LineNumbers::Focus,
+            "off" => LineNumbers::Off,
+            "always" => LineNumbers::Always,
+            _ => bail!("Use :numbers focus, off or always"),
+        };
+        self.preferences
+            .update(Scope::Repository, |p| p.numbers = Some(next))?;
+        self.notice = format!("Line numbers · {}   L cycle", self.number_label());
+        Ok(())
+    }
+
     fn hints(&self) -> &'static str {
         match self.place.tab {
+            Tab::Changes if self.selected_path().is_some_and(image_path) => {
+                "  Enter / i full screen   d layer   x pick   Y copy path   c commit   ; actions"
+            }
+            Tab::History | Tab::Stashes
+                if self.history_panel() != Panel::Commits
+                    && self.selected_path().is_some_and(image_path) =>
+            {
+                "  Enter / i full screen   Y copy path   ; file actions   Esc back"
+            }
             Tab::Changes
                 if self.place.focus && !self.choices.index && self.place.layer != Layer::Total =>
             {
-                "  p line   x hunk   v then x range   c commit   d layer   D split   ]c hunk   s stage   u unstage"
+                "  Ctrl+↑ Prev change   Ctrl+↓ Next change   p line   x block   v range   d layer   D split   W wrap   s stage   u unstage"
+            }
+            Tab::Changes if self.place.focus => {
+                "  Ctrl+↑ Prev change   Ctrl+↓ Next change   Ctrl+← Files   D split   W wrap   d layer   s stage   u unstage"
             }
             Tab::Changes => {
-                "  x pick   X all   m mode   c commit   d layer   v lines   ]c hunk   s stage   u unstage   r reviewed"
+                "  x pick   X all   m mode   c commit   Y copy path   L numbers   d layer   v lines   Ctrl+→ diff   s stage   u unstage   r reviewed"
             }
-            Tab::History => match self.history_panel() {
+            Tab::Stashes if self.history_panel() == Panel::Commits => {
+                "  n New stash   / Filter   Enter Files   ; Actions · Apply, Pop, Branch, Drop   Ctrl+R Refresh"
+            }
+            Tab::History | Tab::Stashes => match self.history_panel() {
                 Panel::Commits => {
                     "  Enter files   Shift ↑↓ range   / filter   Space / search   g graph   ; actions"
                 }
                 Panel::Files => {
-                    "  Enter patch   / filter files   ; file actions   D split diff   Esc back"
+                    "  Enter patch   Y copy path   / filter files   ; file actions   D split diff   Esc back"
                 }
                 Panel::Patch => {
-                    "  D split diff   / find   n/N next/previous   ]c/[c hunks   Esc back"
+                    "  Ctrl+↑ Prev change   Ctrl+↓ Next change   D split   W wrap   Y copy path   L numbers   / find   Esc back"
                 }
             },
             Tab::Worktrees => "  Enter switch   Space W previous   :wt-add   :alias NAME   :pin",
@@ -458,7 +687,7 @@ impl App {
                 "  j/k choose   Enter or double-click to open History   Ctrl+O back"
             }
             Tab::Page => {
-                "  j/k scroll   0/$ edges   w/b words   y copy   / find   Space b blame   Ctrl+O back"
+                "  j/k scroll   0/$ edges   w/b words   y copy   L numbers   / find   Space b blame   Ctrl+O back"
             }
         }
     }
@@ -479,6 +708,9 @@ impl App {
         };
         if let Some((repo, place, preview)) = found {
             let next = if self.ws.repo != repo {
+                if self.ws.repo.common != repo.common && !projects::trusted(&repo)? {
+                    return self.open_project(repo, vec!["open".into()]);
+                }
                 Some(Workspace::open(repo)?)
             } else {
                 None
@@ -504,6 +736,14 @@ impl App {
     }
     fn install(&mut self, ws: Workspace) -> Result<()> {
         let profile = Profile::load(&ws.repo)?;
+        let preferences = Preferences::load(&ws.repo)?;
+        self.busy = None;
+        self.deferred = None;
+        self.interrupt_gesture();
+        self.pending_tab = None;
+        self.composer = Composer::default();
+        self.review_cursor = None;
+        self.stamp = None;
         if ws.repo.common != self.ws.repo.common {
             self.fetch = Default::default();
             self.good.clear();
@@ -512,7 +752,11 @@ impl App {
         self.draft_key = draft_key(&ws);
         self.monitor = Monitor::start(&ws);
         self.previous = Some(std::mem::replace(&mut self.ws, ws));
+        self.operation = self.ws.repo.operation();
         self.profile = profile;
+        self.icons = preferences.icons();
+        self.mouse_enabled = preferences.mouse();
+        self.preferences = preferences;
         self.branches.clear();
         self.branch_input = None;
         self.refresh_selection();
@@ -539,7 +783,7 @@ impl App {
         if let Err(e) = projects::remember(&self.ws.repo) {
             self.notice = format!("Project list: {e}");
         }
-        self.place = Place::default();
+        self.place = self.initial_place();
         if self.ws.repo.bare {
             self.place.tab = Tab::Worktrees;
         }
@@ -549,11 +793,21 @@ impl App {
         }
         Ok(())
     }
+    fn initial_place(&self) -> Place {
+        Place {
+            split: self.preferences.split(),
+            wrap: self.preferences.wrap(),
+            ..Default::default()
+        }
+    }
     fn tab(&mut self, tab: Tab) {
+        if tab != self.place.tab {
+            self.tab_pulse = Some((Instant::now(), 3));
+        }
         self.record();
         self.place = Place {
             tab,
-            ..Default::default()
+            ..self.initial_place()
         };
         self.populate()
     }
@@ -564,7 +818,7 @@ impl App {
         self.place = Place {
             tab: Tab::Page,
             focus: true,
-            ..Default::default()
+            ..self.initial_place()
         };
         self.preview = Preview::from(title, text);
     }
@@ -593,11 +847,11 @@ impl App {
                     target: Target::File(c.clone()),
                 })
                 .collect(),
-            Tab::History => self
+            Tab::History | Tab::Stashes => self
                 .log
                 .iter()
                 .map(|e| Row {
-                    key: format!("{}{}", e.graph, short_id(&e.oid)),
+                    key: short_id(&e.oid).to_owned(),
                     title: e.title.clone(),
                     hint: e.detail.clone(),
                     target: Target::Commit(e.clone()),
@@ -676,6 +930,19 @@ impl App {
                     .contains(&f)
             })
             .collect();
+        if self.place.tab == Tab::Changes {
+            self.place.highlight.retain_visible(&self.rows);
+        }
+        if self.place.graph && !f.is_empty() {
+            history::graph::layout(
+                self.rows
+                    .iter_mut()
+                    .filter_map(|row| match &mut row.target {
+                        Target::Commit(e) => Some(e),
+                        _ => None,
+                    }),
+            );
+        }
         self.place.item = self.place.item.min(self.rows.len().saturating_sub(1));
     }
     fn populate(&mut self) {
@@ -697,16 +964,27 @@ impl App {
             self.load_branches();
             return;
         }
-        if self.place.tab == Tab::History {
+        if self.place.tab.browser() {
             self.log.clear();
             self.rows.clear();
             if self.place.history.pair.is_some() {
                 self.load_listing();
                 return;
             }
+            if self.place.tab == Tab::Stashes {
+                let root = self.ws.repo.root.clone();
+                self.job(false, move |cancel| {
+                    Ok(Response::Log(history::stash_list(&root, cancel)?))
+                });
+                return;
+            }
             let query = self.place.query.clone();
             let scope = self.place.scope.clone();
-            let limit = self.place.history_limit.max(1000);
+            let limit = if self.place.paged_history() {
+                self.place.history_limit.max(1000)
+            } else {
+                usize::MAX
+            };
             let graph = self.place.graph;
             let root = self.ws.repo.root.clone();
             self.job(false, move |cancel| {
@@ -720,13 +998,7 @@ impl App {
                         cancel,
                     )?
                 } else {
-                    history::log(
-                        &root,
-                        &query,
-                        graph,
-                        if query.is_empty() { limit } else { usize::MAX },
-                        cancel,
-                    )?
+                    history::log(&root, &query, graph, limit, cancel)?
                 };
                 history::mark_publication(&root, &mut entries, cancel)?;
                 Ok(Response::Log(entries))
@@ -742,6 +1014,7 @@ impl App {
         }
     }
     fn job(&mut self, write: bool, action: impl FnOnce(&AtomicBool) -> JobResult + Send + 'static) {
+        self.activity = None;
         self.busy = Some(Task::start(write, action));
         self.dirty = true;
     }
@@ -764,7 +1037,12 @@ impl App {
             Some(Target::Branch(_)) => {}
             Some(Target::File(change)) => {
                 self.stamp = Some(file_stamp(&repo, &change));
-                self.job(false, move |_| {
+                if change.path.to_str().is_some_and(image_path) {
+                    let source = images::change_source(&change, layer, &self.ws.status.oid);
+                    self.load_image(plain_text(&change.path.to_string_lossy()), source);
+                    return;
+                }
+                self.job(false, move |cancel| {
                     let text = repo.diff(&change, layer)?;
                     let title = format!("{layer:?} · {}", change.path.display());
                     let message = if text.is_empty() {
@@ -772,7 +1050,10 @@ impl App {
                     } else {
                         &text
                     };
-                    Ok(Response::Preview(Preview::from(&title, message)))
+                    Ok(Response::Preview(
+                        Preview::file_change(&title, message, &change)
+                            .with_context(&repo.root, cancel),
+                    ))
                 });
             }
             Some(Target::Tree(t)) => {
@@ -816,6 +1097,13 @@ impl App {
                 self.preview = Preview::from("Worktree", &text);
             }
             Some(Target::Commit(e)) if !e.oid.is_empty() => self.load_listing(),
+            Some(Target::Commit(e))
+                if e.path.as_deref().is_some_and(image_path)
+                    && e.worktree.as_ref().is_none_or(|p| *p == repo.root) =>
+            {
+                let source = vec![e.path.unwrap(), e.source.unwrap_or_else(|| ":disk".into())];
+                self.load_image(e.title, Ok(source));
+            }
             Some(Target::Commit(e)) => self.job(false, move |cancel| {
                 let root = e.worktree.as_deref().unwrap_or(&repo.root);
                 let args = vec![
@@ -824,7 +1112,7 @@ impl App {
                     e.source.unwrap_or_else(|| ":disk".to_string()),
                 ];
                 let text = history::execute(root, &args, cancel)?;
-                Ok(Response::Preview(Preview::from(&e.title, &text)))
+                Ok(Response::Preview(Preview::command(&e.title, &text, &args)))
             }),
             Some(Target::Bisect(cmd)) => {
                 let good = self.good.clone();
@@ -839,7 +1127,7 @@ impl App {
                 self.preview = Preview::from(
                     "ForkRock",
                     if self.place.tab == Tab::Changes {
-                        "No matching changes.\n\n2  Inspect history\n3  Open worktrees\nF4  Synchronize branch"
+                        "No matching changes.\n\n2  Inspect history\n3  Browse branches\n4  Open worktrees\nF4  Synchronize branch"
                     } else {
                         "No matches"
                     },
@@ -854,6 +1142,34 @@ impl App {
         self.deferred = Some(Instant::now() + Duration::from_millis(75));
     }
     fn tick(&mut self) -> Result<()> {
+        if let Some((started, last)) = self.tab_pulse {
+            let step = (started.elapsed().as_millis() / 45).min(3) as u8;
+            let level = 3 - step;
+            if last != level {
+                self.tab_pulse = (level > 0).then_some((started, level));
+                self.dirty = true;
+            }
+        }
+        let activity = self
+            .busy
+            .as_ref()
+            .and_then(|job| animation_frame(job.started.elapsed()));
+        if self.activity != activity {
+            self.activity = activity;
+            self.dirty = true;
+        }
+        if let Some(picker) = &mut self.picker {
+            self.dirty |= picker.poll();
+        }
+        self.dirty |= self.images.poll();
+        self.dirty |= self.preview.syntax.poll();
+        self.dirty |= self.composer.syntax.poll();
+        if let Some(review) = &mut self.confirm {
+            self.dirty |= review.syntax.poll();
+        }
+        if let Some(resolver) = &mut self.resolver {
+            self.dirty |= resolver.syntax.poll();
+        }
         if self
             .pending_tab
             .is_some_and(|(_, until)| Instant::now() >= until)
@@ -900,7 +1216,7 @@ impl App {
                             if let Some(i)=self.rows.iter().position(|row|matches!(&row.target,Target::Commit(e) if e.oid.starts_with(&oid))){
                                 self.place.item=i;
                             }else{
-                                self.notice="Commit outside loaded history · :more or Space /".into();
+                                self.notice=if self.place.tab == Tab::Stashes {"Selected stash no longer listed".into()} else {"Commit outside loaded history · :more or Space /".into()};
                             }
                         }
                         self.preview_now();
@@ -926,11 +1242,14 @@ impl App {
             return Ok(());
         }
         // Pin the selected path and range until the menu or command closes.
-        if self.menu.is_some()
-            || self
-                .editor
-                .as_ref()
-                .is_some_and(|e| matches!(e.mode, Mode::Note | Mode::Command))
+        if self.picker.is_some()
+            || self.menu.is_some()
+            || self.editor.as_ref().is_some_and(|e| {
+                matches!(
+                    e.mode,
+                    Mode::Note | Mode::Command | Mode::StashSelected | Mode::StashBranch
+                )
+            })
         {
             return Ok(());
         }
@@ -942,6 +1261,9 @@ impl App {
                     self.dirty = true;
                 }
                 Update::Active(Ok((status, trees))) => {
+                    let operation = self.ws.repo.operation();
+                    self.dirty |= self.operation != operation;
+                    self.operation = operation;
                     let recovered = self.ws.unavailable.is_some();
                     let had_conflicts = self.ws.status.changes.iter().any(resolve::unmerged);
                     let head = self.ws.status.oid != status.oid;
@@ -959,6 +1281,7 @@ impl App {
                         }
                         let current_key = draft_key(&self.ws);
                         if self.draft_key != current_key {
+                            self.place.highlight = Default::default();
                             if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
                                 // An external checkout must never retarget an open draft.
                                 self.save_editor(false)?;
@@ -970,7 +1293,9 @@ impl App {
                             self.rows();
                             let current =
                                 self.rows.iter().position(|r| match (&r.target, &selected) {
-                                    (Target::File(a), Some(Target::File(b))) => a.path == b.path,
+                                    (Target::File(a), Some(Target::File(b))) => {
+                                        selection::key(a) == selection::key(b)
+                                    }
                                     (Target::Tree(a), Some(Target::Tree(b))) => a.path == b.path,
                                     _ => false,
                                 });
@@ -1019,6 +1344,7 @@ impl App {
         self.editor = Some(Editor {
             select_all: false,
             choice: 0,
+            choice_scroll: ListScroll::default(),
             mode,
             cursor: text.len(),
             text,
@@ -1152,25 +1478,54 @@ impl App {
             self.draft_key = current_key;
             return Ok(());
         }
+        if let Some(Editor {
+            mode: Mode::Binding(scope),
+            text,
+            ..
+        }) = &self.editor
+        {
+            let scope = *scope;
+            if submit {
+                self.change_binding(scope, &text.clone(), true)?;
+            }
+            self.editor = None;
+            self.show_settings(scope);
+            self.open_bindings(scope);
+            return Ok(());
+        }
         let Editor { mode, text, .. } = self.editor.take().context("No active editor")?;
         if !submit {
+            self.rule_input = None;
             return Ok(());
         }
         match mode {
+            Mode::Pattern => self.ignore_action(ignore::Command::Destination(vec![text]))?,
+            Mode::Rule => {
+                let mut args = self.rule_input.take().context("Reopen the ignore rule")?;
+                args.push(text);
+                self.request(args)?;
+            }
+            Mode::StashAll | Mode::StashSelected | Mode::StashBranch => {
+                self.submit_stash(mode, &text)?
+            }
             Mode::BranchName => self.submit_branch_name(text.trim())?,
             Mode::Command => self.command(text.trim())?,
-            Mode::Filter
-                if self.place.tab == Tab::History && self.history_panel() == Panel::Files =>
-            {
+            Mode::Filter if self.place.tab.browser() && self.history_panel() == Panel::Files => {
                 self.filter_files(text)
             }
             Mode::Filter => {
                 self.listing = None;
                 self.place.history = Default::default();
+                self.place.highlight = Default::default();
                 self.place.filter = text;
                 self.place.item = 0;
+                self.place.list_scroll.follow_selection();
                 self.rows();
                 self.soon();
+            }
+            Mode::Find if self.place.help.is_some() => {
+                self.place.filter = text.trim().to_owned();
+                self.place.top = 0;
             }
             Mode::Find => {
                 self.find = text;
@@ -1181,7 +1536,11 @@ impl App {
                     .rsplit_once("#L")
                     .and_then(|(name, n)| Some((name, n.parse::<usize>().ok()?.checked_sub(1)?)))
                     .unwrap_or((&text, 0));
-                self.inspect(vec!["file".into(), file.to_owned(), ":disk".into()], line)
+                if file == text && image_path(file) {
+                    self.open_image(vec![file.to_owned(), ":disk".into()])?
+                } else {
+                    self.inspect(vec!["file".into(), file.to_owned(), ":disk".into()], line)
+                }
             }
             Mode::Note => self.review(text, "note")?,
             Mode::Search => {
@@ -1190,7 +1549,7 @@ impl App {
                 self.place = Place {
                     tab: Tab::History,
                     query: text,
-                    ..Default::default()
+                    ..self.initial_place()
                 };
                 self.populate()
             }
@@ -1203,7 +1562,7 @@ impl App {
                 ensure!(args.len() > 2, "Choose a test program first");
                 self.request(args)?
             }
-            Mode::Draft => unreachable!(),
+            Mode::Binding(_) | Mode::Draft => unreachable!(),
         }
         Ok(())
     }
@@ -1213,6 +1572,10 @@ impl App {
         }
         let (verb, tail) = text.split_once(' ').unwrap_or((text, ""));
         match verb {
+            "revoke-trust" if tail.is_empty() => {
+                projects::revoke(&self.ws.repo)?;
+                self.notice = "Trust removed · ForkRock will ask next time".into();
+            }
             "goto" => self.go_to(tail)?,
             n if n.chars().all(|c| c.is_ascii_digit()) => self.go_to(n)?,
             "parent" => {
@@ -1234,8 +1597,13 @@ impl App {
             "compare" if tail.is_empty() => self.compare_action(compare::Compare::Open)?,
             "sync" => self.sync_menu()?,
             "fetch" if tail.is_empty() => self.fetch_menu()?,
+            "settings" => self.open_settings(),
+            "palette" => self.command_palette()?,
+            "themes" => self.choose_theme(),
             "icons" => self.set_icons(tail)?,
+            "numbers" => self.set_numbers(tail)?,
             "actions" => self.context_menu()?,
+            "image" if tail.is_empty() => self.file("image")?,
             "project" if tail.starts_with("init ") || tail.starts_with("add ") => {
                 let (action, path) = tail.split_once(' ').context("Specify a repository path")?;
                 self.request(vec![
@@ -1244,26 +1612,40 @@ impl App {
                     path.trim().trim_matches(['\'', '"']).to_owned(),
                 ])?
             }
-            "link" if tail.is_empty() => self.page("Browser links", forkrock::links::help()),
+            "link" if tail.is_empty() => self.help_topic(help::Topic::Links),
             "projects" => self.page("Projects · :open NUMBER", &projects::list()?),
             "open" => {
                 let key = tail.trim_matches(['\'', '"']);
                 ensure!(!key.is_empty(), "Use :open PROJECT");
                 self.request(vec!["open".into(), key.into()])?
             }
-            "project" if tail.is_empty() => self.page("Project commands", projects::help()),
+            "project" if tail.is_empty() => self.help_topic(help::Topic::Tools),
             "project" if tail == "tools" || tail == "list" || tail.starts_with("list ") => {
                 let args = shell_words::split(tail)?;
                 self.page("Projects", &projects::execute(&self.ws.repo, &args)?)
             }
             "split" => self.place.split = !self.place.split,
+            "wrap" => {
+                self.place.wrap = match tail {
+                    "" => !self.place.wrap,
+                    "on" => true,
+                    "off" => false,
+                    _ => bail!("Use :wrap, :wrap on or :wrap off"),
+                };
+                self.place.horizontal = 0;
+                self.notice = format!(
+                    "Wrap long lines · {}   W toggle",
+                    settings::on_off(self.place.wrap)
+                );
+            }
             "history" => self.tab(Tab::History),
+            "stashes" => self.tab(Tab::Stashes),
             "worktrees" => self.tab(self::Tab::Worktrees),
             "graph" => self.graph(),
             "bisect" if tail.is_empty() => self.tab(Tab::Bisect),
             "help" => self.help(),
             "commit" if tail.is_empty() => self.begin_commit(),
-            "ai" if tail.is_empty() => self.page("Commit suggestion", ai::help()),
+            "ai" if tail.is_empty() => self.help_topic(help::Topic::Ai),
             "workflow" => self.page("Commit rules", &ai::workflow(&self.ws.repo.root)?),
             "proposal" => self.show_suggestion()?,
             "stop-ai" => self.stop_ai()?,
@@ -1331,47 +1713,21 @@ impl App {
                 p.queries.clear();
                 p.recent.clear();
             })?,
-            "privacy" => self.save(|p| {
-                p.no_history = !p.no_history;
-                if p.no_history {
-                    p.recent.clear();
-                }
-            })?,
-            "theme" => self.save(|p| p.light = !p.light)?,
-            "map" | "unmap" => {
-                let mut keys = tail.split_whitespace();
-                let key = keys
-                    .next()
-                    .context("Use :map KEY ACTION-KEY or :unmap KEY")?;
-                ensure!(
-                    key.chars().count() == 1 && !":?q".contains(key),
-                    "Choose one key. Keep :, ? and q available."
-                );
-                let to = if verb == "map" {
-                    Some(
-                        keys.next()
-                            .filter(|s| s.chars().count() == 1)
-                            .context("Choose one action key")?,
-                    )
-                } else {
-                    None
-                };
-                ensure!(keys.next().is_none(), "Expected a single key");
-                self.save(|p| {
-                    if let Some(action) = to {
-                        p.keys.insert(key.into(), action.into());
-                    } else {
-                        p.keys.remove(key);
-                    }
-                })?;
+            "privacy" if !self.profile.no_history => self.confirm_disable_history(),
+            "privacy" => self.save(|p| p.no_history = false)?,
+            "theme" => {
+                let next = theme::Theme::legacy(!self.theme().is_light());
+                self.preferences
+                    .update(Scope::Repository, |p| p.theme = Some(next))?;
             }
+            "map" | "unmap" => self.change_binding(Scope::Repository, tail, verb == "map")?,
             "keys" => self.page(
                 "Normal mode · :map KEY ACTION-KEY · :unmap KEY",
-                &format!("{:#?}", self.profile.keys),
+                &format!("{:#?}", self.effective_bindings()),
             ),
             "more" => {
                 ensure!(
-                    self.place.tab == Tab::History && self.place.query.is_empty(),
+                    self.place.tab == Tab::History && self.place.paged_history(),
                     "Use :more in History"
                 );
                 self.place.history_limit = self.place.history_limit.max(1000).saturating_add(1000);
@@ -1379,8 +1735,7 @@ impl App {
             }
             "layout" if tail == "reset" => {
                 self.place.zoom = false;
-                self.set_width(38);
-                self.store_width()?;
+                self.reset_widths()?;
             }
             "refresh" => {
                 self.monitor.refresh();
@@ -1457,6 +1812,12 @@ impl App {
         (start.min(end), start.max(end))
     }
     fn selected_action(&mut self, verb: &str) -> Result<()> {
+        if self.place.tab == Tab::Changes && !self.place.focus {
+            return self.file_action(verb);
+        }
+        self.single_action(verb)
+    }
+    fn single_action(&mut self, verb: &str) -> Result<()> {
         let Some(Target::File(c)) = self.target() else {
             bail!("Select a change")
         };
@@ -1494,8 +1855,39 @@ impl App {
         }
         self.request(args)
     }
+    fn open_project(&mut self, target: Repo, args: Vec<String>) -> Result<()> {
+        if target == self.ws.repo {
+            self.notice = "Already open".into();
+            return Ok(());
+        }
+        if projects::trusted(&target)? {
+            return self.switch(target);
+        }
+        let preview = crate::open_preview(&target);
+        self.confirm = Some(Confirmation {
+            project: Some(Box::new(target)),
+            syntax: Default::default(),
+            message: clean(&format!(
+                "{preview}\n\nEnter/Y to remember and open · Esc cancel"
+            )),
+            args,
+            preview,
+            scroll: 0,
+        });
+        Ok(())
+    }
+
     fn request(&mut self, mut args: Vec<String>) -> Result<()> {
         self.navigation = Default::default();
+        if args[0] == "open" {
+            return self.open_project(
+                projects::resolve(args.get(1).context("Choose a project")?)?,
+                args,
+            );
+        }
+        if args[0] == "image" {
+            return self.open_image(args.split_off(1));
+        }
         if args[0] == "ai" {
             ensure!(self.ai_task.is_none(), "AI already running · :stop-ai");
             ensure!(
@@ -1510,14 +1902,11 @@ impl App {
             args[3] = bad;
         }
         let preview = crate::preview(&self.ws.repo, &args)?;
-        let keys = if args[0] == "open" {
-            "Enter or Y (Н)"
-        } else {
-            "Y"
-        };
         self.confirm = Some(Confirmation {
+            project: None,
+            syntax: Default::default(),
             message: clean(&format!(
-                "{}\n\n{preview}\n\nConfirm with {keys}. Esc returns without writing.",
+                "{}\n\n{preview}\n\nConfirm with Y. Esc returns without writing.",
                 args[0]
             )),
             args,
@@ -1528,6 +1917,13 @@ impl App {
     }
     fn confirmed(&mut self, screen: &mut Screen) -> Result<()> {
         let confirmation = self.confirm.take().context("No action")?;
+        if let Some(target) = confirmation.project {
+            projects::trust(&target)?;
+            return self.switch(*target);
+        }
+        if self.picker.is_some() {
+            return self.confirm_pick(screen, confirmation);
+        }
         if self.resolver.is_some() {
             return self.confirmed_resolution(screen, confirmation);
         }
@@ -1551,20 +1947,9 @@ impl App {
             let source = source.clone();
             self.navigation = Default::default();
             self.approve_fetch(source)?;
-        } else if args[0] == "image" {
-            let report = screen
-                .suspend(|| forkrock::media::display(&repo, &args[1..], &confirmation.preview))?;
-            self.page("Image", &report);
         } else if args[0] == "link" {
             let report = forkrock::links::execute(&repo, &args[1..], &confirmation.preview)?;
             self.page("Browser", &report);
-        } else if args[0] == "open" {
-            let target = projects::resolve(&args[1])?;
-            ensure!(
-                crate::open_preview(&target) == confirmation.preview,
-                "Project changed. Review again."
-            );
-            self.switch(target)?;
         } else if args[0] == "project" {
             let result = screen.suspend(|| projects::execute(&repo, &args[1..]));
             self.monitor.refresh();
@@ -1629,7 +2014,29 @@ impl App {
                 )
             {
                 self.notice = report;
+                self.place.highlight = Default::default();
                 self.reload_navigation()?;
+                self.populate();
+                return Ok(());
+            }
+            if args[0] == "ignore-rules" {
+                // A new rule may immediately hide rows in Changes. Reopen
+                // the editor against the new status, not the pre-write list.
+                self.reload_navigation()?;
+                self.populate();
+                self.notice = report;
+                let scope = if args[1] == ".gitignore" {
+                    ops::ignore::Scope::Project
+                } else {
+                    ops::ignore::Scope::Local
+                };
+                return self.ignore_action(ignore::Command::Manage(scope));
+            }
+            if self.place.tab == Tab::Stashes && args[0].starts_with("stash-") {
+                self.reload_navigation()?;
+                self.place.history = Default::default();
+                self.place.focus = false;
+                self.notice = format!("{} · Done", args[0]);
                 self.populate();
                 return Ok(());
             }
@@ -1650,7 +2057,13 @@ impl App {
             } else {
                 history::execute(&repo.root, &args, cancel)?
             };
-            Ok(Response::Preview(Preview::from(&title, &text)))
+            let preview = Preview::command(&title, &text, &args);
+            let preview = if matches!(args[0].as_str(), "show" | "compare" | "compare-base") {
+                preview.with_context(&repo.root, cancel)
+            } else {
+                preview
+            };
+            Ok(Response::Preview(preview))
         })
     }
     fn result(&mut self) {
@@ -1660,9 +2073,62 @@ impl App {
             Ok(Response::Candidates(bisect::result_oids(&root)?))
         })
     }
+    // Use Git's path verbatim. Titles can include layer names, quotes and truncation.
+    fn selected_path(&self) -> Option<&str> {
+        let target = self.rows.get(self.place.item).map(|row| &row.target);
+        match (self.place.tab, target) {
+            (Tab::Changes, Some(Target::File(change))) => change.path.to_str(),
+            (Tab::History, Some(Target::Commit(entry))) if entry.oid.is_empty() => {
+                entry.path.as_deref()
+            }
+            (Tab::History | Tab::Stashes, _) => {
+                self.selected_commit_file().map(|file| file.path.as_str())
+            }
+            (Tab::Page, _) => {
+                let path = match self.place.cmd.as_slice() {
+                    [cmd, path, ..]
+                        if matches!(cmd.as_str(), "file" | "blame" | "versions" | "lines") =>
+                    {
+                        path
+                    }
+                    [cmd, _, _, path, ..] if cmd == "patch" => path,
+                    _ => return None,
+                };
+                let relative = std::path::Path::new(path)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)));
+                (relative && !path.is_empty()).then_some(path.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn copy_path(&mut self) -> Result<()> {
+        if self.place.tab == Tab::Changes && !self.place.focus {
+            let files = self.highlighted();
+            let paths = files
+                .iter()
+                .map(|c| c.path.to_str().context("Unsupported name"))
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(!paths.is_empty(), "Select a file first");
+            projects::execute(&self.ws.repo, &["copy".into(), paths.join("\n")])?;
+            self.notice = match paths.as_slice() {
+                [path] => format!("Copied path · {}", plain_text(path)),
+                _ => format!("Copied {} relative paths", paths.len()),
+            };
+            return Ok(());
+        }
+        let path = self.selected_path().context("Select a file first")?;
+        projects::execute(&self.ws.repo, &["copy".into(), path.to_owned()])?;
+        self.notice = format!("Copied path · {}", plain_text(path));
+        Ok(())
+    }
+
     fn file(&mut self, verb: &str) -> Result<()> {
-        let (path, source, line) = if self.place.tab == Tab::History
-            && self.history_panel() != Panel::Commits
+        let (path, source, line) = if self.place.tab.browser()
+            && (self.place.tab == Tab::Stashes
+                || self.history_panel() != Panel::Commits
+                || verb == "image")
             && self.history_has_files()
         {
             ensure!(
@@ -1702,6 +2168,10 @@ impl App {
             )
         } else {
             match self.target() {
+                Some(Target::File(c)) if verb == "image" => {
+                    let args = images::change_source(&c, self.place.layer, &self.ws.status.oid)?;
+                    return self.open_image(args);
+                }
                 Some(Target::File(c)) => (
                     c.path.to_str().context("Unsupported name")?.into(),
                     if self.place.layer == Layer::Index {
@@ -1726,6 +2196,9 @@ impl App {
                 _ => bail!("Select a file"),
             }
         };
+        if verb == "image" {
+            return self.open_image(vec![path, source]);
+        }
         let mut args = vec![verb.into(), path];
         if verb == "lines" {
             let (a, b) = self.selection();
@@ -1755,6 +2228,7 @@ impl App {
             "Line outside the current view"
         );
         self.place.focus = true;
+        self.preview.view.follow_source();
         self.place.cursor = line - 1;
         Ok(())
     }
@@ -1787,7 +2261,7 @@ impl App {
             self.record();
             self.place = Place {
                 tab: Tab::History,
-                ..Default::default()
+                ..self.initial_place()
             };
         }
         self.place.selected_oid = selected;
@@ -1805,7 +2279,7 @@ impl App {
             self.bad = e.oid
         }
         self.notice = format!(
-            "Good {}   Bad {}   ·  Actions → Bisect  4",
+            "Good {}   Bad {}   ·  Actions → Bisect",
             short_id(&self.good),
             short_id(&self.bad)
         );
@@ -1835,6 +2309,12 @@ impl App {
         Ok(())
     }
     fn enter(&mut self) -> Result<()> {
+        if (self.place.tab == Tab::Changes
+            || self.place.tab.browser() && self.history_panel() != Panel::Commits)
+            && self.selected_path().is_some_and(image_path)
+        {
+            return self.file("image");
+        }
         if self.place.comparison.is_some() {
             return self.compare_menu();
         }
@@ -1855,7 +2335,7 @@ impl App {
                 self.place = Place {
                     tab: Tab::History,
                     query,
-                    ..Default::default()
+                    ..self.initial_place()
                 };
                 self.populate();
             } else {
@@ -1866,10 +2346,10 @@ impl App {
                 Some(Target::Branch(_)) => self.branch_actions()?,
                 Some(Target::Tree(t)) => self.switch(self.ws.resolve(&t)?)?,
                 Some(Target::Bisect(cmd)) => self.bisect(cmd)?,
-                _ if self.place.tab == Tab::History && self.history_panel() == Panel::Files => {
+                _ if self.place.tab.browser() && self.history_panel() == Panel::Files => {
                     self.focus_history(Panel::Patch)
                 }
-                _ if self.place.tab == Tab::History
+                _ if self.place.tab.browser()
                     && self.history_panel() == Panel::Patch
                     && self.history_has_files() =>
                 {
@@ -1882,58 +2362,53 @@ impl App {
         }
         Ok(())
     }
-    fn help(&mut self) {
-        let text = format!(
-            "{}\n{}\n\n1 Changes   2 History   F6 Branches   3 Worktrees\nj/k move · Ctrl+O back · Ctrl+I or Space → forward · Tab focus\nCtrl+W < > width, z zoom, = reset · Space w/W trees/previous\nSpace p file[#L42] · Space b blame · Space h versions · Space l line history\nSpace g graph · Space / global search · / filter or find · n/N next/previous\n:42 go to line · :parent N · :more · D split diff\ns stage · u unstage · d layer · v select lines · ]c/[c hunks · r reviewed\nF2 projects · F3 switch · F4 sync · F5 fetch · F6 branches · F7 compare · F9 or Space m menu · ; actions · :icons nerd|plain\np toggle line · x pick file / hunk / lines · X toggle listed files · m selection mode\nc draft · Ctrl+S creates a local commit · :note · :notes · :reject · :drafts\n:theme · :mouse · :pin · :alias NAME · :save NAME · :load NAME · :queries\n:projects · :open KEY · :keys · :map KEY ACTION-KEY · :unmap KEY\n:since · ]r/[r review notes · Space a AI · :workflow\n:stop-ai stop · Space c or :proposal compare · :apply-ai edit · :drop-ai dismiss\nHistory: Tab commits/files/diff · Enter open · Ctrl+O back · G good · B bad · Actions → Bisect (4) → start · :bisect run PROGRAM [ARGS]\nEnter a command with : · use quotes around paths containing spaces\n\n{}\n{}\n\n{}\n\n{}",
-            self.ws.repo.root.display(),
-            self.ws.repo.common.display(),
-            crate::HISTORY_HELP,
-            ops::help(),
-            projects::help(),
-            ai::help()
-        );
-        self.page("ForkRock · help", &text)
-    }
 
-    fn step(&mut self, delta: isize) {
-        if self.place.tab == Tab::History && !self.place.focus {
-            if self.history_panel() == Panel::Files {
-                self.step_file(delta);
-            } else {
-                self.select_commit(
-                    self.place
-                        .item
-                        .saturating_add_signed(delta)
-                        .min(self.rows.len().saturating_sub(1)),
-                    false,
-                );
-            }
-            return;
-        }
-        if !self.place.focus {
-            self.place.selected_oid = None;
-        }
-        if self.place.focus {
+    fn step_detail(&mut self, delta: isize) {
+        if self.place.tab == Tab::Branches {
+            self.place.top = self.place.top.saturating_add_signed(delta);
+        } else if !self.preview.view.step(&mut self.place, delta) {
             self.place.cursor = self
                 .place
                 .cursor
                 .saturating_add_signed(delta)
                 .min(self.preview.lines.len().saturating_sub(1));
-        } else if !self.rows.is_empty() {
-            let index = self
-                .place
-                .item
-                .saturating_add_signed(delta)
-                .min(self.rows.len() - 1);
-            if self.place.item != index {
-                self.place.item = index;
-                self.default_layer();
-                self.place.top = 0;
-                self.place.cursor = 0;
-                self.place.horizontal = 0;
-                self.place.anchor = None;
-                self.soon();
-            }
+        }
+    }
+
+    fn step(&mut self, delta: isize) {
+        if self.place.focus {
+            self.step_detail(delta);
+        } else if self.place.tab.browser() && self.history_panel() == Panel::Files {
+            self.step_file(delta);
+        } else {
+            self.step_list(delta);
+        }
+    }
+
+    fn step_list(&mut self, delta: isize) {
+        let index = self
+            .place
+            .item
+            .saturating_add_signed(delta)
+            .min(self.rows.len().saturating_sub(1));
+        if self.place.tab.browser() {
+            self.select_commit(index, false);
+            return;
+        }
+        self.place.highlight = Default::default();
+        self.move_list(index);
+    }
+    fn move_list(&mut self, index: usize) {
+        self.place.list_scroll.follow_selection();
+        self.place.selected_oid = None;
+        if !self.rows.is_empty() && self.place.item != index {
+            self.place.item = index;
+            self.default_layer();
+            self.place.top = 0;
+            self.place.cursor = 0;
+            self.place.horizontal = 0;
+            self.place.anchor = None;
+            self.soon();
         }
     }
     fn find_next(&mut self, prev: bool) {
@@ -1943,6 +2418,7 @@ impl App {
             .map(|d| (self.place.cursor + if prev { n - d } else { d }) % n)
             .find(|&i| self.preview.lines[i].to_lowercase().contains(&needle))
         {
+            self.preview.view.follow_source();
             self.place.cursor = i;
         } else {
             self.notice = "No matches".into()
@@ -1963,6 +2439,7 @@ impl App {
         };
         if let Some(i) = hit {
             self.place.focus = true;
+            self.preview.view.follow_source();
             self.place.cursor = i
         }
     }
@@ -1990,6 +2467,12 @@ impl App {
             }
             return Ok(());
         }
+        if matches!(self.drag, Some(PaneDrag::Scroll(..))) {
+            self.drag = None;
+            if k.code == Esc {
+                return Ok(());
+            }
+        }
         if let Some(prompt) = &mut self.confirm {
             match k.code {
                 _ if prompt.accepts(k) && self.areas.prompt.width > 0 => self.confirmed(screen)?,
@@ -1999,6 +2482,9 @@ impl App {
                 _ => {}
             }
             return Ok(());
+        }
+        if self.picker.is_some() {
+            return self.pick_key(k);
         }
         if self.resolver.is_some() {
             if ctrl && k.code == Char('c') {
@@ -2013,6 +2499,13 @@ impl App {
         if self.menu.is_some() {
             return self.menu_key(k);
         }
+        if self.editor.is_none() && k.modifiers == KeyModifiers::CONTROL && k.code == Char('p') {
+            if k.kind == KeyEventKind::Press {
+                self.activate_tab();
+                self.command_palette()?;
+            }
+            return Ok(());
+        }
         if k.code == F(9) && k.kind == KeyEventKind::Press {
             self.activate_tab();
             return self.open_bar(if self.editor.is_some() {
@@ -2023,6 +2516,10 @@ impl App {
         }
         if self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft) {
             match k.code {
+                F(2) if k.kind == KeyEventKind::Press => {
+                    self.save_editor(false)?;
+                    return self.projects_menu();
+                }
                 Char('s') if ctrl && k.kind == KeyEventKind::Press => {
                     return self.submit_draft(screen);
                 }
@@ -2038,18 +2535,37 @@ impl App {
             }
         }
         if let Some(e) = &mut self.editor {
+            // In legacy VT streams Ctrl+H and Ctrl+J share BS and LF.
+            if ctrl {
+                match k.code {
+                    Char('h') => k.code = Backspace,
+                    Char('j') => k.code = Enter,
+                    _ => {}
+                }
+            }
+            if matches!(e.mode, Mode::Binding(_)) {
+                self.notice.clear();
+            }
+            e.choice_scroll.follow_selection();
             match k.code {
+                Char('o') if ctrl && e.mode == Mode::Find && self.place.help.is_some() => {
+                    self.editor = None;
+                    self.restore(true)?;
+                }
                 Tab if e.mode == Mode::Command => e.complete(),
                 Down | Up if e.mode == Mode::Command => {
                     let len = e.choices().len().max(1);
                     e.choice = (e.choice + if k.code == Down { 1 } else { len - 1 }) % len;
                 }
                 Esc => self.save_editor(false)?,
+                Up | Down if e.mode == Mode::Draft && self.areas.draft.active() => {
+                    self.areas.draft.vertical(e, k.code == Down);
+                }
                 Enter if e.mode == Mode::Draft => e.insert("\n"),
                 Enter => {
                     if e.mode == Mode::Command && e.text == "mouse" {
                         self.editor = None;
-                        screen.capture(!screen.mouse)?
+                        self.mouse_enabled = !self.mouse_enabled;
                     } else {
                         self.save_editor(true)?
                     }
@@ -2074,22 +2590,28 @@ impl App {
         if !ctrl
             && self.prefix.is_none()
             && let Char(c) = k.code
-            && let Some(mapped) = self
-                .profile
-                .keys
-                .get(&c.to_string())
-                .and_then(|s| s.chars().next())
+            && let Some(mapped) = {
+                let key = c.to_string();
+                self.profile
+                    .keys
+                    .get(&key)
+                    .or_else(|| self.preferences.global.keys.get(&key))
+            }
+            .and_then(|s| s.chars().next())
         {
             k.code = Char(mapped);
         }
         self.notice.clear();
+        if self.place.help.is_some() && self.prefix.is_none() && !ctrl && self.help_key(k.code)? {
+            return Ok(());
+        }
         if k.code == Esc {
             if self.pending_tab.take().is_some() || self.count > 0 {
                 self.count = 0;
                 return Ok(());
             }
-            if let Some(width) = self.drag.take() {
-                self.set_width(width)
+            if self.drag.take().is_some() {
+                return Ok(());
             } else if self.prefix.take().is_some() || self.place.anchor.take().is_some() {
             } else if self.busy.is_some() {
                 self.cancel()
@@ -2120,13 +2642,19 @@ impl App {
             match (prefix, k.code) {
                 (' ', Char('m')) => self.open_bar(menubar::Section::File)?,
                 (' ', Char('w')) => self.tab(self::Tab::Worktrees),
-                (' ', Char('W')) => self.switch(
-                    self.previous
+                (' ', Char('W')) => {
+                    let repo = self
+                        .previous
                         .as_ref()
                         .context("No previous checkout")?
                         .repo
-                        .clone(),
-                )?,
+                        .clone();
+                    if self.ws.repo.common == repo.common {
+                        self.switch(repo)?;
+                    } else {
+                        self.open_project(repo, vec!["open".into()])?;
+                    }
+                }
                 (' ', Char('/')) => self.open_editor(Mode::Search, self.place.query.clone()),
                 (' ', Char('p')) => self.open_editor(Mode::File, String::new()),
                 (' ', Char('b')) => {
@@ -2154,15 +2682,9 @@ impl App {
                         matches!(k.code, Char('j' | 'l')) || self.place.tab == self::Tab::Page
                 }
                 ('w', Char('z')) => self.place.zoom = !self.place.zoom,
-                ('w', Char('<' | '>' | '=')) => {
-                    let width = match k.code {
-                        Char('<') => self.width().saturating_sub(5),
-                        Char('>') => self.width() + 5,
-                        _ => 38,
-                    };
-                    self.set_width(width);
-                    self.store_width()?;
-                }
+                ('w', Char('<')) => self.resize_pane(-5)?,
+                ('w', Char('>')) => self.resize_pane(5)?,
+                ('w', Char('=')) => self.reset_widths()?,
                 ('g', Char('g')) => self.step(-isize::MAX),
                 ('[' | ']', Char('c')) => self.hunk(prefix == '['),
                 ('[' | ']', Char('r')) => self.next_review(prefix == '[')?,
@@ -2172,6 +2694,13 @@ impl App {
         }
         if ctrl {
             match k.code {
+                Char('a') if self.place.tab == self::Tab::Changes && !self.place.focus => {
+                    self.select_files()
+                }
+                Up | Char('k') => self.hunk(true),
+                Down | Char('j') => self.hunk(false),
+                Left | Char('h') => self.move_panel(false),
+                Right | Char('l') => self.move_panel(true),
                 Char('w') => self.prefix = Some('w'),
                 Char('o') => {
                     if !self.history_back() {
@@ -2189,6 +2718,9 @@ impl App {
                     self.start_compare(self.place.cmd[1].clone(), compare::View::Overview)?;
                 }
                 Char('r') => {
+                    if self.place.tab == self::Tab::Stashes {
+                        self.place.selected_oid = self.current_oid();
+                    }
                     if self.place.tab == self::Tab::Changes {
                         self.refresh_line_picks();
                     }
@@ -2200,7 +2732,12 @@ impl App {
             return Ok(());
         }
         let count = std::mem::take(&mut self.count).max(1) as isize;
-        if self.place.tab == self::Tab::History && self.history_key(k, count)? {
+        if matches!(k.code, Char('L' | 'Д'))
+            || (matches!(k.code, Char('l' | 'д')) && k.modifiers.contains(KeyModifiers::SHIFT))
+        {
+            return self.set_numbers("");
+        }
+        if self.place.tab.browser() && self.history_key(k, count)? {
             return Ok(());
         }
         match k.code {
@@ -2229,12 +2766,30 @@ impl App {
             Char(' ') => self.prefix = Some(' '),
             Char(':') => self.open_editor(Mode::Command, String::new()),
             Char('/') => self.action(Action::Filter)?,
+            Char('n')
+                if self.place.tab == self::Tab::Stashes
+                    && self.history_panel() == Panel::Commits =>
+            {
+                self.open_editor(Mode::StashAll, String::new())
+            }
             Char('N' | 'n') => self.find_next(k.code == Char('N')),
             Tab | BackTab => {
                 if self.place.tab != self::Tab::Page {
                     self.place.focus = !self.place.focus;
                     self.place.anchor = None;
                 }
+            }
+            Up | Down
+                if self.place.tab == self::Tab::Changes
+                    && !self.place.focus
+                    && k.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                let index = self
+                    .place
+                    .item
+                    .saturating_add_signed(if k.code == Up { -count } else { count })
+                    .min(self.rows.len().saturating_sub(1));
+                self.select_row(index, k.modifiers, false);
             }
             Char('j') | Down => self.step(count),
             Char('k') | Up => self.step(-count),
@@ -2275,15 +2830,21 @@ impl App {
             }
             Char('G') => self.step(isize::MAX),
             Char(c @ ('0' | '$' | 'w' | 'b')) if self.place.focus => self.text_motion(c),
+            Char('i' | 'ш') if self.selected_path().is_some() => self.file("image")?,
+            Char('Y' | 'Н') => self.copy_path()?,
+            Char('y' | 'н') if k.modifiers.contains(KeyModifiers::SHIFT) => self.copy_path()?,
             Char('y') if self.place.focus => self.copy_lines()?,
             Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
             Char('c') => self.begin_commit(),
             Char('D') => self.place.split = !self.place.split,
+            Char('W') => self.command("wrap")?,
+            Char(c @ ('<' | '>' | 'z')) if self.place.focus => self.fold_key(c),
             Char('d') if self.place.tab == self::Tab::Changes => self.next_layer(),
             Char('s') => self.selected_action("stage")?,
             Char('u') => self.selected_action("unstage")?,
             Char('r') => self.review(String::new(), "reviewed")?,
             Char('v' | 'V') => {
+                self.preview.view.require_source(&self.place)?;
                 self.place.focus = true;
                 if self.place.anchor.take().is_none() {
                     self.place.anchor = Some(self.place.cursor);
@@ -2296,11 +2857,53 @@ impl App {
 
     fn mouse(&mut self, m: event::MouseEvent) -> Result<()> {
         use MouseEventKind::*;
+        if self.busy.as_ref().is_some_and(|job| job.write) {
+            return Ok(());
+        }
+        let (x, y) = (m.column, m.row);
+        let pos = Position::new(x, y);
+        if let Some(drag) = &mut self.drag {
+            if matches!(drag, PaneDrag::Files { .. }) && self.areas.files_divider.width == 0 {
+                self.drag = None;
+                return Ok(());
+            }
+            match m.kind {
+                Drag(MouseButton::Left) => match drag {
+                    PaneDrag::Scroll(pane, grab) => {
+                        let (pane, grab) = (*pane, *grab);
+                        self.scroll_drag(pane, y, grab);
+                    }
+                    PaneDrag::Main(width) => {
+                        let total = u32::from(self.areas.tabs.width.max(1));
+                        *width = self
+                            .place
+                            .tab
+                            .pane_width((u32::from(x) * 100 / total) as u16);
+                    }
+                    PaneDrag::Files { offset, width } => {
+                        *width = Some(fit_files_width(
+                            i32::from(x) - *offset,
+                            self.areas.files_and_patch_width(),
+                        ));
+                    }
+                },
+                Up(MouseButton::Left) => match self.drag.take() {
+                    Some(PaneDrag::Main(width)) => self.store_width(width)?,
+                    Some(PaneDrag::Files {
+                        width: Some(width), ..
+                    }) => self.store_files_width(width)?,
+                    _ => {}
+                },
+                Down(_) => self.drag = None,
+                _ => {}
+            }
+            return Ok(());
+        }
+        if self.diff_wheel(m, pos) || self.scroll_mouse(m, pos) {
+            return Ok(());
+        }
         if self.resolver.is_some() && self.confirm.is_none() {
             return self.resolution_mouse(m);
-        }
-        if self.busy.as_ref().is_some_and(|j| j.write) {
-            return Ok(());
         }
         if self.menu.is_some() {
             return self.menu_mouse(m);
@@ -2313,7 +2916,9 @@ impl App {
             }
             return Ok(());
         }
-        let pos = Position::new(m.column, m.row);
+        if self.picker.is_some() {
+            return self.pick_mouse(m);
+        }
         if m.kind == Down(MouseButton::Left)
             && self.editor.is_some()
             && let Some((_, Action::Bar(section))) = self
@@ -2337,33 +2942,10 @@ impl App {
         if let Some(editor) = &mut self.editor
             && editor.mode == Mode::Draft
         {
-            let field = self.areas.draft_field;
             match m.kind {
                 ScrollDown => self.composer.scroll = self.composer.scroll.saturating_add(3),
                 ScrollUp => self.composer.scroll = self.composer.scroll.saturating_sub(3),
-                Down(MouseButton::Left) if field.contains(Position::new(m.column, m.row)) => {
-                    editor.select_all = false;
-                    let line = self.areas.draft_first + (m.row - field.y) as usize;
-                    let mut start = 0;
-                    for _ in 0..line.min(editor.text.matches('\n').count().max(2)) {
-                        if let Some(i) = editor.text[start..].find('\n') {
-                            start += i + 1
-                        } else {
-                            editor.text.push('\n');
-                            start = editor.text.len()
-                        }
-                    }
-                    let mut col = m.column.saturating_sub(field.x + 1) as usize;
-                    editor.cursor = start;
-                    for c in editor.text[start..].chars().take_while(|c| *c != '\n') {
-                        let width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                        if col < width {
-                            break;
-                        }
-                        col -= width;
-                        editor.cursor += c.len_utf8();
-                    }
-                }
+                Down(MouseButton::Left) => self.areas.draft.click(editor, pos),
                 _ => {}
             }
             return Ok(());
@@ -2379,25 +2961,20 @@ impl App {
         if self.editor.is_some() {
             return Ok(());
         }
-        let (x, y) = (m.column, m.row);
-        let pos = Position::new(x, y);
-        if self.drag.is_some() {
-            if matches!(m.kind, Drag(_)) {
-                self.set_width(
-                    (u32::from(x) * 100 / u32::from(self.areas.tabs.width.max(1))) as u16,
-                );
-            } else if matches!(m.kind, Up(_)) {
-                self.drag = None;
-                self.store_width()?;
-            } else if matches!(m.kind, Down(_)) {
-                self.drag = None
-            }
+        if m.kind == Down(MouseButton::Left) && self.fold_click(pos) {
             return Ok(());
+        }
+        if matches!(m.kind, Down(_) | Drag(MouseButton::Left)) && self.areas.detail.contains(pos) {
+            self.preview.view.point(
+                &self.place,
+                self.areas.detail_line(x, y),
+                usize::from(y - self.areas.detail.y),
+            );
         }
         if self.line_mouse(m)? {
             return Ok(());
         }
-        if self.place.tab == Tab::History && self.history_mouse(m, pos)? {
+        if self.place.tab.browser() && self.history_mouse(m, pos)? {
             return Ok(());
         }
         if matches!(m.kind, Down(MouseButton::Left)) {
@@ -2408,10 +2985,24 @@ impl App {
                 .rev()
                 .find(|(rect, _)| rect.contains(pos))
             {
+                if matches!(action, Action::Draft) {
+                    self.begin_commit();
+                    if let Some(editor) = &mut self.editor {
+                        self.areas.draft.click(editor, pos);
+                    }
+                    return Ok(());
+                }
                 return self.action(action.clone());
             }
+            if self.areas.files_divider.contains(pos) {
+                self.drag = Some(PaneDrag::Files {
+                    offset: i32::from(x) - i32::from(self.areas.files.width + 2),
+                    width: None,
+                });
+                return Ok(());
+            }
             if self.areas.divider.is_some_and(|d| d == x || d == x + 1) {
-                self.drag = Some(self.width());
+                self.drag = Some(PaneDrag::Main(self.width()));
                 return Ok(());
             }
             let double = self.last_click.take().is_some_and(|(t, a, b)| {
@@ -2425,14 +3016,21 @@ impl App {
                 if item < self.rows.len() {
                     self.place.focus = false;
                     self.place.anchor = None;
-                    if item != self.place.item {
-                        self.step(item as isize - self.place.item as isize)
-                    }
-                    if self.place.tab == Tab::Changes && x < self.areas.list.x + 4 {
-                        if !double {
-                            self.pick_current()?;
+                    if self.place.tab == Tab::Changes {
+                        if x < self.areas.list.x + 4 {
+                            self.move_list(item);
+                            if !double {
+                                self.pick_current()?;
+                            }
+                            return Ok(());
                         }
-                        return Ok(());
+                        self.select_row(item, m.modifiers, false);
+                        if !m.modifiers.is_empty() {
+                            self.last_click = None;
+                            return Ok(());
+                        }
+                    } else if item != self.place.item {
+                        self.step(item as isize - self.place.item as isize)
                     }
                     if double {
                         self.enter()?
@@ -2458,11 +3056,8 @@ impl App {
             };
             self.place.anchor.get_or_insert(self.place.cursor);
             self.place.cursor = line;
-        } else if matches!(m.kind, ScrollUp | ScrollDown) {
-            let focused = self.place.focus;
-            self.place.focus = self.areas.detail.contains(pos);
-            self.step(if m.kind == ScrollUp { -3 } else { 3 });
-            self.place.focus = focused;
+        } else if matches!(m.kind, ScrollUp | ScrollDown) && self.areas.detail.contains(pos) {
+            self.step_detail(if m.kind == ScrollUp { -3 } else { 3 });
         } else if matches!(m.kind, Down(MouseButton::Right)) {
             if self.areas.list.contains(pos) {
                 let item = (y - self.areas.list.y) as usize + self.areas.top;
@@ -2470,7 +3065,11 @@ impl App {
                     return Ok(());
                 }
                 self.place.focus = false;
-                self.step(item as isize - self.place.item as isize);
+                if self.place.tab == Tab::Changes {
+                    self.select_row(item, m.modifiers, true);
+                } else {
+                    self.step(item as isize - self.place.item as isize);
+                }
             } else if self.areas.detail.contains(pos) {
                 self.place.focus = true;
                 if self.place.anchor.is_none()
@@ -2491,20 +3090,26 @@ impl App {
         self.prefix = None;
         self.count = 0;
         self.last_click = None;
-        if let Some(width) = self.drag.take() {
-            self.set_width(width);
-        }
+        self.drag = None;
     }
 
     fn event(&mut self, screen: &mut Screen, ev: Event) -> Result<()> {
         match ev {
             Event::Key(k) => self.key(screen, k)?,
             Event::Paste(text) => {
-                if self.confirm.is_none()
-                    && self.menu.is_none()
+                if let Some(menu) = &mut self.menu {
+                    if menu.kind != settings::Kind::Plain && menu.kind != settings::Kind::Privacy {
+                        menu.query.push_str(&plain_text(&text));
+                        menu.filter();
+                    }
+                } else if self.confirm.is_none()
                     && let Some(e) = &mut self.editor
                 {
+                    if matches!(e.mode, Mode::Binding(_)) {
+                        self.notice.clear();
+                    }
                     e.choice = 0;
+                    e.choice_scroll.follow_selection();
                     e.insert(&clean(&text))
                 }
             }
@@ -2513,6 +3118,17 @@ impl App {
                     // A click targets the currently visible tab.
                     self.pending_tab = None;
                     self.count = 0;
+                }
+                if m.kind == MouseEventKind::Down(MouseButton::Left)
+                    && self.drag.is_none()
+                    && let Some(&(_, key)) = self
+                        .areas
+                        .shortcuts
+                        .iter()
+                        .rev()
+                        .find(|(rect, _)| rect.contains(Position::new(m.column, m.row)))
+                {
+                    return self.click_shortcut(screen, key);
                 }
                 if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
                     && self.drag.is_none()
@@ -2556,37 +3172,62 @@ impl App {
     }
 }
 
-pub fn run(repo: Repo, trusted: bool) -> Result<()> {
+pub fn run(initial: Option<Repo>, trusted: bool) -> Result<()> {
     let mut screen = Screen::start()?;
-    if !trusted {
+    let mut candidate = initial;
+    let repo = loop {
+        let picker = candidate.is_none();
+        let repo = match candidate.take() {
+            Some(repo) => repo,
+            None => match start::choose(&mut screen)? {
+                Some(repo) => repo,
+                None => return Ok(()),
+            },
+        };
+        if trusted || projects::trusted(&repo)? {
+            break repo;
+        }
         let path = plain_text(&repo.root.display().to_string());
-        loop {
+        let accepted = loop {
             let mut trust = ratatui::layout::Rect::default();
             let mut exit = trust;
             screen.terminal.draw(|frame| {
-                (trust, exit) = draw::trust_prompt(frame, &path);
+                (trust, exit) = draw::trust_prompt(frame, &path, false);
             })?;
             match screen.next_event(Duration::from_secs(1))? {
-                Some(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
-                    KeyCode::Char('Y') if trust.width > 0 => break,
-                    KeyCode::Esc | KeyCode::Char('n' | 'q') => return Ok(()),
-                    _ => {}
-                },
+                Some(Event::Key(key)) if trust.width > 0 && confirms_trust(key) => break true,
+                Some(Event::Key(key))
+                    if key.kind == KeyEventKind::Press
+                        && matches!(key.code, KeyCode::Esc | KeyCode::Char('n' | 'q')) =>
+                {
+                    break false;
+                }
                 Some(Event::Mouse(mouse))
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
                 {
                     let pos = Position::new(mouse.column, mouse.row);
                     if trust.contains(pos) {
-                        break;
+                        break true;
                     }
                     if exit.contains(pos) {
-                        return Ok(());
+                        break false;
                     }
                 }
                 _ => {}
             }
+        };
+        if !accepted {
+            if picker {
+                continue;
+            }
+            return Ok(());
         }
-    }
+        projects::trust(&repo)?;
+        screen.terminal.draw(|frame| {
+            draw::trust_prompt(frame, &path, true);
+        })?;
+        break repo;
+    };
     let mut app = App::open(Workspace::open(repo)?)?;
     if let Err(e) = projects::remember(&app.ws.repo) {
         app.notice = format!("Project list: {e}");
@@ -2596,17 +3237,47 @@ pub fn run(repo: Repo, trusted: bool) -> Result<()> {
             app.notice = format!("{e:#}");
             app.dirty = true
         }
+        if app.mouse_enabled != screen.mouse
+            && let Err(e) = screen.capture(app.mouse_enabled)
+        {
+            app.mouse_enabled = screen.mouse;
+            app.notice = format!("Mouse capture: {e}");
+            app.dirty = true;
+        }
+        if let Some(add_only) = app.browse.take() {
+            app.images.hide()?;
+            if let Err(e) = app.browse_projects(&mut screen, add_only) {
+                app.notice = clean(&format!("{e:#}"));
+            }
+            app.dirty = true;
+        }
+        if let Some(picture) = app.fullscreen.take() {
+            app.images.hide()?;
+            app.notice = match screen.suspend(|| picture.show(&app.ws.repo)) {
+                Ok(()) => "Viewer closed.".into(),
+                Err(error) => clean(&error.to_string()),
+            };
+            app.dirty = true;
+        }
         if app.dirty {
             screen.terminal.draw(|f| app.draw(f))?;
-            app.dirty = false;
+            app.dirty =
+                app.images
+                    .present(&app.ws.repo, app.preview.picture.as_ref(), app.areas.image)?;
         }
         if let Some(event) = screen.next_event(Duration::from_millis(35))? {
+            if matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
+                && !app.menu.as_ref().is_some_and(|m| m.section.is_some())
+            {
+                continue;
+            }
             if let Err(e) = app.event(&mut screen, event) {
                 app.notice = format!("{e:#}");
             }
             app.dirty = true;
         }
     }
+    app.images.hide()?;
     if let Some(task) = app.ai_task.take() {
         task.cancel.store(true, Ordering::Release);
         // Give the external CLI worker time to stop its own process group.

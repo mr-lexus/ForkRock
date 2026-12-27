@@ -2,21 +2,40 @@
 
 [ForkRock](../../README.md) · English / [Русский](../user/projects.md)
 
-Use `F2` to switch repositories and `3` to switch worktrees in the current repository. Each registered directory has a stable number in `projects.json`, next to your ForkRock profiles. Linked worktrees can have separate entries. A project can be empty or have no remote.
+Use `F2` to switch repositories and `4` to switch worktrees in the current repository. Each registered directory has a stable number in `projects.json`, next to your ForkRock profiles. Linked worktrees can have separate entries. A project can be empty or have no remote.
 
 ## Switch projects
 
-1. Click the project name in the top bar, press `F2`, or enter `:repos`.
-2. In **Repositories**, type part of the name, alias, or path. Click a result or use the arrow keys and press `Enter`.
-3. Check the directory. Click **Enter/Y Open** or press `Enter`, `Y`, `y`, Cyrillic `Н` or `н`. Press `Esc` to cancel. The initial trust prompt and Git operation reviews still require uppercase Latin `Y` or their confirmation button.
+Run `forkrock` from the checkout root or any subdirectory. ForkRock opens that project after checking trust. Outside a repository, it shows **Repositories**. An invalid explicit path produces an error.
 
-For an existing repository, select **Open local repository** and enter its path. To initialize one, select **New project** and enter an absolute path to a new directory under an existing parent. Confirm creation, then confirm opening the directory.
+1. Press `F2`, click the project name at the top or **F2 repos** at the bottom, or enter `:repos`. In the commit editor, `F2` first saves the draft for the original checkout and branch.
+2. Type part of a name, alias, or path. Click a project once or select it with the arrow keys and press `Enter`.
+3. If prompted for trust, check the path. Git filters and hooks can run programs with your permissions. Click **Enter/Y Open** or press `Enter`, `Y`, `y`, Cyrillic `Н` or `н`. At startup, click **Trust and open** or press one of those letters. Press `Esc` to cancel.
+
+ForkRock remembers your approval for this checkout. The next time you open it, ForkRock skips the prompt. Choose **Repository → Revoke saved trust** or enter `:revoke-trust` to ask again on the next open. Your current session stays active. Git operation confirmations and the CLI `--trust` flag remain separate.
+
+### Find a repository on disk
+
+Select **Open local repository…** in the project list to browse folders alongside the current checkout. When you start outside a repository, browsing starts in your current directory. Use **File → Add local repository…** to register a project without switching to it or granting trust.
+
+| Action | How |
+| --- | --- |
+| Find a folder | Type part of the name or a sequence of letters. For example, `frk` matches `ForkRock`. Paste paths with spaces without quotes. |
+| Complete a path | Select a suggestion with `↑` or `↓` and press `Tab`. |
+| Open or add a repository | Click a row marked **git** or press `Enter`. A regular folder opens in the browser. |
+| Look inside | Wide terminals show a preview on the right. Click **→** at the end of a row to enter any folder, including a repository. |
+| Go up or home | Click **Parent** or **Home**. With an empty input, `Backspace` goes up one level. |
+| Find repositories in subfolders | Press `F6` or click **Find Git**. The search runs in the background. Press `Esc` to stop it and restore the folder list. Press `Esc` again to close the browser. |
+
+To initialize a repository, select **New project** and enter an absolute path to a new directory under an existing parent. Confirm creation, then confirm opening the directory.
+
+### Switch linked worktrees
 
 Select **Worktrees** to see the checkouts of the current repository. To switch branches within one checkout, use the [branch menu](operations.md#branches-tags-and-remotes).
 
 ![Worktrees lists three checkouts. The selected atlas checkout is on feat/routes with one staged file, one unstaged file and one new file.](../screenshots/worktrees.png)
 
-Press `3` to open this view. In the example, `atlas` has changes in the index, on disk, and in a new file (`1/1/1`). The `integration` worktree is clean (`0/0/0`). Check the path and branch before pressing `Enter` to switch. Press `Space W` to return to the previous worktree.
+Press `4` to open this view. In the example, `atlas` has changes in the index, on disk, and in a new file (`1/1/1`). The `integration` worktree is clean (`0/0/0`). Check the path and branch before pressing `Enter` to switch. Press `Space W` to return to the previous worktree.
 
 ## Register and find a project
 
@@ -44,7 +63,7 @@ Pinned entries appear first, marked with `*`. The last command removes the alias
 
 ### If a directory moved
 
-Verify the new location. From another accessible repository, run `forkrock --trust project relocate 2 "/new path"`. This updates the registry and keeps the number, alias, and pin. The directory and Git metadata stay where they are. If you moved a linked worktree by hand, check `git worktree list` first and repair the Git links if necessary.
+Verify the new location. From another accessible repository, run `forkrock --trust project relocate 2 "/new path"`. This updates the registry and keeps the number, alias, and pin. ForkRock will ask for trust again. The directory and Git metadata stay where they are. If you moved a linked worktree by hand, check `git worktree list` first and repair the Git links if necessary.
 
 Use `forkrock --trust project forget 2` to remove the entry. Files, commits, and the profile remain on disk. Registering the directory again assigns a new number.
 

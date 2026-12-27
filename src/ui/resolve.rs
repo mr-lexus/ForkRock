@@ -12,7 +12,10 @@ pub(super) fn unmerged(change: &Change) -> bool {
     change.xy.contains('U') || matches!(change.xy.as_str(), "AA" | "DD")
 }
 fn operation(repo: &Repo) -> Option<&'static str> {
-    match repo.operation() {
+    resolve_operation(repo, repo.operation())
+}
+fn resolve_operation(repo: &Repo, current: Option<&'static str>) -> Option<&'static str> {
+    match current {
         Some(op @ ("merge" | "rebase" | "cherry-pick" | "revert")) => Some(op),
         Some("rebase/am") if repo.admin.join("rebase-apply/rebasing").is_file() => Some("rebase"),
         _ => None,
@@ -28,6 +31,7 @@ pub(super) enum View {
     Index,
 }
 pub(super) struct Resolver {
+    pub syntax: syntax::Cache,
     pub op: Option<&'static str>,
     pub paths: Vec<Change>,
     pub file: Option<Conflict>,
@@ -40,7 +44,7 @@ pub(super) struct Resolver {
     pub horizontal: u16,
     pub buttons: Vec<(Rect, KeyCode)>,
     pub list: Rect,
-    pub top: usize,
+    pub list_scroll: ListScroll,
     pub index_stamp: Option<String>,
     pub preference: Option<SyncPreference>,
 }
@@ -54,6 +58,7 @@ impl Resolver {
             .cloned()
             .collect();
         let mut this = Self {
+            syntax: Default::default(),
             op: operation(&ws.repo),
             selected: at.min(paths.len().saturating_sub(1)),
             paths,
@@ -66,7 +71,7 @@ impl Resolver {
             horizontal: 0,
             buttons: vec![],
             list: Rect::default(),
-            top: 0,
+            list_scroll: ListScroll::default(),
             index_stamp: None,
             preference,
         };
@@ -75,6 +80,7 @@ impl Resolver {
     }
 
     fn load(&mut self, repo: &Repo) {
+        self.syntax = Default::default();
         self.block = 0;
         self.columns.clear();
         self.file = None;
@@ -155,6 +161,7 @@ impl Resolver {
             View::Index => unreachable!(),
         }
         self.columns = columns;
+        self.syntax = Default::default();
     }
 
     fn review_index(&mut self, repo: &Repo) -> Result<()> {
@@ -167,6 +174,7 @@ impl Resolver {
         );
         self.index_stamp = Some(stamp);
         self.view = View::Index;
+        self.syntax = Default::default();
         self.columns = vec![(
             "Staged changes · full index".into(),
             clean(&patch).lines().map(str::to_owned).collect(),
@@ -192,16 +200,20 @@ impl Resolver {
             self.selected = n;
             self.load(repo);
         }
+        self.list_scroll.follow_selection();
         Ok(())
     }
 
-    fn scroll_by(&mut self, delta: isize) {
-        let max = self
-            .columns
+    pub(super) fn line_count(&self) -> usize {
+        self.columns
             .iter()
             .map(|(_, rows)| rows.len())
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+    }
+
+    fn scroll_by(&mut self, delta: isize) {
+        let max = self.line_count();
         self.scroll = self
             .scroll
             .saturating_add_signed(delta)
@@ -292,6 +304,8 @@ impl Resolver {
             _ => bail!("Unknown conflict action"),
         };
         Ok(Confirmation {
+            project: None,
+            syntax: Default::default(),
             message: clean(&message),
             preview,
             args,
@@ -314,6 +328,12 @@ impl Resolver {
 }
 
 impl App {
+    // Display only. Actions always validate the live worktree.
+    pub(super) fn show_resolution(&self) -> bool {
+        !self.ws.repo.bare
+            && (resolve_operation(&self.ws.repo, self.operation).is_some()
+                || self.ws.status.changes.iter().any(unmerged))
+    }
     pub(super) fn resolving(&self) -> bool {
         !self.ws.repo.bare
             && (operation(&self.ws.repo).is_some() || self.ws.status.changes.iter().any(unmerged))
@@ -383,22 +403,12 @@ impl App {
                     return self.resolution_key(key);
                 }
                 if s.list.contains(pos) {
-                    let i = s.top + usize::from(m.row - s.list.y);
+                    let i = s.list_scroll.top + usize::from(m.row - s.list.y);
                     s.move_to(&self.ws.repo, i)?;
                 }
             }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let step = if m.kind == MouseEventKind::ScrollUp {
-                    -1
-                } else {
-                    1
-                };
-                if s.list.contains(pos) {
-                    s.move_to(&self.ws.repo, s.selected.saturating_add_signed(step))?;
-                } else {
-                    s.scroll_by(step * 3);
-                }
-            }
+            MouseEventKind::ScrollUp if !s.list.contains(pos) => s.scroll_by(-3),
+            MouseEventKind::ScrollDown if !s.list.contains(pos) => s.scroll_by(3),
             _ => (),
         }
         Ok(())
@@ -448,7 +458,7 @@ impl App {
                             .min(f.blocks().len() - 1);
                         s.show(View::Block);
                     }
-                    Char('1' | '2' | '3' | '0') => {
+                    Char('0'..='3') => {
                         let take = match key {
                             Char('1') => Some(Take::Left),
                             Char('2') => Some(Take::Right),

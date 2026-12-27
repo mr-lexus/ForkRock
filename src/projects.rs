@@ -39,8 +39,30 @@ struct Entry {
     #[cfg_attr(unix, serde(with = "native_path"))]
     admin: PathBuf,
     identity: [u64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust: Option<Trust>,
     alias: String,
     pinned: bool,
+}
+
+// A bookmark (including one created by the CLI) is not evidence of consent.
+// The admin directory identity is already part of Entry.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Trust {
+    root: [u64; 2],
+    #[cfg_attr(unix, serde(with = "native_path"))]
+    common: PathBuf,
+    common_id: [u64; 2],
+}
+
+impl Trust {
+    fn for_repo(repo: &Repo) -> Result<Self> {
+        Ok(Self {
+            root: identity(&repo.root)?,
+            common: repo.common.clone(),
+            common_id: identity(&repo.common)?,
+        })
+    }
 }
 
 // Most paths stay human-readable. Unix also permits paths with arbitrary bytes.
@@ -163,7 +185,13 @@ impl Registry {
 
     fn add(&mut self, repo: &Repo, relocate: Option<usize>) -> Result<()> {
         ensure!(repo.unchanged(), "Project moved or changed");
-        let existing = self.entries.iter().position(|e| e.path_matches(repo));
+        // Avoid resolving every bookmarked path (including offline mounts)
+        // when switching back to a known checkout.
+        let existing = self
+            .entries
+            .iter()
+            .position(|e| e.path == repo.root)
+            .or_else(|| self.entries.iter().position(|e| e.path_matches(repo)));
         let identity = identity(&repo.admin)?;
         let mut entry = if let Some(i) = relocate {
             ensure!(
@@ -185,10 +213,14 @@ impl Registry {
                 path: PathBuf::new(),
                 admin: PathBuf::new(),
                 identity,
+                trust: None,
                 alias: String::new(),
                 pinned: false,
             }
         };
+        if relocate.is_some() || entry.path != repo.root || entry.admin != repo.admin {
+            entry.trust = None;
+        }
         entry.path.clone_from(&repo.root);
         entry.admin.clone_from(&repo.admin);
         entry.identity = identity;
@@ -256,19 +288,64 @@ fn update(change: impl FnOnce(&mut Registry) -> Result<()>) -> Result<()> {
         .read(true)
         .write(true)
         .open(dir.join("projects.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock).context("Project registry is busy")?;
-    let mut registry = Registry::read(&path)?;
-    change(&mut registry)?;
-    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-    serde_json::to_writer_pretty(&mut temp, &registry)?;
-    temp.flush()?;
-    temp.as_file().sync_all()?;
-    temp.persist(&path)?;
-    Ok(())
+    crate::profile::with_write_lock(lock, "Project registry is busy", || {
+        let mut registry = Registry::read(&path)?;
+        change(&mut registry)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer_pretty(&mut temp, &registry)?;
+        temp.flush()?;
+        temp.as_file().sync_all()?;
+        temp.persist(&path)?;
+        Ok(())
+    })
 }
 
 pub fn remember(repo: &Repo) -> Result<()> {
+    // A just-approved or reopened checkout is already first. In particular,
+    // don't sync the same registry twice on the first interactive launch.
+    if let Some(first) = read()?.entries.first()
+        && first.path == repo.root
+        && first.admin == repo.admin
+        && first.identity == identity(&repo.admin)?
+        && repo.unchanged()
+    {
+        return Ok(());
+    }
     update(|r| r.add(repo, None))
+}
+
+pub fn trusted(repo: &Repo) -> Result<bool> {
+    let registry = read()?;
+    let Some(entry) = registry.entries.iter().find(|e| e.path == repo.root) else {
+        return Ok(false);
+    };
+    Ok(entry.admin == repo.admin
+        && entry.identity == identity(&repo.admin)?
+        && entry.trust.as_ref() == Some(&Trust::for_repo(repo)?)
+        && repo.unchanged())
+}
+
+/// Only called after explicit approval of this exact worktree in the UI.
+pub fn trust(repo: &Repo) -> Result<()> {
+    repo.verify()?;
+    update(|registry| {
+        let existing = registry.entries.iter().position(|e| e.path == repo.root);
+        registry.add(repo, existing)?;
+        registry.entries[0].trust = Some(Trust::for_repo(repo)?);
+        ensure!(repo.unchanged(), "Project changed while granting trust");
+        Ok(())
+    })
+}
+
+pub fn revoke(repo: &Repo) -> Result<()> {
+    update(|registry| {
+        for entry in &mut registry.entries {
+            if entry.path == repo.root {
+                entry.trust = None;
+            }
+        }
+        Ok(())
+    })
 }
 
 pub fn list() -> Result<String> {
@@ -280,7 +357,7 @@ pub fn choices() -> Result<Vec<(u64, String)>> {
     Ok(read()?.choices(""))
 }
 
-fn init(path: &Path) -> Result<String> {
+pub fn init(path: &Path) -> Result<String> {
     ensure!(
         path.is_absolute() && path.file_name().is_some(),
         "Enter an absolute path for a new project directory"

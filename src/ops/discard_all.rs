@@ -42,7 +42,7 @@ impl Plan {
     }
 }
 
-fn read(root: &Path, untracked: bool) -> Result<Plan> {
+fn read(root: &Path, untracked: bool, selected: &[String]) -> Result<Plan> {
     let raw = bytes(
         root,
         &[
@@ -74,10 +74,28 @@ fn read(root: &Path, untracked: bool) -> Result<Plan> {
         .filter(|c| c.xy == "??")
         .map(|c| &c.path)
         .collect();
+    // With renames disabled a rename is exactly its old and new paths.
+    // Count occurrences: a staged deletion and its untracked replacement
+    // must BOTH be selected to authorize replacing the working file.
+    let mut wanted = BTreeMap::new();
+    for path in selected {
+        stamp.update(hash(path.as_bytes()));
+        *wanted.entry(path.as_str()).or_insert(0usize) += 1;
+    }
     let mut files = BTreeMap::new();
     let mut staged = BTreeSet::new();
     for change in &status.changes {
         let path = absolute(&change.path)?;
+        if !selected.is_empty() {
+            let Some(left) = wanted.get_mut(path) else {
+                continue;
+            };
+            ensure!(
+                *left > 0,
+                "Select both changes for {path:?} before discarding"
+            );
+            *left -= 1;
+        }
         ensure!(
             !change.submodule.starts_with('S')
                 && !change.xy.contains('U')
@@ -119,6 +137,10 @@ fn read(root: &Path, untracked: bool) -> Result<Plan> {
         stamp.update(hash(disk.as_bytes()));
         files.insert(path.to_owned(), (action, disk));
     }
+    ensure!(
+        wanted.values().all(|n| *n == 0),
+        "Selection changed. Review discard again"
+    );
     ensure!(!files.is_empty(), "No changes selected to discard");
     Ok(Plan {
         head: (!status.oid.is_empty()).then_some(status.oid),
@@ -136,7 +158,7 @@ pub struct DiscardPlan {
 /// Bind the confirmation to one worktree, branch, index and set of disk bytes.
 /// A fresh preview alone cannot close the race between review and execution.
 pub fn prepare_discard_all(root: &Path, untracked: bool) -> Result<DiscardPlan> {
-    let plan = read(&verified_root(root)?, untracked)?;
+    let plan = read(&verified_root(root)?, untracked, &[])?;
     Ok(DiscardPlan {
         files: plan.labels(),
         args: vec![
@@ -147,13 +169,29 @@ pub fn prepare_discard_all(root: &Path, untracked: bool) -> Result<DiscardPlan> 
     })
 }
 
+pub fn prepare_discard_selected(root: &Path, paths: &[String]) -> Result<DiscardPlan> {
+    ensure!(!paths.is_empty(), "Select at least one change");
+    let plan = read(&verified_root(root)?, true, paths)?;
+    let mut args = vec![
+        "discard-selected".into(),
+        "selected".into(),
+        plan.stamp.clone(),
+    ];
+    args.extend_from_slice(paths);
+    Ok(DiscardPlan {
+        files: plan.labels(),
+        args,
+    })
+}
+
 fn checked(root: &Path, a: &[String]) -> Result<Plan> {
     let untracked = match a[0].as_str() {
         "tracked" => false,
         "untracked" => true,
+        "selected" if a.len() > 2 => true,
         _ => bail!("Choose tracked or untracked"),
     };
-    let plan = read(root, untracked)?;
+    let plan = read(root, untracked, &a[2..])?;
     ensure!(
         plan.stamp == a[1],
         "File list, content, branch or index changed. Review discard again"
@@ -161,8 +199,36 @@ fn checked(root: &Path, a: &[String]) -> Result<Plan> {
     Ok(plan)
 }
 
+pub(super) fn stash_paths(
+    root: &Path,
+    a: &[String],
+) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    ensure!(a[0] == "selected" && a.len() > 2, "Select files to stash");
+    let plan = checked(root, a)?;
+    let mut disk = Vec::new();
+    let mut loose = Vec::new();
+    for (path, (change, stamp)) in plan.files {
+        match change {
+            Change::ReplaceUntracked => {
+                bail!("Resolve staged deletion and untracked replacement at {path:?} first")
+            }
+            Change::Untracked => loose.push(path),
+            Change::Added if stamp == "absent" => (),
+            _ => disk.push(path),
+        }
+    }
+    Ok((plan.staged.into_iter().collect(), disk, loose))
+}
+
 pub(super) fn preview(root: &Path, a: &[String]) -> Result<String> {
     let plan = checked(root, a)?;
+    if a[0] == "selected" {
+        return Ok(format!(
+            "Discard selected changes · {} path(s)\n\nIncludes staged changes. A local recovery copy will be saved first.\n\n{}",
+            plan.files.len(),
+            plan.labels().join("\n")
+        ));
+    }
     Ok(format!(
         "Discard changes in {} file(s).\n[{}] Untracked files\nIncludes staged changes. A local recovery copy will be saved first.\n\n{}",
         plan.files.len(),
@@ -188,6 +254,14 @@ pub(super) fn execute(root: &Path, a: &[String], j: &mut Journal) -> Result<Stri
                 "--no-recurse-submodules",
                 &format!("--source={head}"),
             ],
+            plan.staged.iter().map(String::as_str),
+        )?;
+        index
+    } else if a[0] == "selected" {
+        let index = Index::copy_from_worktree(root, original.as_deref())?;
+        index.batch(
+            root,
+            &["rm", "--cached", "-f"],
             plan.staged.iter().map(String::as_str),
         )?;
         index
@@ -219,23 +293,34 @@ pub(super) fn execute(root: &Path, a: &[String], j: &mut Journal) -> Result<Stri
         Ok(())
     };
     if plan.staged.is_empty() || original.as_ref() == Some(&next.data()?) {
-        Index::with_index_lock(root, &original, &plan.head, None, apply)?;
+        Index::with_index_lock(root, &original, &plan.head, &plan.head, None, apply)?;
     } else {
         next.install_with(root, &original, &plan.head, j, apply)?;
     }
+    let remaining = bytes(
+        root,
+        &[
+            "status",
+            "--no-renames",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            if a[0] == "selected" {
+                "--untracked-files=all"
+            } else {
+                "--untracked-files=no"
+            },
+            "--ignore-submodules=none",
+            "-z",
+        ],
+    )?;
     ensure!(
-        bytes(
-            root,
-            &[
-                "status",
-                "--porcelain=v2",
-                "--untracked-files=no",
-                "--ignore-submodules=none",
-                "-z"
-            ]
-        )?
-        .is_empty(),
-        "Tracked changes remain after discard. Review the working tree"
+        parse_status(&remaining)?
+            .changes
+            .iter()
+            .all(|c| a[0] == "selected"
+                && !plan.files.contains_key(c.path.to_string_lossy().as_ref())),
+        "Selected changes remain after discard. Review the working tree"
     );
     Ok(format!(
         "Discarded changes in {} file(s).\n\nRecovery copy {}\nInspect with :recovery {}\nExtract to a new directory with :extract {} DEST\nRead journal.txt to match files and staged versions.",

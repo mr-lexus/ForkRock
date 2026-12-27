@@ -4,6 +4,9 @@ mod comparison;
 pub use comparison::{Comparison, compare_branches};
 mod commit;
 mod files;
+pub mod graph;
+mod pick;
+pub use pick::{PickPreview, preview_pick};
 mod query;
 mod search;
 
@@ -12,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use command_group::CommandGroup;
 pub use commit::{
     CommitFile, CommitView, Publication, browse_commits, commit_files, mark_publication,
-    range_files,
+    range_files, stash_list, stash_view,
 };
 pub use query::{Query, parse};
 use std::{
@@ -31,6 +34,7 @@ pub struct Entry {
     pub title: String,
     pub detail: String,
     pub graph: String,
+    pub node: Option<Box<graph::GraphNode>>,
     pub path: Option<String>,
     pub line: Option<usize>,
     /// Historical blob revision, :disk or :index. Deletions point at the old side.

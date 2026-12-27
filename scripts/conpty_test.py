@@ -221,12 +221,42 @@ def paste(text):
     return f"\x1b[200~{text}\x1b[201~"
 
 
+def settings_smoke(t, profile, esc):
+    preferences = profile / "preferences.json"
+    for save in (False, True):
+        t.send(key(80, 25, 16, 8))  # Ctrl+P
+        t.wait("Command palette", "Change theme")
+        t.send("theme\r")
+        t.wait("Theme · Application")
+        t.send("nord")
+        t.wait("Theme · Application", "nord", "Nord")
+        require(not preferences.exists(), "Theme preview wrote application settings")
+        t.send("\r" if save else esc)
+        t.wait("disk-change", check=lambda rows: "Theme · Application" not in "\n".join(rows))
+        if save:
+            require(json.loads(preferences.read_bytes()).get("theme") == "nord",
+                    "Enter did not save Nord as the application theme")
+        else:
+            require(not preferences.exists(), "Esc saved the theme preview")
+        expected = "Nord" if save else "ForkRock Dark"
+        t.send(":settings\r")
+        t.wait("Settings · Application", expected)
+        t.send("\t")
+        t.wait("Settings · Repository", expected)
+        t.send(esc)
+        t.wait("disk-change", check=lambda rows: "Settings · Repository" not in "\n".join(rows))
+    require(not any(profile.glob("*.preferences.json")), "Viewing settings wrote an override")
+
+
 def exercise(t, profile, head, unchanged):
     t.wait("Trust and open")
     yes = key(89, 21, 89, 16)
     esc = key(27, 1, 27)
     t.send(yes)
     t.wait("FORKROCK", "alpha.txt", "disk-change")
+    settings_smoke(t, profile, esc)
+    unchanged()
+    print("OK Ctrl+P, theme cancel and save, settings scope and inheritance")
     t.send(paste("sq") + "2")
     t.wait("Commits", "fixture-tip")
     t.send("\x1b[<0;5;3M\x1b[<0;5;3m")
@@ -267,7 +297,15 @@ def exercise(t, profile, head, unchanged):
     t.send("s")
     t.wait("Review action", "stage")
     t.send(paste("Y") + esc + "3")
+    t.wait("Current", "New branch")
+    t.send("4")
     t.wait("Checkouts")
+    t.send("5")
+    t.wait("5 Stashes", "New stash", "Apply, Pop")
+    t.send(";")
+    t.wait("Find a regression · Bisect")
+    t.send("bisect\r")
+    t.wait("Bisect", "good", "bad", "skip", "cleanup")
     unchanged()
     print("OK multi-line commit draft and pasted Y in a confirmation")
     t.send("1")

@@ -1,23 +1,17 @@
-//! Optional Kitty viewer. Only the approved first frame reaches the terminal,
-//! re-encoded as PNG without the original container, metadata or path.
+//! Only the decoded first frame reaches the viewer. External renderers
+//! receive a fresh PNG without the original container, metadata or path.
+mod viewer;
+pub use viewer::Inline;
+
 use crate::{
     git::git,
     profile::hash,
-    projects,
     repository::{Repo, clean},
 };
 use anyhow::{Context, Result, ensure};
-use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    execute,
-    terminal::{
-        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, size,
-    },
-};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use std::fs::File;
-use std::io::{self, Cursor, IsTerminal, Read, Write};
-use std::process::Stdio;
+use std::io::{Cursor, Read};
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_SIDE: u32 = 4096;
@@ -62,7 +56,7 @@ fn describe(mut report: String, len: u64, bytes: Vec<u8>) -> Snapshot {
                         && u64::from(width) * u64::from(height) <= MAX_PIXELS =>
                 {
                     report += &format!(
-                        " · {width} × {height}\nKitty preview · first frame only · Enter to close"
+                        " · {width} × {height}\nFirst frame · terminal graphics or colour blocks"
                     );
                     Some((bytes, format))
                 }
@@ -195,7 +189,7 @@ pub fn preview(repo: &Repo, args: &[String]) -> Result<String> {
     Ok(snapshot(repo, args)?.report)
 }
 
-fn png(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>> {
+fn decode(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage> {
     let image = reader(bytes, format)
         .decode()
         .map_err(|_| anyhow::anyhow!("Damaged image or decoder limit"))?;
@@ -204,145 +198,53 @@ fn png(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>> {
     } else {
         image
     };
+    Ok(DynamicImage::ImageRgba8(image.into_rgba8()))
+}
+
+fn png(image: &DynamicImage) -> Result<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image.into_rgba8())
+    image
         .write_to(&mut out, ImageFormat::Png)
         .context("Cannot encode the preview")?;
     Ok(out.into_inner())
 }
 
-fn tmux(repo: &Repo) -> Result<bool> {
-    if std::env::var_os("TMUX").is_none() {
-        return Ok(false);
-    }
-    let pane = std::env::var("TMUX_PANE").context("Missing tmux pane")?;
-    ensure!(
-        pane.strip_prefix('%')
-            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())),
-        "Unknown tmux pane"
-    );
-    let query = |args: &[&str]| -> Result<String> {
-        let result = projects::command(repo, "tmux")?.args(args).output()?;
-        ensure!(result.status.success(), "Cannot inspect tmux pane");
-        Ok(String::from_utf8(result.stdout)?.trim().to_owned())
-    };
-    let enabled = query(&["show-options", "-Apv", "-t", &pane, "allow-passthrough"])?;
-    ensure!(
-        matches!(enabled.as_str(), "on" | "all"),
-        "tmux passthrough is disabled"
-    );
-    // icat cannot receive a terminal response through tmux. Avoid emitting
-    // placeholders into clients for which there is no evidence of Kitty support.
-    let terminal = query(&["display-message", "-p", "-t", &pane, "#{client_termname}"])?;
-    ensure!(
-        terminal == "xterm-kitty" || terminal == "kitty",
-        "Kitty client not identified through tmux"
-    );
-    Ok(true)
+/// The same decoded frame can be displayed in a pane and at full size.
+pub struct Picture {
+    pub source: Vec<String>,
+    frame: DynamicImage,
 }
 
-fn deletion(id: u32, passthrough: bool) -> String {
-    let delete = format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
-    if passthrough {
-        format!("\x1bPtmux;{}\x1b\\", delete.replace('\x1b', "\x1b\x1b"))
-    } else {
-        delete
+impl Picture {
+    pub fn load(repo: &Repo, source: Vec<String>) -> Result<Self> {
+        let item = snapshot(repo, &source)?;
+        let (bytes, format) = item.frame.context(item.report)?;
+        Ok(Self {
+            source,
+            frame: decode(&bytes, format)?,
+        })
+    }
+
+    pub fn show(&self, repo: &Repo) -> Result<()> {
+        viewer::show(repo, &self.frame)
     }
 }
 
-fn show(repo: &Repo, bytes: &[u8], format: ImageFormat) -> Result<()> {
-    ensure!(
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "Interactive terminal required"
-    );
-    let passthrough = tmux(repo)?;
-    let probe = projects::command(repo, "kitten")?
-        .args([
-            "icat",
-            "--detect-support",
-            "--detection-timeout=2",
-            "--passthrough=detect",
-        ])
-        .stderr(Stdio::null())
-        .status()?;
-    ensure!(probe.success(), "Kitty graphics unavailable");
-    let frame = png(bytes, format)?;
-    let (cols, rows) = size()?;
-    ensure!(cols >= 8 && rows >= 5, "Terminal too small");
-    let mut nonce = [0; 4];
-    getrandom::fill(&mut nonce)
-        .map_err(|_| anyhow::anyhow!("Cannot allocate a unique placement"))?;
-    let id = u32::from_ne_bytes(nonce).max(1);
-    let mut command = projects::command(repo, "kitten")?;
-    command
-        .args([
-            "icat",
-            // Kitty 0.32 routes "builtin" through ImageMagick. With "auto"
-            // its native decoder handles our normalized PNG directly.
-            "--engine=auto",
-            "--transfer-mode=stream",
-            "--passthrough=detect",
-            "--stdin=yes",
-        ])
-        .arg(format!("--place={}x{}@0x0", cols - 1, rows - 3))
-        .arg(format!("--image-id={id}"))
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let shown = (|| -> Result<()> {
-        let mut child = command.spawn()?;
-        let sent = child
-            .stdin
-            .take()
-            .context("No image pipe")?
-            .write_all(&frame);
-        if sent.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait()?;
-        sent?;
-        ensure!(status.success(), "Kitty preview failed");
-        // icat reads the PNG through its stdin pipe. Keep keyboard input in
-        // ForkRock so closing an image also works inside a tmux pane.
-        enable_raw_mode()?;
-        let input = wait_for_close(&mut stdout, rows);
-        let restored = disable_raw_mode();
-        input?;
-        restored.map_err(Into::into)
-    })();
-    let cleanup = stdout.write_all(deletion(id, passthrough).as_bytes());
-    execute!(stdout, LeaveAlternateScreen)?;
-    cleanup?;
-    shown
-}
-
-fn wait_for_close(out: &mut impl Write, rows: u16) -> io::Result<()> {
-    write!(out, "\x1b[{rows};1HPress Enter or Esc to close")?;
-    out.flush()?;
-    loop {
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && (matches!(key.code, KeyCode::Enter | KeyCode::Esc)
-                || (key.code == KeyCode::Char('c')
-                    && key.modifiers.contains(KeyModifiers::CONTROL)))
-        {
-            return Ok(());
-        }
-    }
-}
-
-pub fn display(repo: &Repo, args: &[String], approved: &str) -> Result<String> {
+pub fn view(repo: &Repo, args: &[String], approved: &str) -> Result<Option<String>> {
     let item = snapshot(repo, args)?;
     ensure!(item.report == approved, "Image changed. Preview it again.");
     let mut report = item.report;
     if let Some((bytes, format)) = item.frame {
-        match show(repo, &bytes, format) {
-            Ok(()) => return Ok(format!("{report}\nViewer closed.")),
+        match decode(&bytes, format).and_then(|image| viewer::show(repo, &image)) {
+            Ok(()) => return Ok(None),
             Err(e) => report += &format!("\nMetadata only · {}", clean(&e.to_string())),
         }
     }
-    Ok(format!("{report}\n{FALLBACK}"))
+    Ok(Some(format!("{report}\n{FALLBACK}")))
+}
+
+pub fn display(repo: &Repo, args: &[String], approved: &str) -> Result<String> {
+    Ok(view(repo, args, approved)?.unwrap_or_else(|| format!("{approved}\nViewer closed.")))
 }
 
 #[cfg(test)]
@@ -357,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn header_limits_bad_data_and_scoped_cleanup() -> Result<()> {
+    fn header_limits_and_bad_data() -> Result<()> {
         for format in [
             ImageFormat::Png,
             ImageFormat::Jpeg,
@@ -370,7 +272,7 @@ mod tests {
             let item = describe("sample".into(), data.len() as u64, data);
             assert!(item.report.contains("4 × 3") && !item.report.contains('\x1b'));
             let (bytes, format) = item.frame.unwrap();
-            let rendered = png(&bytes, format)?;
+            let rendered = png(&decode(&bytes, format)?)?;
             assert_eq!(image::guess_format(&rendered)?, ImageFormat::Png);
             assert!(!rendered.windows(untrusted.len()).any(|s| s == untrusted));
         }
@@ -386,12 +288,7 @@ mod tests {
                 .frame
                 .is_none()
         );
-        assert!(png(&bad, ImageFormat::Png).is_err());
-        assert_eq!(deletion(101, false), "\x1b_Ga=d,d=I,i=101,q=2\x1b\\");
-        assert_eq!(
-            deletion(101, true),
-            "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=101,q=2\x1b\x1b\\\x1b\\"
-        );
+        assert!(decode(&bad, ImageFormat::Png).is_err());
         Ok(())
     }
 
@@ -405,7 +302,7 @@ mod tests {
                 encoder.encode_frame(image::Frame::new(pixels))?;
             }
         }
-        let result = png(&data, ImageFormat::Gif)?;
+        let result = png(&decode(&data, ImageFormat::Gif)?)?;
         let still = reader(&result, ImageFormat::Png).decode()?.into_rgba8();
         assert_eq!(still.get_pixel(0, 0).0, [255, 0, 0, 255]);
         Ok(())

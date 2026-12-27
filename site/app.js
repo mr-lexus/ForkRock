@@ -22,8 +22,8 @@ demo.innerHTML = `
     <div class="tabs" role="tablist" aria-label="${t('Views','Вкладки')}">
       <button role="tab" aria-selected="true" aria-controls="panes"><span>1</span> Changes</button>
       <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>2</span> History</button>
-      <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1" title="Branches (F6)">Branches</button>
-      <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>3</span> Worktrees</button>
+      <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1" title="Branches (F6)"><span>3</span> Branches</button>
+      <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>4</span> Worktrees</button>
     </div>
     <button id="help">Help</button>
     <button id="view">View</button>
@@ -33,7 +33,7 @@ demo.innerHTML = `
       <button id="write">Commit <kbd>c</kbd></button>
       <button id="compare">Compare <kbd>F7</kbd></button>
       <button id="resolve">Resolve conflicts</button>
-      <button id="open-bisect" aria-haspopup="dialog" aria-controls="bisect">Find a regression · Bisect <kbd>4</kbd></button>
+      <button id="open-bisect" aria-haspopup="dialog" aria-controls="bisect">Find a regression · Bisect <kbd>5</kbd></button>
       <button data-command="find">Find <kbd>/</kbd></button>
       <button data-command="help">Help <kbd>?</kbd></button>
     </div>
@@ -586,7 +586,7 @@ function showHelp() {
   }
   $("#filename").textContent = t("Help", "Справка");
   details([
-    t("1–3    switch view", "1–3    сменить вкладку"),
+    t("1–4    switch view", "1–4    сменить вкладку"),
     "F3     Switch", "F4     Sync", "F5     Fetch", "F6     Branches", "F7     Compare",
     t("← →    change view", "← →    сменить вкладку"),
     t("↑ ↓    select row", "↑ ↓    выбрать строку"),
@@ -594,7 +594,7 @@ function showHelp() {
     t("c      edit summary", "c      ввести заголовок"),
     t("Ctrl+S preview commit", "Ctrl+S показать пример коммита"),
     t("/      search list", "/      найти в списке"),
-    ";      Actions", "4      Bisect", t("Esc    back", "Esc    вернуться"),
+    ";      Actions", "5      Bisect", t("Esc    back", "Esc    вернуться"),
   ]);
 }
 
@@ -702,9 +702,9 @@ document.addEventListener("keydown", (event) => {
   }
   // Only the demo handles application shortcuts. Keep native browser keys elsewhere.
   const inside = demo.contains(event.target);
-  if (/^[1-4]$/.test(event.key) && (inside || event.target === document.body && demo.getBoundingClientRect().top < innerHeight && demo.getBoundingClientRect().bottom > 160)) {
-    if (event.key === "4") openBisect();
-    else showPage(event.key === "3" ? 3 : Number(event.key) - 1, true);
+  if (/^[1-5]$/.test(event.key) && (inside || event.target === document.body && demo.getBoundingClientRect().top < innerHeight && demo.getBoundingClientRect().bottom > 160)) {
+    if (event.key === "5") openBisect();
+    else showPage(Number(event.key) - 1, true);
     return;
   }
   if (!inside) return;

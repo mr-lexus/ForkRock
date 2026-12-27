@@ -341,7 +341,7 @@ def interactive(repo, env, sizes, add, mode, actions, switches, verify_notes, re
             term.proc.stdin.write(b"\x1b")
             time.sleep(.2)
         if sizes["trees"] > 1:
-            term.press(b"3", b"Checkouts")
+            term.press(b"4", b"Checkouts")
             term.press(b"j\r", b"outside.txt")
             time.sleep(.35)
             for i in range(switches):

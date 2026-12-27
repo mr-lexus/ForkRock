@@ -112,7 +112,14 @@ impl Index {
             return Ok(());
         }
         j.save("next-index", &data)?;
-        Self::with_index_lock(root, original, expected, Some(&data), before_install)?;
+        Self::with_index_lock(
+            root,
+            original,
+            expected,
+            expected,
+            Some(&data),
+            before_install,
+        )?;
         j.log("index verified")
     }
 
@@ -122,6 +129,7 @@ impl Index {
         root: &Path,
         original: &Option<Vec<u8>>,
         expected: &Option<String>,
+        expected_after: &Option<String>,
         data: Option<&[u8]>,
         before_install: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -162,7 +170,7 @@ impl Index {
         result?;
         ensure!(
             journal::read_index(root)?.as_deref() == data.or(original.as_deref())
-                && head(root)? == *expected,
+                && head(root)? == *expected_after,
             "Index or HEAD changed after write"
         );
         Ok(())

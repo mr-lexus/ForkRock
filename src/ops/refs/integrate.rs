@@ -126,7 +126,7 @@ fn reject_collisions(extra: Vec<String>, paths: Vec<String>) -> Result<()> {
 // A revert writes paths from the selected parent. Cherry-pick writes the commit tree.
 // Check the entire series before Git can apply its first commit.
 fn check_replay(root: &Path, op: &str, oid: &str, mainline: Option<usize>) -> Result<()> {
-    let parents = text(root, &["show", "-s", "--format=%P", oid])?;
+    let parents = checked_parents(root, oid)?;
     let parents: Vec<_> = parents.split_whitespace().collect();
     ensure!(
         parents.len() <= 1 || mainline.is_some(),
@@ -141,11 +141,6 @@ fn check_replay(root: &Path, op: &str, oid: &str, mainline: Option<usize>) -> Re
         safe_checkout(root, oid)?;
     } else if let Some(parent) = parents.get(n - 1) {
         safe_checkout(root, parent)?;
-    } else {
-        ensure!(
-            text(root, &["rev-parse", "--is-shallow-repository"])? == "false",
-            "Cannot verify missing parent"
-        );
     }
     Ok(())
 }
@@ -172,6 +167,15 @@ pub(super) fn replay(root: &Path, op: &str, a: &[String]) -> Result<Vec<String>>
     Ok(args)
 }
 
+pub(super) fn undo_parent(root: &Path, oid: &str) -> Result<Option<String>> {
+    let parents = checked_parents(root, oid)?;
+    ensure!(
+        parents.split_whitespace().count() <= 1,
+        "Select a merge parent explicitly with reset"
+    );
+    Ok((!parents.is_empty()).then_some(parents))
+}
+
 fn reset(root: &Path, undo: bool, a: &[String], j: &mut Journal) -> Result<()> {
     no_sequence(root)?;
     let old = rev(root, "HEAD")?;
@@ -180,27 +184,40 @@ fn reset(root: &Path, undo: bool, a: &[String], j: &mut Journal) -> Result<()> {
         matches!(mode, "soft" | "mixed") || (!undo && mode == "hard"),
         "Choose soft or mixed. Hard requires explicit reset"
     );
-    j.dirty(root)?;
-    j.rescue(root, &old, "before-reset")?;
     let target = if undo {
-        let parents = text(root, &["show", "-s", "--format=%P", &old])?;
-        ensure!(
-            parents.split_whitespace().count() <= 1,
-            "Select a merge parent explicitly with reset"
-        );
-        if parents.is_empty() {
-            let name = text(root, &["symbolic-ref", "HEAD"])?;
-            ensure!(name.starts_with("refs/heads/"), "Select a local branch");
-            bytes(root, &["update-ref", "-d", &name, &old])?;
-            ensure!(head(root)?.is_none(), "Branch changed after undo");
-            if mode == "mixed" {
-                bytes(root, &["read-tree", "--empty"])?;
-            }
-            return Ok(());
-        }
-        parents
+        undo_parent(root, &old)?
     } else {
-        rev(root, arg(a, 1)?)?
+        Some(rev(root, arg(a, 1)?)?)
+    };
+    let original = j.dirty(root)?;
+    j.rescue(root, &old, "before-reset")?;
+    let Some(target) = target else {
+        let name = text(root, &["symbolic-ref", "HEAD"])?;
+        ensure!(name.starts_with("refs/heads/"), "Select a local branch");
+        // Prepare the empty index and acquire Git's lock before deleting the
+        // root ref. A busy index must never turn mixed undo into soft undo.
+        let empty = if mode == "mixed" {
+            let next = changes::Index::from(None)?;
+            next.run(root, &["read-tree", "--empty"], None)?;
+            Some(next.data()?)
+        } else {
+            None
+        };
+        return changes::Index::with_index_lock(
+            root,
+            &original,
+            &Some(old.clone()),
+            &None,
+            empty.as_deref(),
+            || {
+                ensure!(
+                    text(root, &["symbolic-ref", "HEAD"])? == name,
+                    "Branch changed"
+                );
+                bytes(root, &["update-ref", "-d", &name, &old])?;
+                Ok(())
+            },
+        );
     };
     if mode == "hard" {
         safe_checkout(root, &target)?;
@@ -338,7 +355,13 @@ fn resume(root: &Path, action: &str, which: &str, j: &mut Journal) -> Result<()>
     Ok(())
 }
 
-pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> Result<String> {
+pub(in crate::ops) fn execute(
+    root: &Path,
+    op: &str,
+    a: &[String],
+    j: &mut Journal,
+    expected: Option<(&str, &str)>,
+) -> Result<String> {
     match op {
         "resolve" | "mergetool" => return resolve(root, a, op == "mergetool", j),
         "undo" | "reset" => reset(root, op == "undo", a, j)?,
@@ -353,8 +376,29 @@ pub(super) fn execute(root: &Path, op: &str, a: &[String], j: &mut Journal) -> R
             if matches!(op, "cherry-pick" | "revert") {
                 let resolved = replay(root, op, a)?;
                 let args: Vec<_> = resolved.iter().map(String::as_str).collect();
+                if let Some((branch, tip)) = expected {
+                    ensure!(
+                        old.as_deref() == Some(tip)
+                            && text(root, &["symbolic-ref", "HEAD"])? == branch
+                            && bytes(
+                                root,
+                                &[
+                                    "status",
+                                    "--porcelain",
+                                    "--untracked-files=no",
+                                    "--ignore-submodules=none"
+                                ]
+                            )?
+                            .is_empty(),
+                        "Cherry-pick target changed · review again"
+                    );
+                }
                 ensure!(head(root)? == old, "HEAD changed");
-                bytes(root, &args).context(
+                let mut cmd = command(root, &args);
+                if expected.is_some() {
+                    cmd.env("GIT_NO_REPLACE_OBJECTS", "1");
+                }
+                check(run(cmd, None)?, op).context(
                     "Inspect applied commits, conflicts and sequencer before continuing",
                 )?;
             } else {

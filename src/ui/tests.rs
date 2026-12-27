@@ -26,9 +26,27 @@ fn count_or_tab_and_text_selection() -> Result<()> {
             .success()
     );
     let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
-    for (width, height) in [(40, 10), (80, 24), (132, 35)] {
+    app.icons = true;
+    for (width, height) in [(40, 10), (56, 14), (64, 18), (80, 24), (132, 35)] {
         let frame = screen(&mut app, width, height)?;
-        assert!(frame.contains("Actions"));
+        let tabs = if width < 67 {
+            ["1 File", "2 Log", "3 Refs", "4 WT", "5 St"]
+        } else {
+            [
+                "1 Changes",
+                "2 History",
+                "3 Branches",
+                "4 Worktrees",
+                "5 Stashes",
+            ]
+        };
+        for label in tabs {
+            assert!(frame.contains(label), "missing {label} at width {width}");
+        }
+        assert!(
+            frame.contains("Actions"),
+            "missing Actions at width {width}"
+        );
         assert!(!frame.contains("Bisect") && !frame.contains("Find a regression"));
     }
     app.context_menu()?;
@@ -59,18 +77,21 @@ fn count_or_tab_and_text_selection() -> Result<()> {
     let prompt = app.confirm.take().unwrap();
     assert_eq!(prompt.args, ["project", "copy", "火\té  слова\nsecond"]);
     app.place.anchor = None;
-    assert!(app.digit('4', now - Duration::from_secs(1)));
+    assert!(app.digit('5', now - Duration::from_secs(1)));
     app.tick()?;
-    assert_eq!(app.place.tab, Tab::Bisect);
+    assert_eq!(app.place.tab, Tab::Stashes);
     app.restore(true)?;
     assert_eq!(app.place.tab, Tab::Page);
     assert!(app.digit('3', now));
+    app.activate_tab();
+    assert_eq!(app.place.tab, Tab::Branches);
+    assert!(app.digit('4', now));
     app.activate_tab();
     assert_eq!(app.place.tab, Tab::Worktrees);
     // A resize/focus event between the digit and the next tick must not
     // swallow the tab switch, even when it interrupts a drag.
     assert!(app.digit('2', now - Duration::from_secs(1)));
-    app.drag = Some(42);
+    app.drag = Some(PaneDrag::Main(42));
     app.interrupt_gesture();
     assert!(app.drag.is_none());
     app.tick()?;
@@ -88,6 +109,7 @@ fn edit_unicode_message_in_place() {
     let mut e = Editor {
         select_all: false,
         choice: 0,
+        choice_scroll: ListScroll::default(),
         mode: Mode::Draft,
         text: "цвет\n火".into(),
         cursor: 0,
@@ -202,6 +224,59 @@ pub(super) fn isolated_ui_test(test: &str) -> Result<bool> {
         return Ok(false);
     }
     Ok(true)
+}
+
+#[test]
+fn loader_is_delayed_and_rate_limited() {
+    let frame = |ms| animation_frame(Duration::from_millis(ms));
+    assert_eq!(frame(149), None);
+    assert_eq!(frame(150), Some(0));
+    assert_eq!(frame(249), Some(0));
+    assert_eq!(frame(250), Some(1));
+    assert_eq!(frame(950), Some(0));
+}
+
+#[test]
+fn project_consent_is_bound_to_the_checkout() -> Result<()> {
+    if !isolated_ui_test("project_consent_is_bound_to_the_checkout")? {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let init = |name: &str| -> Result<Repo> {
+        let path = tmp.path().join(name);
+        std::fs::create_dir(&path)?;
+        forkrock::repository::output(&path, &["init", "--template=", "-b", "main"])?;
+        Repo::discover(&path)
+    };
+    let first = init("one")?;
+    let second = init("two")?;
+    projects::remember(&first)?;
+    assert!(!projects::trusted(&first)?);
+    projects::trust(&first)?;
+    projects::trust(&second)?;
+    let mut app = App::open(Workspace::open(first.clone())?)?;
+    app.tab(Tab::History);
+    app.projects_menu()?;
+    let menu = app.menu.as_mut().unwrap();
+    menu.query = "two".into();
+    menu.filter();
+    assert_eq!(menu.visible.len(), 1);
+    app.choose_menu(0)?;
+    assert!(app.confirm.is_none());
+    assert_eq!(app.ws.repo, second);
+    assert!(app.log.is_empty());
+    assert_eq!(app.place.tab, Tab::Changes);
+    projects::revoke(&first)?;
+    app.restore(true)?;
+    assert!(app.confirm.take().unwrap().opens_project());
+    assert_eq!(app.ws.repo, second);
+    projects::trust(&first)?;
+    std::fs::rename(tmp.path().join("one"), tmp.path().join("moved"))?;
+    let replacement = init("one")?;
+    assert!(!projects::trusted(&replacement)?);
+    assert!(projects::trust(&first).is_err());
+    assert!(projects::trusted(&second)?);
+    Ok(())
 }
 
 #[test]
@@ -618,10 +693,31 @@ fn sample_checkout_frame() -> Result<()> {
     std::fs::write(root.join("travel.md"), "Route notes\n")?;
     let mut app = App::open(Workspace::open(Repo::discover(&root)?)?)?;
     ready(&mut app)?;
-    let mut term = Terminal::new(TestBackend::new(120, 25))?;
+    let snapshot = capture_frame(&mut app, 120, 25)?;
+    ensure!(
+        snapshot.contains("route.is_open()") && snapshot.contains("feat/routes"),
+        "Sample checkout not visible"
+    );
+    if std::env::var_os("FORKROCK_CAPTURE_SAMPLE").is_some() {
+        std::fs::create_dir_all("target")?;
+        std::fs::write(
+            "target/changes.html",
+            format!(
+                "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ForkRock · Changes</title><style>body{{margin:0;display:grid;min-height:100vh;background:#0d131e;color:#dde7f5}}pre{{margin:auto;font:clamp(11px,1.3vw,20px)/1.4 monospace}}</style><pre>{snapshot}</pre></html>\n"
+            ),
+        )?;
+    }
+    if std::env::var_os("FORKROCK_CAPTURE_SETTINGS").is_some() {
+        capture_settings(&mut app)?;
+    }
+    Ok(())
+}
+
+fn capture_frame(app: &mut App, width: u16, height: u16) -> Result<String> {
+    let mut term = Terminal::new(TestBackend::new(width, height))?;
     term.draw(|frame| app.draw(frame))?;
     let mut snapshot = String::new();
-    for row in term.backend().buffer().content.chunks(120) {
+    for row in term.backend().buffer().content.chunks(usize::from(width)) {
         let mut current = None;
         for cell in row {
             let colors = (cell.fg, cell.bg);
@@ -648,19 +744,150 @@ fn sample_checkout_frame() -> Result<()> {
         }
         snapshot.push_str("</span>\n");
     }
-    ensure!(
-        snapshot.contains("route.is_open()") && snapshot.contains("feat/routes"),
-        "Sample checkout not visible"
+    Ok(snapshot)
+}
+
+fn capture_settings(app: &mut App) -> Result<()> {
+    let mut html = String::from(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<title>ForkRock · Settings</title><style>
+body{margin:2em;background:#171b26;color:#dde7f5;font:15px system-ui}
+pre{font:14px/16px Consolas,monospace;letter-spacing:0;font-variant-ligatures:none}
+</style><h1>ForkRock</h1>"#,
     );
-    if std::env::var_os("FORKROCK_CAPTURE_SAMPLE").is_some() {
-        std::fs::create_dir_all("target")?;
-        std::fs::write(
-            "target/changes.html",
-            format!(
-                "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ForkRock · Changes</title><style>body{{margin:0;display:grid;min-height:100vh;background:#0d131e;color:#dde7f5}}pre{{margin:auto;font:clamp(11px,1.3vw,20px)/1.4 monospace}}</style><pre>{snapshot}</pre></html>\n"
-            ),
-        )?;
+    app.icons = false;
+    for command in ["palette", "settings", "themes"] {
+        app.command(command)?;
+        let name = &app.menu.as_ref().unwrap().title;
+        html += &format!("<h2>{name}</h2>");
+        for (w, h) in [(80, 24), (40, 10)] {
+            html += &format!("<pre>{}</pre>", capture_frame(app, w, h)?);
+        }
+        app.close_menu();
     }
+    app.choose_theme();
+    for (i, theme) in theme::Theme::ALL.into_iter().enumerate() {
+        app.menu.as_mut().unwrap().selected = i;
+        capture_frame(app, 120, 25)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.preview.syntax.colors.is_empty() && Instant::now() < deadline {
+            app.tick()?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        ensure!(
+            !app.preview.syntax.colors.is_empty(),
+            "Missing syntax colours for {theme:?}"
+        );
+        html += &format!(
+            "<h2>{}</h2><pre>{}</pre>",
+            theme.name(),
+            capture_frame(app, 120, 25)?
+        );
+    }
+    std::fs::create_dir_all("target")?;
+    std::fs::write("target/forkrock-settings.html", html)?;
+    Ok(())
+}
+
+#[test]
+fn image_viewer_uses_the_selected_layer_and_commit() -> Result<()> {
+    if !isolated_ui_test("image_viewer_uses_the_selected_layer_and_commit")? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let git = |args: &[&str]| forkrock::repository::output(root, args);
+    let name = "test image.PNG";
+    let write = |width| -> Result<()> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, 2).write_to(&mut bytes, image::ImageFormat::Png)?;
+        std::fs::write(root.join(name), bytes.into_inner())?;
+        Ok(())
+    };
+    git(&["init", "--template=", "-q", "-b", "main"])?;
+    git(&["config", "user.name", "Test"])?;
+    git(&["config", "user.email", "test@example.invalid"])?;
+    write(1)?;
+    std::fs::write(root.join("alpha.txt"), "plain text\n")?;
+    git(&["add", name, "alpha.txt"])?;
+    git(&["commit", "-qm", "picture"])?;
+    write(2)?;
+    git(&["add", name])?;
+    write(3)?;
+    let index = root.join(".git/index");
+    let before = std::fs::read(&index)?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    let verify = |app: &mut App, rev: &str, width: usize| {
+        use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+        let picture = app.fullscreen.take().expect("full-screen image");
+        assert_eq!(picture.source, [name, rev]);
+        // One cell holds both rows. Each version has a different width.
+        let area = Rect::new(0, 0, 3, 1);
+        let mut buffer = Buffer::empty(area);
+        picture.as_ref().render(area, &mut buffer);
+        let blocks = buffer.content.iter().filter(|c| c.symbol() == "▀").count();
+        assert_eq!(blocks, width, "{rev}");
+    };
+    let changes = screen(&mut app, 132, 35)?;
+    assert!(
+        changes.contains("Image i") && changes.contains("Loading image") && !changes.contains('▀')
+    );
+    app.enter()?;
+    verify(&mut app, ":disk", 3);
+    app.next_layer();
+    ready(&mut app)?;
+    app.context_menu()?;
+    let menu = app.menu.as_ref().unwrap();
+    let i = menu
+        .items
+        .iter()
+        .position(|(s, _)| s.contains("View image"))
+        .unwrap();
+    app.choose_menu(i)?;
+    verify(&mut app, ":index", 2);
+    app.open_editor(Mode::File, name.into());
+    app.save_editor(true)?;
+    verify(&mut app, ":disk", 3);
+
+    let head = app.ws.status.oid.clone();
+    app.tab(Tab::History);
+    ready(&mut app)?;
+    app.enter()?;
+    assert!(app.history_panel() == Panel::Files);
+    assert!(screen(&mut app, 110, 30)?.contains("plain text"));
+    app.step_file(1);
+    ready(&mut app)?;
+    for width in [80, 110, 132] {
+        let frame = screen(&mut app, width, 30)?;
+        assert!(
+            frame.contains("Image i") && frame.contains("Loading image") && !frame.contains('▀')
+        );
+        assert!(!frame.contains("Binary files"));
+    }
+    assert_eq!(app.preview.picture.as_ref().unwrap().source, [name, &head]);
+    app.enter()?;
+    verify(&mut app, &head, 1);
+    app.focus_history(Panel::Patch);
+    app.command("image")?;
+    verify(&mut app, &head, 1);
+    app.focus_history(Panel::Files);
+    app.step_file(-1);
+    ready(&mut app)?;
+    let text = screen(&mut app, 110, 30)?;
+    assert!(text.contains("plain text") && !text.contains('▀'));
+    assert_eq!(before, std::fs::read(&index)?);
+    drop(app);
+
+    std::fs::remove_file(root.join(name))?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    app.enter()?;
+    verify(&mut app, ":index", 2);
+    app.place.layer = Layer::Total;
+    app.enter()?;
+    verify(&mut app, &head, 1);
+    assert_eq!(before, std::fs::read(index)?);
     Ok(())
 }
 
@@ -734,5 +961,171 @@ fn investigate_line_and_return_to_selection() -> Result<()> {
     app.restore(true)?;
     assert_eq!(app.selection(), (41, 41));
     assert_eq!(app.place.anchor, Some(41));
+    Ok(())
+}
+
+#[test]
+fn highlighted_files_are_not_checkboxes() -> Result<()> {
+    if !isolated_ui_test("highlighted_files_are_not_checkboxes")? {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    forkrock::repository::output(root, &["init", "--template=", "-b", "main"])?;
+    for name in ["a.txt", "b", "c.txt", "d"] {
+        std::fs::write(root.join(name), name)?;
+    }
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    screen(&mut app, 132, 34)?;
+    let click = |app: &mut App, i, button, modifiers| {
+        app.mouse(event::MouseEvent {
+            kind: MouseEventKind::Down(button),
+            row: app.areas.list.y + i,
+            column: app.areas.list.x + 6,
+            modifiers,
+        })
+    };
+    let count = app.picked_count();
+    click(&mut app, 0, MouseButton::Left, KeyModifiers::NONE)?;
+    click(&mut app, 2, MouseButton::Left, KeyModifiers::CONTROL)?;
+    assert_eq!(app.highlighted().len(), 2);
+    app.move_panel(true);
+    app.move_panel(false);
+    click(&mut app, 0, MouseButton::Right, KeyModifiers::NONE)?;
+    assert!(app.menu.as_ref().unwrap().title.contains("2 files"));
+    app.menu = None;
+    app.selected_action("stage")?;
+    assert_eq!(
+        app.confirm.take().unwrap().args,
+        ["stage", "a.txt", "c.txt"]
+    );
+    app.selected_action("discard")?;
+    let confirm = app.confirm.take().unwrap();
+    assert!(confirm.message.contains("Remove untracked") && !confirm.message.contains("\"b\""));
+    assert_eq!(confirm.args[0], "discard-selected");
+    click(&mut app, 1, MouseButton::Right, KeyModifiers::NONE)?;
+    app.menu = None;
+    assert_eq!(app.highlighted().len(), 1);
+    click(&mut app, 3, MouseButton::Left, KeyModifiers::SHIFT)?;
+    assert_eq!(app.highlighted().len(), 3);
+    click(&mut app, 2, MouseButton::Left, KeyModifiers::CONTROL)?;
+    assert_eq!(app.highlighted().len(), 2);
+    app.choices.index = true;
+    app.open_editor(Mode::Filter, ".txt".into());
+    app.save_editor(true)?;
+    app.select_files();
+    app.selected_action("stage")?;
+    assert_eq!(
+        app.confirm.take().unwrap().args,
+        ["stage", "a.txt", "c.txt"]
+    );
+    assert_eq!(app.picked_count(), 0);
+    app.choices.index = false;
+    assert_eq!(app.picked_count(), count);
+    assert!(!root.join(".git/index").exists());
+    Ok(())
+}
+
+#[test]
+fn stashes_show_files_and_target_the_reviewed_oid() -> Result<()> {
+    if !isolated_ui_test("stashes_show_files_and_target_the_reviewed_oid")? {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let git = |a: &[&str]| forkrock::repository::output(root, a);
+    git(&["init", "--template=", "-b", "main"])?;
+    git(&["config", "user.name", "Test"])?;
+    git(&["config", "user.email", "user@example.invalid"])?;
+    std::fs::write(root.join("a"), "before\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-m", "base"])?;
+    std::fs::write(root.join("a"), "after\n")?;
+    std::fs::write(root.join("loose"), "extra file\n")?;
+    git(&["stash", "push", "-u", "-m", "test description"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    app.tab(Tab::Stashes);
+    ready(&mut app)?;
+    let oid = app.current_oid().unwrap();
+    let wide = screen(&mut app, 149, 32)?;
+    assert!(wide.contains("test description") && wide.contains("loose") && wide.contains("+after"));
+    app.enter()?;
+    app.step(1);
+    ready(&mut app)?;
+    app.move_panel(true);
+    assert!(screen(&mut app, 70, 20)?.contains("extra file"));
+    app.move_panel(false);
+    app.move_panel(false);
+    app.context_menu()?;
+    let idx = app
+        .menu
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|(s, _)| s.starts_with("Drop"))
+        .unwrap();
+    app.choose_menu(idx)?;
+    assert_eq!(app.confirm.as_ref().unwrap().args, ["stash-drop", &oid]);
+    app.action(Action::Cancel)?;
+    app.open_editor(Mode::Filter, "unmatched text".into());
+    app.save_editor(true)?;
+    assert!(app.rows.is_empty());
+    assert_eq!(git(&["stash", "list"])?.split(|&c| c == b'\n').count(), 2);
+    Ok(())
+}
+
+#[test]
+fn ignore_menu_reviews_only_untracked_rules() -> Result<()> {
+    if !isolated_ui_test("ignore_menu_reviews_only_untracked_rules")? {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let git = |a: &[&str]| forkrock::repository::output(root, a);
+    git(&["init", "--template=", "-b", "main"])?;
+    std::fs::create_dir(root.join("logs"))?;
+    std::fs::write(root.join("tracked"), "data")?;
+    git(&["add", "tracked"])?;
+    std::fs::write(root.join("logs/debug.log"), "data")?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    app.select_files();
+    let choose = |app: &mut App, label: &str| -> Result<()> {
+        let i = app
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|(s, _)| s.contains(label))
+            .with_context(|| format!("Missing {label}"))?;
+        app.choose_menu(i)
+    };
+    app.context_menu()?;
+    choose(&mut app, "Ignore selected")?;
+    let items = &app.menu.as_ref().unwrap().items;
+    for rule in [
+        "/logs/debug.log",
+        "Folder · /logs/",
+        "*.log",
+        "Custom pattern",
+    ] {
+        assert!(items.iter().any(|(s, _)| s.contains(rule)));
+    }
+    choose(&mut app, "/logs/debug.log")?;
+    choose(&mut app, "Local")?;
+    let args = &app.confirm.as_ref().unwrap().args;
+    assert_eq!(args[1], "info/exclude");
+    assert_eq!(&args[4..], ["/logs/debug.log"]);
+    app.action(Action::Cancel)?;
+    assert!(!root.join(".gitignore").exists());
+    app.open_settings();
+    choose(&mut app, "Ignore rules")?;
+    choose(&mut app, "Add rule")?;
+    app.editor.as_mut().unwrap().insert("*.local");
+    app.save_editor(true)?;
+    assert_eq!(app.confirm.as_ref().unwrap().args[4], "*.local");
     Ok(())
 }

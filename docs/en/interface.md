@@ -2,7 +2,9 @@
 
 [ForkRock](../../README.md) · English / [Русский](../user/interface.md)
 
-Run `forkrock` inside a repository or pass a directory path. Check the project and its linked worktrees before pressing uppercase `Y` to trust them for this session. Git settings, filters and hooks can run programs with your permissions. Press `Esc` to exit without opening the project.
+Run `forkrock` in the project root or any subdirectory. Outside Git, it opens the [repository menu](projects.md). On first open, review the project and its linked worktrees. Git settings, filters and hooks can run programs with your permissions. Press `y` or `Y` (Cyrillic `н` or `Н`) to remember trust for this checkout, or `Esc` to cancel. Use `:revoke-trust` to remove that permission.
+
+Click any command in the bottom bar to use it. A progress indicator appears when loading takes a while, for example when reading history. In the directory picker, `F6` searches subdirectories for projects. In the main window, it opens Branches.
 
 Click the project name in the top bar or press `F2`. Click the branch name or press `F3` to switch branches. Press `F4` for the full sync menu. Type to filter menus. Press `Enter` or click a row to choose an item. `Esc` closes the menu.
 
@@ -23,6 +25,56 @@ Click a heading or use `F9` or `Space m`. All six headings fit at 72 columns and
 - **Branch** manages branches. Choose a target and review the forecast for Merge, Squash or Rebase. **Preview pull request** opens a local comparison. Review the URL before opening PR and Issue forms in a browser.
 - **Help** contains shortcuts, guides and diagnostics.
 
+### Command palette
+
+In normal mode, press `Ctrl+P` to open the palette. You can also use `:palette` or **File → Command palette…**. The palette lists available menu commands and actions for the current selection.
+
+Type part of a name, such as `clone`, select a row with the arrow keys and press `Enter`. Press `Esc` to close the palette. Git operations keep their usual checks and confirmations.
+
+### Settings and themes
+
+Choose **Open settings** in the palette, enter `:settings` or press `F9` and choose **File → Preferences…**. Type a setting name to filter the list. Open **Keyboard shortcuts** to change key bindings.
+
+- Choose **Scope** or press `Tab` to switch between **Application** defaults and **Repository** overrides.
+- An asterisk `*` marks settings that override application defaults for the repository and all linked worktrees. To restore a default, select the setting under **Repository** and press `Del`.
+- If neither scope specifies a theme, ForkRock uses the light or dark mode from your previous profile.
+
+To change themes quickly, choose **Change theme** in the palette or enter `:themes`. The title shows **Repository** if this repository has a theme override, otherwise **Application**. Press `Tab` to change the scope.
+
+Type to filter by name. Use `↑` and `↓` to preview interface colors and syntax highlighting. The mouse wheel scrolls the list and keeps the current preview. Press `Enter` or click a theme to save it. Press `Esc` to restore the previous colors.
+
+There are 20 built-in themes. ForkRock, Gruvbox, Solarized and GitHub each have Dark and Light variants. Catppuccin includes Mocha, Macchiato, Frappé and Latte. The other dark themes are Tokyo Night, Nord, Dracula, Monokai Extended, Dark Neon and Zenburn. The other light themes are Coldark Cold and OneHalf Light.
+
+### Help and command search
+
+Press `?` or choose **Help → Help & shortcuts**. Each group pairs a key or command with its action. Hold `Shift` for capital letters.
+
+- Switch topics with `←` and `→` or click a topic. Press `t` for a searchable list of topics, even in a narrow window.
+- Press `/` and type a query such as `copy path`, `Shift+Y` or `cherry`. Search covers every topic. Press `Enter` to browse the results.
+- Scroll with the mouse wheel, `↑` and `↓`, or `PgUp` and `PgDn`. Press `Esc` to leave search, then `Esc` again to return to the previous view. `Ctrl+O` goes straight back.
+
+Use `:project`, `:link` or `:ai` without arguments to open the corresponding guide for projects and tools, browser links or AI suggestions.
+
+### Highlight files and act on a group
+
+Click a file name in **Changes**. Use `Ctrl` + click to toggle individual rows, `Shift` + click for a range or `Ctrl+A` for all files matching the filter, including off-screen rows. Highlighting leaves checkboxes and the Git index unchanged.
+
+If the terminal takes `Shift` + click, use `Shift+↑/↓`. If tmux takes `Ctrl+A`, use **Select all files** in the menu. In a text field `Ctrl+A` selects text.
+
+Right-click a highlighted file to keep the group. Right-click another file to select just that file. Right-click or press `;` to stage (`s`), unstage (`u`), copy relative paths (`Y`), stash, ignore or discard changes.
+
+**Discard selected changes** restores the selected files to the last commit, including staged edits. New files including `??` are deleted after confirmation and backup. Review every path before pressing `Y`. Press `Esc` to cancel. The report shows how to extract your backup.
+
+### Ignore rules
+
+Choose **Ignore…** for new files and select an exact path, folder, extension or custom pattern. In a mixed selection, exact rules apply to untracked files only. Folder and extension rules may also match other files. Review the patterns and destination before saving.
+
+- **Project** writes to the root `.gitignore`. You can commit these rules.
+- **Local** writes to Git’s `info/exclude`, shared by linked worktrees on this machine.
+- In **Settings → Git · Ignore rules**, switch files, add a pattern or select a rule to edit or remove it. Use `:why PATH` to see which rule matched.
+
+**Ignore** leaves the index unchanged. For a tracked file, **Stop tracking and ignore…** keeps the file on disk and adds a project rule. If the file exists in the last commit, Git stages its removal. Committing the removal affects everyone using this repository.
+
 ### Discard changes
 
 Open **Branch → Discard all changes…** and review the paths. This includes staged changes, including newly staged files. **Untracked files** starts unchecked each time. Enable it only if you intend to delete untracked files. Ignored files stay on disk.
@@ -38,19 +90,23 @@ Select **Review discard**, check the list and press `Y` to proceed or `Esc` to c
 
 ## Icons and terminal width
 
-Choose a font marked **Nerd Font Mono** in your terminal settings. For example, in Windows Terminal select `JetBrainsMono Nerd Font Mono` for the Ubuntu profile you use with WSL. For SSH sessions, configure the font on the device displaying the terminal.
+Choose a font marked **Nerd Font Mono** in your terminal settings. For example, in Windows Terminal select `JetBrainsMono Nerd Font Mono` for the Ubuntu profile you use with WSL. Ubuntu profiles with identical names may use different fonts. Check the profile that starts tmux. For SSH sessions, configure the font on the device displaying the terminal.
 
 Wide panes show full status labels. When a long path needs more room, ForkRock uses Git status codes. `M` means modified, `A` added, `D` deleted, `R` renamed and `?` untracked. An `I` by the status indicates staged changes.
 
-Use `:icons plain` to keep text labels across sessions or `:icons nerd` to restore icons. For one run in WSL use `FORKROCK_ICONS=plain forkrock`. In plain mode `[x]` means fully selected, `[-]` partially selected and `[ ]` unchecked.
+To give the diff more room, drag the **Changes** divider left or press `Ctrl+W`, then `<`. You can shrink the list to 10% of the terminal width, with a minimum of 11 columns. ForkRock remembers this width for the tab. In a narrow list, **Pick** means **For commit** and **Index** means **Git index**.
+
+Use `:icons plain` or `:icons nerd` to set the application default for text labels or icons. At startup, `FORKROCK_ICONS` takes priority over both scopes. For one run in WSL use `FORKROCK_ICONS=plain forkrock`. In plain mode `[x]` means fully selected, `[-]` partially selected and `[ ]` unchecked.
 
 ## Create a commit
 
 1. Open `1 Changes`. On first opening a branch and worktree in **For commit** mode, ForkRock checks modified tracked files that have no staged changes. Choose new files and staged edits yourself.
 2. Click a row to inspect the patch. Click the checkbox or press `x` to toggle selection. `X` selects or clears all listed files. Filtering with `/` keeps selections outside the list.
-3. Press `c` or click **Summary**. Type the subject, then press `Enter` twice before the description. Arrow keys move the cursor, `Ctrl+U` clears the field and `Esc` saves a draft. Use `:drafts` to view saved variants.
+3. Press `c` or click **Summary**. Type the subject. To add a description, click **Description** below the divider or press `Enter` twice. Arrow keys move the cursor, `Ctrl+U` clears the field and `Esc` saves a draft. Use `:drafts` to view saved variants.
 4. Check the author, branch, **Commit** list and final patch. **Remaining staged** lists edits that will stay in the index. Scroll the preview with the wheel or `PageUp` and `PageDown`.
 5. **Press `Ctrl+S` or click Commit to … in the editor to create the local commit.** This is the confirmation. There is no separate `Y` prompt. Use the button if your terminal intercepts `Ctrl+S`.
+
+A short subject takes one row. A long subject wraps on screen, leaving the remaining rows for the description. Resizing the terminal keeps the commit text intact. The divider appears only in the interface.
 
 ![Commit preview for feat/routes with one file to commit and one to leave staged](../screenshots/commit.png)
 
@@ -79,7 +135,7 @@ In the commit form, **Mixed · Index → Disk** shows edits made after staging. 
 
 ## Switch worktrees
 
-1. Press `3` or `Space w`. Type `/` and part of the path, then press `Enter`. `*` marks the active worktree, `L` a locked worktree and `!` a stale entry.
+1. Press `4` or `Space w`. Type `/` and part of the path, then press `Enter`. `*` marks the active worktree, `L` a locked worktree and `!` a stale entry.
 2. Select a row with `j` and `k`. Check the full path, branch and edits. Press `Tab` for details in a narrow window.
 3. Press `Enter` to switch. ForkRock changes the active directory and preserves the previous worktree's branch and edits. Press `Space W` to return. Writes are temporarily unavailable during the status refresh.
 4. Select a worktree and use `:alias backend` to distinguish similar names. `:pin` keeps it near the top. Use `:projects` and `:open 2` to open a different project.
@@ -95,9 +151,25 @@ See [worktree creation and hunk transfers](operations.md) and [external editor s
 
 Some file conversions, renames and binary changes require a whole-file operation. Keep focus on the list for the entire file. When another client is active, check the current state before retrying a failed write. Press `Ctrl+R` or enter `:recovery`.
 
-Press `]c` to jump to a hunk and `x` to select it. Use `v`, movement keys and `x` for a range. The first hunk or range selected with `x` narrows a whole-file selection. If the file or index changes after selecting lines, refresh with `Ctrl+R` and review the selection again.
+Press `Ctrl+↓` to jump to a change and `x` to select it. Use `v`, movement keys and `x` for a range. The first hunk or range selected with `x` narrows a whole-file selection. If the file or index changes after selecting lines, refresh with `Ctrl+R` and review the selection again.
 
-In Changes, history and branch comparisons, the bright background highlights changed words and punctuation across replacement blocks. Rewrapping and indentation receive less emphasis. Large blocks retain ordinary line colors. Highlighting preserves the original patch lines.
+ForkRock detects each file’s language from its name and extension. Syntax highlighting works offline in all themes, in diffs, file views, Blame, Resolve and commit previews.
+
+A faint green background marks added lines and a faint red background marks removed lines. A brighter background highlights changed words and punctuation. Rewrapping and indentation receive less emphasis. Copying and selecting lines still use the original text.
+
+ForkRock reads context from Git in the background to recognize multiline comments and strings. If the original version is unavailable or too large, it uses the patch fragments. Large files and long lines have highlighting limits. Diff colors still work for unknown languages.
+
+## Read long lines and hidden context
+
+Hold `Shift` and scroll over the diff to pan horizontally. Both columns move together. If your terminal intercepts the wheel, focus the diff with `Tab` and use `h` and `l`.
+
+Click **Wrap W**, press `W` or enter `:wrap` to toggle line wrapping. To save your preference for the application or repository, open `:settings` and select **Diff · Wrap long lines**.
+
+Each collapsed section shows the number of hidden lines. Click **↓20** to reveal the first 20 or **↑20** to reveal the last 20. Repeat for more lines. **All** expands the whole section. **Fold** collapses it again. A fully expanded section has a **Fold** button at both ends.
+
+With the diff focused, use `>` to reveal lines from the top, `<` from the bottom and `z` to expand or fold the nearest section.
+
+Extra context is read-only. ForkRock checks it against the original version in Git. If the object is unavailable or the preview exceeds its limits (16 files and 16 MiB including line offsets), the original patch remains available.
 
 ## Trace a line
 
@@ -107,7 +179,7 @@ Press `Space` and the next key in sequence.
 2. Press `Space b` for Blame. Select a line and press `Enter` to open the commit. `:parent 2` opens a merge's second parent. `Space g` opens the graph.
 3. Press `Ctrl+O` until you return to the file. Press `v`, select some lines and use `Space l` for their history. `Space h` shows file versions. For local files the timeline starts at `HEAD`.
 4. Open `2 History`. Press `Space /` and enter `path:src/ diff:"parse"` to search history. A plain `/` in a list filters loaded rows. `:more` loads another 1,000 commits in ordinary history.
-5. Use `:save parser` to name the query and `:load parser` to run it again. `:privacy` toggles recent-query storage. Turning it off clears the recent list. `:clear-searches` clears both recent and named queries.
+5. Use `:save parser` to name the query and `:load parser` to run it again. `:privacy` toggles recent-query storage. Turning it off clears recent queries for this repository. Both Settings and `:privacy` ask for confirmation before clearing the list. `:clear-searches` clears both recent and named queries.
 
 See [search syntax](history.md), [bisect](bisect.md) and [local review](review.md).
 
@@ -118,26 +190,50 @@ Press `:` and start typing a command. Select a suggestion with the arrows and pr
 | Action | Controls |
 |---|---|
 | Move between list and details | `Tab` or click the pane |
-| Select a tab | `1` Changes, `2` History, `F6` Branches, `3` Worktrees or click a tab |
+| Select a tab | `1` Changes, `2` History, `3` or `F6` Branches, `4` Worktrees, `5` Stashes or click a tab |
+| Focus the panel on the left or right | `Ctrl+←/→` or `Ctrl+H/L` |
+| Previous or next change | `Ctrl+↑/↓` or `Ctrl+K/J` |
 | Scroll or jump to the beginning or end | `j`, `k`, `PageUp`, `PageDown`, `Home`, `End`, mouse wheel |
 | Move ten lines down or up | `10j`, `10k` |
-| Pan a long line in the detail pane | `h`, `l` or arrow keys |
+| Pan a long line in the detail pane | `Shift` + wheel, `h`, `l` or arrow keys |
+| Toggle line wrapping | `W` or `:wrap` |
 | Move to the start or end of the current line | `0`, `$` |
 | Move to the next or previous word | `w`, `b` |
 | Copy a line or selection without numbers | `y`, then confirm with `Y` |
+| Copy the path relative to the repository root | `Shift+Y`, the button before the file name or **Edit → Copy relative path** |
+| Cycle line numbers | `Shift+L` or **View → Line numbers** |
 | Find text | `/`, then `n` and `N` |
 | Go back or forward | `Ctrl+O` to go back, `Ctrl+I` or `Space →` to go forward |
 | Resize panes | Drag the divider or press `Ctrl+W`, then `<` or `>` |
 | Reset pane width | `Ctrl+W =` or `:layout reset` |
-| Open commands or help | `:`, `?` |
+| Open the command palette | `Ctrl+P` or `:palette` |
+| Open settings | `:settings` |
+| Open the command line or help | `:`, `?` |
 | Open the actions menu | **Actions** at the top right, right-click, `F10` or `;` |
-| Locate the commit that introduced a regression | **Actions → Find a regression · Bisect** or `4` |
-| Switch theme or toggle mouse capture | `:theme`, `:mouse` |
-| Remap a key in normal mode | `:map J j`, `:keys`, `:unmap J` |
+| Locate the commit that introduced a regression | **Actions → Find a regression · Bisect** |
+| Preview and choose a theme | `:themes` |
+| Toggle ForkRock Light and Dark for this repository | `:theme` |
+| Toggle mouse capture for this session | `:mouse` |
+| Remap or reset a normal-mode key for this repository | `:map J j`, `:unmap J` |
+| Show active key bindings | `:keys` |
 | Interrupt a task or dismiss a confirmation | `Esc` |
 | Quit in normal mode | `q` |
 
-When typing a multi-digit count, enter the second digit within 180 ms of the first. `Esc` cancels an incomplete sequence. In a text pane, `v` starts a line selection. Before copying, check the text and the external `clipboard` program in the confirmation dialog. In Bisect, `b` always means the bug reproduced.
+Press `Shift+L` to cycle through line number modes. The default is **Focus only**. ForkRock saves the choice for this repository.
+
+| Mode | Command | When numbers appear |
+|---|---|---|
+| Focus only | `:numbers focus` | While the code pane has focus |
+| Off | `:numbers off` | Never |
+| Always | `:numbers always` | Even while selecting files |
+
+When a list or text exceeds the pane height, a scrollbar appears on the right. Commit, file, branch and worktree lists each have their own scrollbar, as do long menus. Use the wheel over the pane, drag the thumb or click the track. Scrolling preserves the selection and keyboard focus even when the selected row moves out of view. Click a row or use the navigation keys to change the selection.
+
+To resize a pane, drag the divider next to the scrollbar. Both sides of a split diff scroll together. Line checkboxes remain available when numbers are hidden.
+
+In **Changes**, **Changed files** or a diff, press `Shift+Y` to send the full relative path directly to the configured `clipboard` program. ForkRock copies the new path for a rename and the original path for a deletion.
+
+When typing a multi-digit count, enter the second digit within 180 ms of the first. `Esc` cancels an incomplete sequence. In a text pane, `v` starts a line selection. When copying lines with `y`, check the text and the external `clipboard` program in the confirmation dialog. In Bisect, `b` always means the bug reproduced.
 
 Quote paths containing spaces, for example `:file 'src/a b.rs' HEAD`. Forward slashes are convenient on Windows. Use `:op compare` to compare worktrees and `:compare` to compare historical versions. `Esc` saves text in the commit editor and requests cancellation during a test run.
 

@@ -46,8 +46,8 @@ impl FileChoice {
 }
 // After "git rm --cached", Git reports both a staged deletion and a new
 // untracked file at the same path. Those are two distinct choices.
-type FileKey = (PathBuf, String);
-fn key(c: &Change) -> FileKey {
+pub(super) type FileKey = (PathBuf, String);
+pub(super) fn key(c: &Change) -> FileKey {
     (c.path.clone(), c.xy.clone())
 }
 type Basket = BTreeMap<FileKey, FileChoice>;
@@ -75,6 +75,7 @@ pub(super) struct Choices {
 
 #[derive(Default)]
 pub(super) struct Composer {
+    pub syntax: syntax::Cache,
     pub plan: Option<CommitPlan>,
     preparing: Option<Task<CommitPlan>>,
     pub problem: String,
@@ -83,35 +84,7 @@ pub(super) struct Composer {
     pub rows: Vec<(usize, std::ops::Range<usize>)>,
     pub review: String,
 }
-pub(super) fn icons_enabled() -> Result<bool> {
-    if let Ok(value) = std::env::var("FORKROCK_ICONS") {
-        return Ok(!matches!(value.as_str(), "plain" | "0" | "off"));
-    }
-    Ok(!forkrock::state_dir()?.join("plain-icons").try_exists()?)
-}
 impl App {
-    pub(super) fn set_icons(&mut self, option: &str) -> Result<()> {
-        let icons = match option {
-            "" => !self.icons,
-            "nerd" | "on" => true,
-            "plain" | "off" => false,
-            _ => bail!("Use :icons nerd or :icons plain"),
-        };
-        let path = forkrock::state_dir()?.join("plain-icons");
-        if icons && path.try_exists()? {
-            std::fs::remove_file(path)?;
-        } else if !icons && !path.try_exists()? {
-            std::fs::File::create_new(path)?;
-        }
-        self.icons = icons;
-        self.notice = if icons {
-            "Nerd Fonts · :icons plain for text"
-        } else {
-            "Text icons · :icons nerd to restore"
-        }
-        .into();
-        Ok(())
-    }
     pub(super) fn refresh_selection(&mut self) {
         let context = draft_key(&self.ws);
         let status = &self.ws.status;
@@ -264,7 +237,7 @@ impl App {
             } else {
                 c.staged() && !c.unstaged()
             };
-            return self.selected_action(if undo { "unstage" } else { "stage" });
+            return self.single_action(if undo { "unstage" } else { "stage" });
         }
         let basket = self
             .choices
@@ -282,9 +255,11 @@ impl App {
             self.place.layer != Layer::Total,
             "Choose Disk or Index with d"
         );
+        self.preview.view.require_source(&self.place)?;
         self.toggle_patch()
     }
     pub(super) fn patch_range(&self) -> Result<(usize, Option<(usize, usize)>)> {
+        self.preview.view.require_source(&self.place)?;
         let (start, end) = self.selection();
         let headers: Vec<_> = self
             .preview
@@ -296,7 +271,7 @@ impl App {
         let index = headers
             .iter()
             .rposition(|i| *i <= start)
-            .context("Select a hunk with ]c or click a changed line")?;
+            .context("Select a block with Ctrl+↓ or click a changed line")?;
         let lines = if self.place.anchor.is_some() {
             ensure!(
                 start > headers[index]

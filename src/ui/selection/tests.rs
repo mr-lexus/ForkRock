@@ -39,6 +39,84 @@ fn selected(app: &App) -> Vec<&str> {
 }
 
 #[test]
+fn narrow_changes_and_responsive_draft() -> Result<()> {
+    if !isolated_ui_test("ui::selection::tests::narrow_changes_and_responsive_draft")? {
+        return Ok(());
+    }
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    let (_temp, mut app) = fixture()?;
+    let text = screen(&mut app, 120, 32)?;
+    assert!(text.contains("Summary") && text.contains("Description (optional)"));
+    let field = app
+        .areas
+        .buttons
+        .iter()
+        .find(|(rect, action)| matches!(action, Action::Draft) && rect.height > 1)
+        .unwrap()
+        .0;
+    assert!(field.height >= 5);
+    let row = |y: u16| {
+        text.chars()
+            .skip(usize::from(y) * 120)
+            .take(120)
+            .collect::<String>()
+    };
+    assert!(row(field.y).contains("Summary"));
+    assert!(row(field.y + 1).contains("├───"));
+    assert!(row(field.y + 2).contains("Description"));
+    mouse(&mut app, Down(Left), field.x + 2, field.y + 2)?;
+    let e = app.editor.as_mut().unwrap();
+    assert_eq!(e.text, "\n\n");
+    e.insert("Описание");
+    e.cursor = 0;
+    e.insert(&"a".repeat(55));
+    let original = e.text.clone();
+    for (width, height) in [(120, 32), (80, 24), (160, 40)] {
+        let frame = screen(&mut app, width, height)?;
+        assert!(frame.contains("Описание") && frame.contains("├───"));
+        assert_eq!(app.editor.as_ref().unwrap().text, original);
+    }
+    // The top repository picker remains clickable over the compact editor.
+    screen(&mut app, 48, 16)?;
+    let repo = app
+        .areas
+        .buttons
+        .iter()
+        .find(|(_, action)| matches!(action, Action::Command(cmd) if cmd == "repos"))
+        .unwrap()
+        .0;
+    assert!(repo.width > 0);
+    mouse(&mut app, Down(Left), repo.x, repo.y)?;
+    assert!(app.editor.is_none());
+    assert_eq!(app.menu.take().unwrap().title, "Repositories");
+    assert_eq!(app.profile.draft[&app.draft_key], original);
+
+    screen(&mut app, 100, 26)?;
+    let x = app.areas.divider.unwrap();
+    let y = app.areas.list.y;
+    mouse(&mut app, Down(Left), x, y)?;
+    mouse(&mut app, Drag(Left), 0, y)?;
+    mouse(&mut app, Up(Left), 0, y)?;
+    assert_eq!(app.width(), 10);
+    assert_eq!(Profile::load(&app.ws.repo)?.widths["Changes"], 10);
+    for icons in [true, false] {
+        app.icons = icons;
+        let frame = screen(&mut app, 100, 26)?;
+        assert_eq!(app.areas.divider, Some(11));
+        assert!(frame.contains("Pick ▾"));
+        for width in 98..=135 {
+            screen(&mut app, width, 18)?;
+        }
+    }
+    app.resize_pane(-5)?;
+    assert_eq!(app.width(), 10);
+    assert_eq!(Tab::Worktrees.pane_width(0), 20);
+    assert_eq!(Tab::Changes.pane_width(100), 75);
+    Ok(())
+}
+
+#[test]
 fn click_and_drag_numbers_preserve_independent_patch_rows() -> Result<()> {
     if !isolated_ui_test(
         "ui::selection::tests::click_and_drag_numbers_preserve_independent_patch_rows",
@@ -49,7 +127,13 @@ fn click_and_drag_numbers_preserve_independent_patch_rows() -> Result<()> {
     use MouseEventKind::{Down, Drag, Up};
     let (temp, mut app) = fixture()?;
     let index = fs::read(temp.path().join(".git/index"))?;
+    let unfocused = screen(&mut app, 140, 28)?;
+    assert!(!unfocused.contains("1 -first"));
+    assert_eq!(app.areas.line_checks[0].0.width, 4);
+    // Clickable numbers in an unfocused patch require the Always setting.
+    app.command("numbers always")?;
     let view = screen(&mut app, 140, 28)?;
+    assert!(view.contains("1 -first"));
     assert!(view.contains("[x]"));
     let checks = &app.areas.line_checks;
     assert_eq!(checks.len(), 6);

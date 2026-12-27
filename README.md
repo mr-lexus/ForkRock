@@ -59,7 +59,10 @@ One side filters closed trails. The other sorts by distance. To keep both behavi
 
 | Keys | Action |
 |---|---|
-| `1` / `2` / `3` | Changes / History / Worktrees |
+| `1` / `2` / `3` / `4` / `5` | Changes / History / Branches / Worktrees / Stashes |
+| `Ctrl` + click / `Shift` + click / `Ctrl+A` | Highlight files / range / filtered list. Right-click for group actions. |
+| `Ctrl+↑/↓` or `Ctrl+K/J` | Previous / next change in a diff |
+| `Ctrl+←/→` or `Ctrl+H/L` | Focus the panel on the left / right |
 | `F2` / `F3` | Projects / quick branch switch |
 | `F4` / `F5` | Sync or Resolve / Fetch. In Resolve, `F5` reloads and discards unapplied choices. |
 | `F6` / `F7` | Branches / Compare |

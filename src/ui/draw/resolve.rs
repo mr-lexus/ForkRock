@@ -39,13 +39,15 @@ fn files(frame: &mut Frame, p: &Palette, s: &mut Resolver, area: Rect) {
         .borders(Borders::ALL)
         .border_style(style(p.muted));
     s.list = block.inner(area);
-    s.top = offset(s.selected, s.paths.len(), s.list.height as usize);
+    let top = s
+        .list_scroll
+        .position(s.selected, s.paths.len(), s.list.height as usize);
     frame.render_widget(block, area);
     for (n, path) in s
         .paths
         .iter()
         .enumerate()
-        .skip(s.top)
+        .skip(top)
         .take(s.list.height as usize)
     {
         let chosen = n == s.selected;
@@ -62,7 +64,7 @@ fn files(frame: &mut Frame, p: &Palette, s: &mut Resolver, area: Rect) {
             } else {
                 style(p.fg)
             }),
-            row(s.list, (n - s.top) as u16),
+            row(s.list, (n - top) as u16),
         );
     }
 }
@@ -107,20 +109,31 @@ fn contents(frame: &mut Frame, p: &Palette, s: &Resolver, area: Rect) {
             .take(inner.height as usize)
             .enumerate()
         {
+            let marker = line.starts_with("<<<<<<<")
+                || line.starts_with(">>>>>>>")
+                || line.starts_with("|||||||")
+                || line == "=======";
             let fg = if s.view == View::Index && line.starts_with('+') {
                 p.good
-            } else if s.view == View::Index && line.starts_with('-')
-                || line.starts_with("<<<<<<<")
-                || line.starts_with(">>>>>>>")
-            {
+            } else if s.view == View::Index && line.starts_with('-') || marker {
                 p.bad
             } else {
                 p.fg
             };
             frame.render_widget(
-                Paragraph::new(marks.line(start + s.scroll + i, line, usize::from(paired), p))
-                    .scroll((0, s.horizontal))
-                    .style(style(fg)),
+                Paragraph::new(marks.paint(
+                    start + s.scroll + i,
+                    line,
+                    usize::from(paired),
+                    p,
+                    if marker {
+                        &[]
+                    } else {
+                        s.syntax.colors.runs(start + s.scroll + i, false)
+                    },
+                ))
+                .scroll((0, s.horizontal))
+                .style(style(fg).bg(marks.tint(s.scroll + i, p).unwrap_or(p.bg))),
                 row(inner, i as u16),
             );
         }
@@ -171,6 +184,14 @@ impl App {
         if wide && !s.paths.is_empty() {
             let width = (area.width / 4).clamp(23, 43);
             files(frame, p, s, Rect::new(0, body.y, width, body.height));
+            self.areas.scrollbar(
+                frame,
+                p,
+                ScrollPane::Conflicts,
+                s.list,
+                s.list_scroll.top,
+                s.paths.len(),
+            );
             body.x += width;
             body.width -= width;
         }
@@ -222,7 +243,33 @@ impl App {
             format!("Review the entire {op} result before continuing")
         };
         frame.render_widget(Paragraph::new(path).style(bold(p.fg)), row(area, 1));
+        s.syntax.prepare(p.theme, || {
+            if s.view == View::Index {
+                syntax::Input::lines(
+                    &self.ws.repo.root,
+                    &syntax::Source::Patch,
+                    &s.columns.first()?.1,
+                )
+            } else {
+                syntax::Input::conflict(&self.ws.repo.root, s.file.as_ref()?.path(), &s.columns)
+            }
+        });
+        let detail = Rect::new(body.x + 1, body.y + 1, body.width - 2, body.height - 2);
+        let lines = s.line_count();
+        s.scroll = s
+            .scroll
+            .min(lines.saturating_sub(usize::from(detail.height)));
         contents(frame, p, s, body);
+        if s.issue.is_empty() {
+            self.areas.scrollbar(
+                frame,
+                p,
+                ScrollPane::ConflictPreview,
+                detail,
+                s.scroll,
+                lines,
+            );
+        }
         let y = area.height - 4;
         if s.file.is_some() {
             if have_blocks {
@@ -326,13 +373,15 @@ impl App {
             );
         }
         if self.notice.is_empty() {
+            let keys = if wide {
+                "PgUp/PgDn scroll   ← → pan   F5 discard choices & reload"
+            } else {
+                "PgUp/Dn   ← →"
+            };
+            self.areas
+                .shortcuts(Rect::new(19, y + 3, area.width - 19, 1), keys);
             frame.render_widget(
-                Paragraph::new(if wide {
-                    "PgUp/PgDn scroll   ← → pan   F5 discard choices & reload"
-                } else {
-                    "PgUp/Dn   ← →"
-                })
-                .style(style(p.muted)),
+                Paragraph::new(keys).style(style(p.muted)),
                 Rect::new(19, y + 3, area.width - 19, 1),
             );
         } else {

@@ -78,6 +78,167 @@ fn initial(root: &Path) {
 }
 
 #[test]
+fn pick_range_into_another_branch_without_switching() {
+    isolated("pick_range_into_another_branch_without_switching", |r| {
+        initial(r);
+        let repo = forkrock::repository::Repo::discover(r).unwrap();
+        let base = git(r, &["rev-parse", "HEAD"]);
+        git(r, &["branch", "release/fix", &base]);
+        let mut commits = vec![];
+        for value in ["first", "second"] {
+            write(r, "one", value);
+            git(r, &["commit", "-qam", value]);
+            commits.push(git(r, &["rev-parse", "HEAD"]));
+        }
+        write(r, "two", "staged work");
+        git(r, &["add", "two"]);
+        write(r, "two", "local work");
+        let index = fs::read(r.join(".git/index")).unwrap();
+        let preview = forkrock::history::preview_pick(
+            &repo,
+            "release/fix",
+            &base,
+            &commits,
+            1,
+            &false.into(),
+        )
+        .unwrap();
+        assert!(!preview.conflict && preview.patch.contains("+second"));
+        assert_eq!(repo.worktrees().unwrap().len(), 1);
+        assert_eq!(git(r, &["rev-parse", "release/fix"]), base);
+        forkrock::ops::apply_pick(&preview).unwrap();
+        assert_eq!(
+            git(r, &["log", "-2", "--format=%s", "release/fix"]),
+            "second\nfirst"
+        );
+        assert_eq!(git(r, &["show", "release/fix:one"]), "second");
+        assert_eq!(git(r, &["branch", "--show-current"]), "main");
+        assert_eq!(git(r, &["rev-parse", "HEAD"]), commits[1]);
+        assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+        assert_eq!(fs::read_to_string(r.join("two")).unwrap(), "local work");
+        assert_eq!(repo.worktrees().unwrap().len(), 1);
+        assert!(forkrock::ops::apply_pick(&preview).is_err());
+    });
+}
+
+#[test]
+fn pick_into_existing_worktree_rechecks_the_destination() {
+    isolated(
+        "pick_into_existing_worktree_rechecks_the_destination",
+        |r| {
+            initial(r);
+            git(r, &["worktree", "add", "-b", "stable", "../peer", "HEAD"]);
+            let peer = r.join("../peer");
+            let base = git(r, &["rev-parse", "stable"]);
+            write(r, "one", "new\n");
+            git(r, &["commit", "-qam", "pick me"]);
+            let oid = git(r, &["rev-parse", "HEAD"]);
+            let repo = forkrock::repository::Repo::discover(r).unwrap();
+            let preview = || {
+                forkrock::history::preview_pick(
+                    &repo,
+                    "stable",
+                    &base,
+                    std::slice::from_ref(&oid),
+                    1,
+                    &false.into(),
+                )
+            };
+            let plan = preview().unwrap();
+            write(&peer, "two", "other work\n");
+            assert!(preview().is_err());
+            assert!(forkrock::ops::apply_pick(&plan).is_err());
+            assert_eq!(git(r, &["rev-parse", "stable"]), base);
+            assert_eq!(
+                fs::read_to_string(peer.join("two")).unwrap(),
+                "other work\n"
+            );
+            write(&peer, "two", "old\n");
+            forkrock::ops::apply_pick(&preview().unwrap()).unwrap();
+            assert_eq!(fs::read_to_string(peer.join("one")).unwrap(), "new\n");
+            assert_eq!(repo.worktrees().unwrap().len(), 2);
+            assert_eq!(git(r, &["rev-parse", "HEAD"]), oid);
+        },
+    );
+}
+
+#[test]
+fn pick_merge_uses_selected_parent_and_checks_for_a_moved_tip() {
+    isolated(
+        "pick_merge_uses_selected_parent_and_checks_for_a_moved_tip",
+        |r| {
+            initial(r);
+            git(r, &["branch", "release"]);
+            git(r, &["switch", "-qc", "feature"]);
+            write(r, "one", "from feature\n");
+            git(r, &["commit", "-qam", "feature"]);
+            git(r, &["switch", "-q", "main"]);
+            write(r, "two", "from main\n");
+            git(r, &["commit", "-qam", "main"]);
+            git(r, &["merge", "--no-ff", "-qm", "merge", "feature"]);
+            let repo = forkrock::repository::Repo::discover(r).unwrap();
+            let oid = git(r, &["rev-parse", "HEAD"]);
+            let base = git(r, &["rev-parse", "release"]);
+            let plan = forkrock::history::preview_pick(
+                &repo,
+                "release",
+                &base,
+                std::slice::from_ref(&oid),
+                2,
+                &false.into(),
+            )
+            .unwrap();
+            assert!(plan.patch.contains("+from main") && !plan.patch.contains("+from feature"));
+            git(r, &["update-ref", "refs/heads/release", "feature", &base]);
+            assert!(forkrock::ops::apply_pick(&plan).is_err());
+            let tip = git(r, &["rev-parse", "feature"]);
+            assert_eq!(git(r, &["rev-parse", "release"]), tip);
+            assert_eq!(repo.worktrees().unwrap().len(), 1);
+            let plan =
+                forkrock::history::preview_pick(&repo, "release", &tip, &[oid], 2, &false.into())
+                    .unwrap();
+            forkrock::ops::apply_pick(&plan).unwrap();
+            assert_eq!(git(r, &["show", "release:two"]), "from main");
+            assert_eq!(git(r, &["rev-parse", "release^"]), tip);
+        },
+    );
+}
+
+#[test]
+fn pick_conflict_preview_and_recovery() {
+    isolated("pick_conflict_preview_and_recovery", |r| {
+        initial(r);
+        git(r, &["branch", "source"]);
+        write(r, "one", "destination\n");
+        git(r, &["commit", "-qam", "destination"]);
+        let tip = git(r, &["rev-parse", "HEAD"]);
+        git(r, &["switch", "source"]);
+        write(r, "one", "incoming\n");
+        git(r, &["commit", "-qam", "incoming"]);
+        let oid = git(r, &["rev-parse", "HEAD"]);
+        let repo = forkrock::repository::Repo::discover(r).unwrap();
+        let plan =
+            forkrock::history::preview_pick(&repo, "main", &tip, &[oid], 1, &false.into()).unwrap();
+        assert!(plan.conflict && plan.summary.contains("! one"));
+        assert!(plan.patch.contains("<<<<<<<") && plan.patch.contains("incoming"));
+        assert_eq!(repo.worktrees().unwrap().len(), 1);
+        assert!(forkrock::ops::apply_pick(&plan).is_err());
+        let target = repo
+            .worktrees()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.branch == "main")
+            .unwrap();
+        assert!(target.path.join("one").is_file());
+        assert!(git(&target.path, &["status", "--short"]).contains("UU one"));
+        assert_eq!(git(r, &["branch", "--show-current"]), "source");
+        assert!(git(r, &["status", "--short"]).is_empty());
+        git(&target.path, &["cherry-pick", "--abort"]);
+        assert_eq!(git(r, &["rev-parse", "main"]), tip);
+    });
+}
+
+#[test]
 fn discard_all_backups_preserve_index_disk_and_neighbour() {
     isolated(
         "discard_all_backups_preserve_index_disk_and_neighbour",
@@ -715,5 +876,307 @@ fn abort_keeps_external_staging_in_snapshot() {
             .unwrap();
         assert_eq!(fs::read_to_string(blob).unwrap(), "precious\n");
         assert_eq!(git(r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    });
+}
+
+#[test]
+fn discard_selected_is_scoped_and_recoverable() {
+    isolated("discard_selected_is_scoped_and_recoverable", |r| {
+        use forkrock::ops::prepare_discard_selected;
+        initial(r);
+        write(r, "one", "first index\n");
+        write(r, "two", "other index\n");
+        git(r, &["add", "one", "two"]);
+        git(r, &["mv", "side", "new side"]);
+        write(r, "one", "first disk\n");
+        write(r, "two", "other disk\n");
+        write(r, "new [x]", "loose\n");
+        write(r, "new x", "preserve\n");
+        let files = args(&["one", "new [x]", "side", "new side"]);
+        let a = prepare_discard_selected(r, &files).unwrap().args;
+        let msg = preview(r, &a).unwrap();
+        assert!(msg.contains("Remove untracked") && !msg.contains("\"two\""));
+        write(r, "new [x]", "different\n");
+        assert!(execute(r, &a).is_err());
+        assert_eq!(git(r, &["show", ":one"]), "first index");
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"first disk\n");
+        let a = prepare_discard_selected(r, &files).unwrap().args;
+        let report = execute(r, &a).unwrap();
+        for path in ["side", "one"] {
+            assert_eq!(fs::read(r.join(path)).unwrap(), b"old\n");
+        }
+        assert!(!r.join("new side").exists() && !r.join("new [x]").exists());
+        assert_eq!(git(r, &["show", ":two"]), "other index");
+        assert_eq!(fs::read(r.join("two")).unwrap(), b"other disk\n");
+        assert_eq!(fs::read(r.join("new x")).unwrap(), b"preserve\n");
+        let id = report
+            .lines()
+            .find_map(|s| s.strip_prefix("Recovery copy "))
+            .unwrap();
+        op(r, &["extract", id, "../extracted"]);
+        let backups = fs::read_dir(r.join("../extracted"))
+            .unwrap()
+            .map(|f| fs::read(f.unwrap().path()).unwrap())
+            .collect::<Vec<_>>();
+        for bytes in [b"first disk\n".as_slice(), b"first index\n", b"different\n"] {
+            assert!(backups.iter().any(|b| b == bytes));
+        }
+        git(r, &["rm", "--cached", "one"]);
+        assert!(prepare_discard_selected(r, &args(&["one"])).is_err());
+        assert!(prepare_discard_selected(r, &[]).is_err());
+        assert!(execute(r, &args(&["discard-selected", "tracked", "dummy", "one"])).is_err());
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"old\n");
+    });
+}
+
+#[test]
+fn discard_selected_before_first_commit_preserves_siblings() {
+    isolated(
+        "discard_selected_before_first_commit_preserves_siblings",
+        |r| {
+            write(r, "one", "staged");
+            write(r, "two", "keep");
+            git(r, &["add", "."]);
+            write(r, "one", "disk");
+            let a = forkrock::ops::prepare_discard_selected(r, &args(&["one"]))
+                .unwrap()
+                .args;
+            execute(r, &a).unwrap();
+            assert!(!r.join("one").exists());
+            assert_eq!(git(r, &["ls-files"]), "two");
+            assert_eq!(git(r, &["show", ":two"]), "keep");
+        },
+    );
+}
+
+#[test]
+fn stash_selected_excludes_unrelated_staged_changes() {
+    isolated("stash_selected_excludes_unrelated_staged_changes", |r| {
+        initial(r);
+        write(r, "one", "selected index\n");
+        write(r, "two", "other index\n");
+        git(r, &["add", "one", "two"]);
+        write(r, "one", "selected disk\n");
+        write(r, "two", "other disk\n");
+        write(r, "new [x]", "loose\n");
+        write(r, "new x", "preserve\n");
+        let plan = forkrock::ops::prepare_discard_selected(r, &args(&["one", "new [x]"])).unwrap();
+        let mut a = args(&["stash-selected", "my work"]);
+        a.extend_from_slice(&plan.args[1..]);
+        assert!(preview(r, &a).unwrap().contains("my work"));
+        execute(r, &a).unwrap();
+        assert_eq!(git(r, &["show", "stash:one"]), "selected disk");
+        assert_eq!(git(r, &["show", "stash^2:one"]), "selected index");
+        assert_eq!(git(r, &["show", "stash^3:new [x]"]), "loose");
+        assert_eq!(git(r, &["show", "stash:two"]), "old");
+        assert_eq!(git(r, &["show", "stash^2:two"]), "old");
+        assert_eq!(git(r, &["show", ":two"]), "other index");
+        assert_eq!(fs::read(r.join("two")).unwrap(), b"other disk\n");
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"old\n");
+        assert!(!r.join("new [x]").exists());
+        assert_eq!(fs::read(r.join("new x")).unwrap(), b"preserve\n");
+        let oid = git(r, &["rev-parse", "stash"]);
+        // Git refuses --index over a different path with both staged and
+        // unstaged edits. Verify both modes, using a clean peer for --index.
+        git(r, &["worktree", "add", "--detach", "../peer", "HEAD"]);
+        let peer = r.join("../peer");
+        op(&peer, &["stash-apply", &oid, "index"]);
+        assert_eq!(git(&peer, &["show", ":one"]), "selected index");
+        assert_eq!(fs::read(peer.join("one")).unwrap(), b"selected disk\n");
+        assert_eq!(fs::read(peer.join("new [x]")).unwrap(), b"loose\n");
+        op(r, &["stash-apply", &oid]);
+        assert_eq!(git(r, &["show", ":two"]), "other index");
+        assert_eq!(fs::read(r.join("two")).unwrap(), b"other disk\n");
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"selected disk\n");
+        assert_eq!(fs::read(r.join("new [x]")).unwrap(), b"loose\n");
+    });
+}
+
+#[test]
+fn ignore_rules_preserve_format_and_local_scope() {
+    isolated("ignore_rules_preserve_format_and_local_scope", |r| {
+        use forkrock::ops::ignore::{Scope, literal, rules};
+        initial(r);
+        git(r, &["worktree", "add", "--detach", "../peer", "HEAD"]);
+        let peer = r.join("../peer");
+        let index = fs::read(r.join(".git/index")).unwrap();
+        let original = "# keep\r\n*.bak\r\n!important.bak\r\n";
+        write(r, ".gitignore", original);
+        let before = rules(r, Scope::Project).unwrap();
+        assert_eq!(before.rows[0], (2, "*.bak".into()));
+        let edit = args(&[
+            "ignore-rules",
+            ".gitignore",
+            &before.stamp,
+            "edit",
+            "2",
+            "*.tmp",
+        ]);
+        assert!(preview(r, &edit).unwrap().contains("- *.bak"));
+        execute(r, &edit).unwrap();
+        assert!(execute(r, &edit).is_err());
+        assert_eq!(
+            fs::read_to_string(r.join(".gitignore")).unwrap(),
+            "# keep\r\n*.tmp\r\n!important.bak\r\n"
+        );
+        let state = rules(r, Scope::Project).unwrap();
+        op(
+            r,
+            &["ignore-rules", ".gitignore", &state.stamp, "remove", "2"],
+        );
+        let file = "log [v].txt";
+        let local = rules(&peer, Scope::Local).unwrap();
+        op(
+            &peer,
+            &[
+                "ignore-rules",
+                "info/exclude",
+                &local.stamp,
+                "add",
+                &literal(file).unwrap(),
+                "/cache/",
+            ],
+        );
+        assert_eq!(
+            fs::read_to_string(r.join(".gitignore")).unwrap(),
+            "# keep\r\n!important.bak\r\n"
+        );
+        for root in [r, &peer] {
+            assert!(git(root, &["check-ignore", "-v", file]).contains("exclude"));
+            assert!(git(root, &["check-ignore", "-v", "cache/a"]).contains("exclude"));
+            assert!(
+                git(root, &["ls-files", "--others", "--exclude-standard"])
+                    .lines()
+                    .all(|l| l != file)
+            );
+        }
+        assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+        let bad = args(&[
+            "ignore-rules",
+            "info/exclude",
+            &rules(r, Scope::Local).unwrap().stamp,
+            "add",
+            "one\n!two",
+        ]);
+        assert!(execute(r, &bad).is_err());
+        assert!(!peer.join(".gitignore").exists());
+    });
+}
+
+#[test]
+fn stop_tracking_keeps_file_and_refuses_unsafe_index() {
+    isolated("stop_tracking_keeps_file_and_refuses_unsafe_index", |r| {
+        use forkrock::ops::ignore::stop_args;
+        initial(r);
+        write(r, "one", "staged\n");
+        write(r, "two", "other index\n");
+        git(r, &["add", "one", "two"]);
+        write(r, "one", "different\n");
+        let a = stop_args(r, "one").unwrap();
+        assert!(preview(r, &a).unwrap().contains("affects everyone"));
+        assert!(execute(r, &a).is_err());
+        assert!(!r.join(".gitignore").exists());
+        assert_eq!(git(r, &["show", ":one"]), "staged");
+        write(r, "one", "staged\n");
+        assert!(execute(r, &a).is_err());
+        let a = stop_args(r, "one").unwrap();
+        write(r, ".git/index.lock", "busy");
+        assert!(execute(r, &a).is_err());
+        assert!(!r.join(".gitignore").exists());
+        fs::remove_file(r.join(".git/index.lock")).unwrap();
+        execute(r, &a).unwrap();
+        assert_eq!(fs::read(r.join("one")).unwrap(), b"staged\n");
+        assert_eq!(git(r, &["ls-files", "one"]), "");
+        assert_eq!(git(r, &["show", ":two"]), "other index");
+        assert!(git(r, &["check-ignore", "-v", "one"]).contains(".gitignore"));
+        assert_eq!(
+            git(r, &["diff", "--cached", "--name-status", "--", "one"]),
+            "D\tone"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn ignore_refuses_symlinked_rules() {
+    isolated("ignore_refuses_symlinked_rules", |r| {
+        use forkrock::ops::ignore::{Scope, rules};
+        write(r, "other", "private");
+        std::os::unix::fs::symlink("other", r.join(".gitignore")).unwrap();
+        assert!(rules(r, Scope::Project).is_err());
+        assert_eq!(fs::read(r.join("other")).unwrap(), b"private");
+    });
+}
+
+#[test]
+fn stash_pop_conflict_keeps_entry_and_branch_restores_original_base() {
+    isolated(
+        "stash_pop_conflict_keeps_entry_and_branch_restores_original_base",
+        |r| {
+            initial(r);
+            let base = git(r, &["rev-parse", "HEAD"]);
+            write(r, "one", "from stash\n");
+            op(r, &["stash-push", "message=saved work"]);
+            let oid = git(r, &["rev-parse", "stash"]);
+            write(r, "one", "committed change\n");
+            git(r, &["commit", "-qam", "overlap"]);
+            denied(r, &["stash-pop", &oid]);
+            assert!(!git(r, &["ls-files", "-u", "--", "one"]).is_empty());
+            assert_eq!(git(r, &["rev-parse", "stash"]), oid);
+            let peer = r.parent().unwrap().join("peer");
+            git(
+                r,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    peer.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+            op(&peer, &["stash-branch", "recovered", &oid]);
+            assert_eq!(git(&peer, &["branch", "--show-current"]), "recovered");
+            assert_eq!(git(&peer, &["rev-parse", "HEAD"]), base);
+            assert_eq!(fs::read(peer.join("one")).unwrap(), b"from stash\n");
+            assert_eq!(git(&peer, &["rev-parse", "stash"]), oid);
+            op(&peer, &["stash-drop", &oid]);
+            assert_eq!(git(r, &["stash", "list"]), "");
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_tracking_reverts_rules_if_index_install_fails() {
+    use std::os::windows::fs::OpenOptionsExt;
+    isolated("stop_tracking_reverts_rules_if_index_install_fails", |r| {
+        initial(r);
+        let path = r.join(".git/index");
+        let before = fs::read(&path).unwrap();
+        // Keep the index readable, but deny replacement after the rules are written.
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        for old in [None, Some("# Existing\r\nkeep\r\n")] {
+            if let Some(text) = old {
+                write(r, ".gitignore", text);
+            }
+            let a = forkrock::ops::ignore::stop_args(r, "one").unwrap();
+            let err = execute(r, &a).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("Cannot install Git index"),
+                "{err:#}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(
+                fs::read_to_string(r.join(".gitignore")).ok().as_deref(),
+                old
+            );
+            assert_eq!(fs::read(r.join("one")).unwrap(), b"old\n");
+            assert!(!r.join(".git/index.lock").exists());
+        }
+        drop(guard);
     });
 }

@@ -42,7 +42,7 @@ fn bright(line: &Line) -> String {
 fn changed(patch: &str) -> Vec<String> {
     let lines = patch.lines().map(str::to_owned).collect::<Vec<_>>();
     let marks = Highlights::lines(&lines, 0..lines.len());
-    let palette = Palette::new(false);
+    let palette = Palette::new(Theme::default());
     lines
         .iter()
         .enumerate()
@@ -117,7 +117,7 @@ fn compares_whole_replacements_even_when_only_one_line_is_visible() {
     ]
     .map(str::to_owned);
     let marks = Highlights::lines(&lines, 4..5);
-    let p = Palette::new(true);
+    let p = Palette::new(Theme::ForkRockLight);
     assert_eq!(bright(&marks.line(4, &lines[4], 0, &p)), "old");
     assert_eq!(bright(&marks.line(6, &lines[6][1..], 1, &p)), "new");
     assert_eq!(marks.0.keys().copied().collect::<Vec<_>>(), [3, 4, 6]);
@@ -138,7 +138,7 @@ fn wrapped_review_uses_original_offsets_including_wide_characters_and_tabs() {
             start,
             &text[range.clone()],
             range.start - start,
-            &Palette::new(true),
+            &Palette::new(Theme::ForkRockLight),
         );
         assert_eq!(line.to_string(), text[range].replace('\t', "    "));
         assert!(line.width() <= 11);
@@ -147,7 +147,7 @@ fn wrapped_review_uses_original_offsets_including_wide_characters_and_tabs() {
     assert_eq!(ids, "1946a7c42b9031");
     let pair = Highlights::pair(&["火 1946a7c".into()], &["火 42b9031".into()]);
     assert_eq!(
-        bright(&pair.line(0, "火 1946a7c", 1, &Palette::new(false))),
+        bright(&pair.line(0, "火 1946a7c", 1, &Palette::new(Theme::default()))),
         "1946a7c"
     );
 }
@@ -168,6 +168,25 @@ fn skips_large_replacements_and_does_not_cross_hunks_or_context() {
 }
 
 #[test]
+fn split_replacement_tints_only_visible_cells_across_a_large_source_gap() {
+    let n = 10_000;
+    let mut lines = vec![format!("@@ -1,{n} +1,{n} @@")];
+    lines.extend(std::iter::repeat_n("-old".to_owned(), n));
+    lines.extend(std::iter::repeat_n("+new".to_owned(), n));
+    let layout = split::Layout::new(&lines);
+    let start = n / 2;
+    let height = 30;
+    let pairs = (start..start + height).map(|i| layout.pair(i));
+    let marks = Highlights::viewport(&lines, start..start + n + height, height, pairs);
+    let palette = Palette::new(Theme::default());
+    assert_eq!(marks.1.len(), 2 * height);
+    assert!(marks.0.is_empty());
+    assert_eq!(marks.tint(start, &palette), Some(palette.removed));
+    assert_eq!(marks.tint(start + height, &palette), None);
+    assert_eq!(marks.tint(start + n, &palette), Some(palette.added));
+}
+
+#[test]
 fn identifiers_in_both_panes_and_action_review() -> Result<()> {
     if !crate::ui::tests::isolated_ui_test(
         "ui::draw::diff::tests::identifiers_in_both_panes_and_action_review",
@@ -177,21 +196,47 @@ fn identifiers_in_both_panes_and_action_review() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     forkrock::repository::output(tmp.path(), &["init", "--template=", "-b", "local"])?;
     let mut app = App::open(Workspace::open(Repo::discover(tmp.path())?)?)?;
-    let patch = "@@ -1 +1 @@\n-revision = '1946a7c';\n+revision = '42b9031';";
+    let patch = "--- a/demo.js\n+++ b/demo.js\n@@ -1 +1 @@\n-const revision = '1946a7c';\n+const revision = '42b9031';";
     app.page("Patch", patch);
     let mut term = Terminal::new(TestBackend::new(120, 26))?;
     for light in [false, true] {
         app.profile.light = light;
-        let p = Palette::new(light);
+        let p = Palette::new(Theme::legacy(light));
         for mode in ["unified", "split", "confirmation"] {
             app.place.split = mode == "split";
             app.confirm = (mode == "confirmation").then(|| Confirmation {
+                project: None,
+                syntax: Default::default(),
                 args: vec!["stage-hunk".into()],
                 message: format!("Review\n{patch}"),
                 preview: patch.into(),
                 scroll: 0,
             });
             term.draw(|frame| app.draw(frame))?;
+            let cache = if let Some(review) = &mut app.confirm {
+                &mut review.syntax
+            } else {
+                &mut app.preview.syntax
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while cache.colors.is_empty() {
+                assert!(Instant::now() < deadline, "syntax timeout in {mode}");
+                cache.poll();
+                thread::sleep(Duration::from_millis(5));
+            }
+            term.draw(|frame| app.draw(frame))?;
+            for tint in [p.added, p.removed] {
+                let cells = &term.backend().buffer().content;
+                let keyword = cells
+                    .iter()
+                    .find(|c| c.bg == tint && c.symbol() == "c")
+                    .unwrap();
+                let name = cells
+                    .iter()
+                    .find(|c| c.bg == tint && c.symbol() == "v")
+                    .unwrap();
+                assert_ne!(keyword.fg, name.fg, "{mode}");
+            }
             for (bg, expected) in [(p.bad, "1946a7c"), (p.good, "42b9031")] {
                 let highlighted: String = term
                     .backend()
@@ -207,4 +252,23 @@ fn identifiers_in_both_panes_and_action_review() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn inline_changes_override_syntax_across_wrapped_utf8_and_tabs() {
+    let text = "@@ -1 +1 @@\n-\t火 \"старый\"\n+\t火 \"новый\"";
+    let start = text.find("+\t").unwrap();
+    let marks = Highlights::text(text, start..start + 1);
+    let p = Palette::new(Theme::default());
+    let code = &text[start + 1..];
+    let runs = [(0..code.len(), Color::Blue)];
+    let mut changed = String::new();
+    for (id, range) in wrap_rows(text, 6).into_iter().filter(|(i, _)| *i == start) {
+        let line = marks.paint(id, &text[range.clone()], range.start - id, &p, &runs);
+        assert_eq!(line.to_string(), text[range].replace('\t', "    "));
+        changed.push_str(&bright(&line));
+    }
+    assert_eq!(changed, "новый");
+    assert_eq!(marks.tint(start, &p), Some(p.added));
+    assert_eq!(marks.tint(0, &p), None);
 }

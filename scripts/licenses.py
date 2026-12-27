@@ -8,6 +8,7 @@ import re
 import subprocess
 import tarfile
 import tomllib
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "THIRD_PARTY_NOTICES.md"
@@ -87,6 +88,37 @@ def normalize(raw):
     return "\n".join(line.rstrip() for line in lines).strip("\n")
 
 
+def two_face_notices(raw):
+    # two_face::acknowledgement::listing stores two zlib-compressed bincode
+    # vectors (syntaxes, themes). Each record is a u32 enum and two strings.
+    stream = zlib.decompressobj()
+    data = io.BytesIO(stream.decompress(raw, 2**20))
+    require(stream.eof and not stream.unused_data, "Invalid two-face archive")
+
+    def read(size):
+        require(size <= 2**20, "Oversized two-face field")
+        value = data.read(size)
+        require(len(value) == size, "Incomplete two-face archive")
+        return value
+
+    def number():
+        return int.from_bytes(read(8), "little")
+
+    entries = []
+    for group in ("Syntaxes", "Themes"):
+        entries.append(group)
+        count = number()
+        require(count > 0, f"Missing two-face {group}")
+        for _ in range(count):
+            read(4)
+            body = normalize(read(number()))
+            path = normalize(read(number()))
+            require(body.strip() and path.strip(), "Empty two-face notice")
+            entries.extend([path, body])
+    require(not data.read(1), "Unexpected two-face data")
+    return "\n\n".join(entries)
+
+
 def documents(package, checksum, crate):
     # Read the checksum-verified archive without extraction. This avoids
     # collecting local files from the build directory or following symlinks.
@@ -107,7 +139,11 @@ def documents(package, checksum, crate):
             require(item.isfile() and item.size <= 2**20 and name not in files
                     and item.name == crate + "/" + name and ".." not in name.split("/")
                     and re.fullmatch(r"[a-zA-Z0-9_./-]+", name), f"{crate}: invalid entry")
-            body = normalize(archive.extractfile(item).read())
+            raw_file = archive.extractfile(item).read()
+            if package["name"] == "two-face" and name == "generated/acknowledgements_full.bin":
+                body = two_face_notices(raw_file)
+            else:
+                body = normalize(raw_file)
             require(body.strip() and "\0" not in body, f"{crate}: empty or binary {name}")
             files[name] = body
     require(required <= files.keys(), f"{crate}: missing declared license or source")
@@ -117,7 +153,7 @@ def documents(package, checksum, crate):
 def validate(crate, license_id, files, declared=None):
     # Check for recognisable text for each required clause in the current
     # lockfile. Unsupported compound expressions must be reviewed manually.
-    clauses = license_id.replace("/", " OR ").split(" AND ")
+    clauses = re.sub(r"\s*/\s*", " OR ", license_id).split(" AND ")
     if crate in SHARED_APACHE:
         require(len(clauses) == 1 and "Apache-2.0" in clauses[0].split(" OR "),
                 f"{crate}: shared license no longer applicable")

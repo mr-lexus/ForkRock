@@ -7,7 +7,7 @@ A review records a decision or a comment against a specific version of a change.
 ## Mark a file, hunk or line range as reviewed
 
 1. Open **1 Changes**. Press `d` to cycle through the three views. **Disk** compares the working files with the index. **Index** compares the index with `HEAD`. **Total** compares the working files with `HEAD`.
-2. Keep the file list focused to review the entire patch. To review a hunk, press `Tab` to focus the diff and move with `]c` or `[c`. To review individual lines, press `v` and move within one hunk. In split view the selection still refers to lines in the unified patch.
+2. Keep the file list focused to review the entire patch. To review a hunk, press `Tab` to focus the diff and move with `Ctrl+↓` or `Ctrl+↑`. To review individual lines, press `v` and move within one hunk. In split view the selection still refers to lines in the unified patch.
 3. Press `r` or enter `:review TEXT`. ForkRock records the selected text and the current `HEAD` of this worktree. For an untracked file you can select lines below the header in the right pane.
 
 ![Changes shows the Disk patch for src/routes.rs with the r reviewed shortcut at the bottom](../screenshots/changes.png)

@@ -50,7 +50,12 @@ impl Input {
                         if (k.key_down || k.virtual_key_code == 0x12) && k.u_char != 0 =>
                     {
                         for _ in 0..k.repeat_count.max(1) {
-                            self.decoder.feed(k.u_char)?;
+                            let unit = match (k.virtual_key_code, k.u_char) {
+                                (0x08, 8) => 127, // VK_BACK
+                                (0x0d, 10) => 13, // VK_RETURN
+                                _ => k.u_char,
+                            };
+                            self.decoder.feed(unit)?;
                         }
                     }
                     InputRecord::WindowBufferSizeEvent(w) => {
@@ -147,9 +152,9 @@ impl Decoder {
             }
         } else {
             let event = match ch {
-                '\r' | '\n' => key(KeyCode::Enter),
+                '\r' => key(KeyCode::Enter),
                 '\t' => key(KeyCode::Tab),
-                '\x08' | '\x7f' => key(KeyCode::Backspace),
+                '\x7f' => key(KeyCode::Backspace),
                 '\x01'..='\x1a' => Event::Key(KeyEvent::new(
                     KeyCode::Char((b'a' + ch as u8 - 1) as char),
                     KeyModifiers::CONTROL,
@@ -189,6 +194,20 @@ fn sequence(s: &str) -> Option<Event> {
         "[20~" => key(F(9)),
         "[21~" => key(F(10)),
         "[Z" => key(BackTab),
+        "[1;5A" | "[1;5B" | "[1;5C" | "[1;5D" | "[1;2A" | "[1;2B" => {
+            let code = match s.as_bytes()[4] {
+                b'A' => Up,
+                b'B' => Down,
+                b'C' => Right,
+                _ => Left,
+            };
+            let modifiers = if s.as_bytes()[3] == b'5' {
+                KeyModifiers::CONTROL
+            } else {
+                KeyModifiers::SHIFT
+            };
+            Event::Key(KeyEvent::new(code, modifiers))
+        }
         _ => return sgr_mouse(s),
     })
 }
@@ -200,32 +219,90 @@ fn sgr_mouse(s: &str) -> Option<Event> {
     let code = values.next()??;
     let column = values.next()??.checked_sub(1)?;
     let row = values.next()??.checked_sub(1)?;
-    let button = match code & 3 {
-        0 => MouseButton::Left,
-        1 => MouseButton::Middle,
-        2 => MouseButton::Right,
-        _ => return None,
-    };
     let kind = if code & 64 != 0 {
-        if code & 1 == 0 { ScrollUp } else { ScrollDown }
-    } else if s.ends_with('m') {
-        Up(button)
-    } else if code & 32 != 0 {
-        Drag(button)
+        [ScrollUp, ScrollDown, ScrollLeft, ScrollRight][usize::from(code & 3)]
     } else {
-        Down(button)
+        let button = match code & 3 {
+            0 => MouseButton::Left,
+            1 => MouseButton::Middle,
+            2 => MouseButton::Right,
+            _ => return None,
+        };
+        if s.ends_with('m') {
+            Up(button)
+        } else if code & 32 != 0 {
+            Drag(button)
+        } else {
+            Down(button)
+        }
     };
     Some(Event::Mouse(MouseEvent {
         kind,
         column,
         row,
-        modifiers: KeyModifiers::NONE,
+        modifiers: {
+            let mut keys = KeyModifiers::empty();
+            keys.set(KeyModifiers::SHIFT, code & 4 != 0);
+            keys.set(KeyModifiers::ALT, code & 8 != 0);
+            keys.set(KeyModifiers::CONTROL, code & 16 != 0);
+            keys
+        },
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wheel_direction_and_shift_survive_sgr_decoding() {
+        use MouseEventKind::*;
+        for (code, kind, modifiers) in [
+            (16, Down(MouseButton::Left), KeyModifiers::CONTROL),
+            (
+                20,
+                Down(MouseButton::Left),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            ),
+            (64, ScrollUp, KeyModifiers::NONE),
+            (66, ScrollLeft, KeyModifiers::NONE),
+            (67, ScrollRight, KeyModifiers::NONE),
+            (68, ScrollUp, KeyModifiers::SHIFT),
+            (69, ScrollDown, KeyModifiers::SHIFT),
+        ] {
+            assert_eq!(
+                sgr_mouse(&format!("[<{code};7;9M")),
+                Some(Event::Mouse(MouseEvent {
+                    kind,
+                    column: 6,
+                    row: 8,
+                    modifiers,
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_keys_keep_their_modifiers() -> io::Result<()> {
+        let mut d = Decoder::default();
+        for unit in "\x08\x0a\r\x7f\x1b[1;5A\x1b[1;2B".encode_utf16() {
+            d.feed(unit)?;
+        }
+        use KeyCode::*;
+        let modified = |code, keys| Event::Key(KeyEvent::new(code, keys));
+        assert_eq!(
+            d.queue.into_iter().collect::<Vec<_>>(),
+            vec![
+                modified(Char('h'), KeyModifiers::CONTROL),
+                modified(Char('j'), KeyModifiers::CONTROL),
+                key(Enter),
+                key(Backspace),
+                modified(Up, KeyModifiers::CONTROL),
+                modified(Down, KeyModifiers::SHIFT),
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn paste_does_not_confirm_or_inject_keys() -> io::Result<()> {
         let mut d = Decoder::default();

@@ -1,218 +1,163 @@
 //! Side-by-side display only. Git operations continue to use original patch rows.
 use super::diff::hunk;
+#[cfg(test)]
 use super::*;
-use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Side {
-    source: usize,
-    number: usize,
+pub(super) struct Side {
+    pub source: usize,
+    pub number: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Pair {
+pub(super) enum Pair {
     Header(usize),
     Code([Option<Side>; 2]),
 }
 
 impl Pair {
-    fn indices(self) -> [Option<usize>; 2] {
+    pub(super) fn indices(self) -> [Option<usize>; 2] {
         match self {
             Self::Header(i) => [Some(i); 2],
             Self::Code(cells) => cells.map(|cell| cell.map(|c| c.source)),
         }
     }
-    fn contains(self, i: usize) -> bool {
-        self.indices().contains(&Some(i))
-    }
-    fn first(self) -> usize {
+    pub(super) fn first(self) -> usize {
         let [left, right] = self.indices();
         left.or(right).expect("a patch row has at least one source")
     }
 }
 
-/// Stream over the original patch. Collect only the current screen of rows,
-/// including a run of removals and insertions that straddles the scroll offset.
-fn window(lines: &[String], top: usize, cursor: usize, height: usize) -> VecDeque<Pair> {
-    let mut visible = VecDeque::with_capacity(height);
-    if lines.is_empty() || height == 0 {
-        return visible;
-    }
-    let cursor = cursor.min(lines.len() - 1);
-    let top = top.min(lines.len() - 1);
-    let (mut started, mut found) = (false, false);
-    let mut push = |row: Pair| {
-        started |= row.contains(top) || row.contains(cursor);
-        if !started {
-            return false;
-        }
-        if visible.len() == height {
-            visible.pop_front();
-        }
-        visible.push_back(row);
-        found |= row.contains(cursor);
-        found && visible.len() == height
-    };
-    let mut i = 0;
-    let mut sides = [(0usize, 0usize); 2];
-    while i < lines.len() {
-        let line = &lines[i];
-        if let Some(bounds) = hunk(line) {
-            sides = bounds;
-        } else if line.starts_with(' ') && sides.iter().all(|(_, len)| *len > 0) {
-            let pair = Pair::Code(sides.map(|(number, _)| Some(Side { source: i, number })));
-            if push(pair) {
-                break;
-            }
-            for (pos, len) in &mut sides {
-                *pos = pos.saturating_add(1);
-                *len -= 1;
-            }
-            i += 1;
-            continue;
-        } else if (line.starts_with('-') && sides[0].1 > 0)
-            || (line.starts_with('+') && sides[1].1 > 0)
-        {
-            let mut chunks = [(i, 0); 2];
-            for (side, marker) in ['-', '+'].into_iter().enumerate() {
-                let start = i;
-                while i < lines.len() && i - start < sides[side].1 && lines[i].starts_with(marker) {
+// Index contiguous runs once per preview. A replacement occupies max(old, new)
+// screen rows but still has old + new independent source lines for Git actions.
+#[derive(Debug)]
+enum RunKind {
+    Header,
+    Context([usize; 2]),
+    Edit {
+        numbers: [usize; 2],
+        counts: [usize; 2],
+    },
+}
+
+#[derive(Debug)]
+struct Run {
+    source: usize,
+    row: usize,
+    kind: RunKind,
+}
+
+#[derive(Default, Debug)]
+pub(in crate::ui) struct Layout {
+    runs: Vec<Run>,
+    pub height: usize,
+}
+
+impl Layout {
+    pub(super) fn new(lines: &[String]) -> Self {
+        let mut layout = Self::default();
+        let mut sides = [(0usize, 0usize); 2];
+        let mut i = 0;
+        while i < lines.len() {
+            let source = i;
+            let row = layout.height;
+            let line = &lines[i];
+            let numbers = sides.map(|s| s.0);
+            let mut counts = [0; 2];
+            let kind = if line.starts_with(' ') && sides.iter().all(|s| s.1 > 0) {
+                let limit = sides[0].1.min(sides[1].1);
+                while i < lines.len() && i - source < limit && lines[i].starts_with(' ') {
                     i += 1;
                 }
-                chunks[side] = (start, i - start);
-            }
-            for n in 0..chunks[0].1.max(chunks[1].1) {
-                let cells = std::array::from_fn(|side| {
-                    let (start, len) = chunks[side];
-                    (n < len).then(|| Side {
-                        source: start + n,
-                        number: sides[side].0.saturating_add(n),
-                    })
-                });
-                if push(Pair::Code(cells)) {
-                    return visible;
+                counts = [i - source; 2];
+                RunKind::Context(numbers)
+            } else if (line.starts_with('-') && sides[0].1 > 0)
+                || (line.starts_with('+') && sides[1].1 > 0)
+            {
+                for (side, marker) in ['-', '+'].into_iter().enumerate() {
+                    let start = i;
+                    while i < lines.len()
+                        && i - start < sides[side].1
+                        && lines[i].starts_with(marker)
+                    {
+                        i += 1;
+                    }
+                    counts[side] = i - start;
                 }
-            }
-            for (bounds, (_, count)) in sides.iter_mut().zip(chunks) {
-                bounds.0 = bounds.0.saturating_add(count);
-                bounds.1 -= count;
-            }
-            continue;
-        } else if !line.starts_with('\\') {
-            // A malformed hunk or file boundary must not absorb file headers.
-            sides = [(0, 0); 2];
-        }
-        if push(Pair::Header(i)) {
-            break;
-        }
-        i += 1;
-    }
-    visible
-}
-
-fn background(place: &Place, i: usize, p: &Palette) -> Color {
-    if place
-        .anchor
-        .is_some_and(|start| (start.min(place.cursor)..=start.max(place.cursor)).contains(&i))
-    {
-        p.select
-    } else if place.focus && place.cursor == i {
-        p.panel
-    } else {
-        p.bg
-    }
-}
-
-pub(super) fn render(
-    frame: &mut Frame,
-    p: &Palette,
-    lines: &[String],
-    place: &mut Place,
-    areas: &mut Areas,
-    picks: Option<&selection::LineMarks>,
-) {
-    let area = areas.detail;
-    let gutter = area.x + area.width / 2;
-    areas.gutter = Some(gutter);
-    let rows = window(lines, place.top, place.cursor, usize::from(area.height));
-    place.top = rows.front().map(|r| r.first()).unwrap_or_default();
-    let end = rows
-        .iter()
-        .flat_map(|row| row.indices())
-        .flatten()
-        .max()
-        .map_or(0, |i| i + 1);
-    let marks = diff::Highlights::lines(lines, place.top..end);
-    for (offset, pair) in rows.into_iter().enumerate() {
-        let y = area.y + offset as u16;
-        areas.detail_rows.push(pair.indices());
-        let cells = match pair {
-            Pair::Header(i) => {
-                let fg = if lines[i].starts_with("@@") {
-                    p.accent
-                } else {
-                    p.muted
-                };
-                frame.render_widget(
-                    Paragraph::new(lines[i].as_str())
-                        .style(style(fg).bg(background(place, i, p)))
-                        .scroll((0, place.horizontal)),
-                    row(area, offset as u16),
-                );
+                RunKind::Edit { numbers, counts }
+            } else {
+                if let Some(bounds) = hunk(line) {
+                    sides = bounds;
+                } else if !line.starts_with('\\') {
+                    sides = [(0, 0); 2];
+                }
+                i += 1;
+                layout.height += 1;
+                if !matches!(layout.runs.last().map(|r| &r.kind), Some(RunKind::Header)) {
+                    layout.runs.push(Run {
+                        source,
+                        row,
+                        kind: RunKind::Header,
+                    });
+                }
                 continue;
-            }
-            Pair::Code(cells) => cells,
-        };
-        frame.render_widget(
-            Paragraph::new("│").style(style(p.muted)),
-            Rect::new(gutter, y, 1, 1),
-        );
-        let context = pair.indices()[0] == pair.indices()[1];
-        for (side, cell) in cells.into_iter().enumerate() {
-            let Some(cell) = cell else { continue };
-            let line = marks.line(cell.source, &lines[cell.source][1..], 1, p);
-            let (mut x, mut width) = if side == 0 {
-                (area.x, gutter - area.x)
-            } else {
-                (gutter + 1, area.right() - gutter - 1)
             };
-            let fg = if context {
-                p.fg
-            } else if side == 0 {
-                p.bad
-            } else {
-                p.good
-            };
-            let bg = background(place, cell.source, p);
-            let active = place.focus && place.cursor == cell.source;
-            let number = format!("{:>4}{} ", cell.number, &lines[cell.source][..1]);
-            let margin = number.len() as u16;
-            if let Some(picks) = picks {
-                areas.line_check(
-                    frame,
-                    Rect::new(x, y, margin + 4, 1),
-                    cell.source,
-                    picks.at(cell.source, &lines[cell.source]),
-                    bold(fg).bg(bg),
-                );
-                x += 4;
-                width -= 4;
+            for ((pos, len), count) in sides.iter_mut().zip(counts) {
+                *pos = pos.saturating_add(count);
+                *len -= count;
             }
-            frame.render_widget(
-                Paragraph::new(number).style(if active {
-                    bold(p.bg).bg(p.accent)
-                } else {
-                    style(if context { p.muted } else { fg }).bg(bg)
-                }),
-                Rect::new(x, y, margin, 1),
-            );
-            frame.render_widget(
-                Paragraph::new(line)
-                    .style(style(fg).bg(bg))
-                    .scroll((0, place.horizontal)),
-                Rect::new(x + margin, y, width.saturating_sub(margin), 1),
-            );
+            layout.height += counts[0].max(counts[1]);
+            layout.runs.push(Run { source, row, kind });
         }
+        layout
+    }
+
+    pub(super) fn row_for(&self, source: usize) -> usize {
+        let Some(i) = self
+            .runs
+            .partition_point(|r| r.source <= source)
+            .checked_sub(1)
+        else {
+            return 0;
+        };
+        let run = &self.runs[i];
+        let mut delta = source - run.source;
+        if let RunKind::Edit { counts, .. } = run.kind
+            && delta >= counts[0]
+        {
+            delta -= counts[0];
+        }
+        (run.row + delta).min(self.height - 1)
+    }
+
+    pub(super) fn pair(&self, row: usize) -> Pair {
+        let run = &self.runs[self.runs.partition_point(|r| r.row <= row) - 1];
+        let n = row - run.row;
+        let source = run.source + n;
+        match run.kind {
+            RunKind::Header => Pair::Header(source),
+            RunKind::Context(numbers) => Pair::Code(numbers.map(|start| {
+                Some(Side {
+                    source,
+                    number: start.saturating_add(n),
+                })
+            })),
+            RunKind::Edit { numbers, counts } => Pair::Code(std::array::from_fn(|side| {
+                (n < counts[side]).then(|| Side {
+                    source: source + if side == 0 { 0 } else { counts[0] },
+                    number: numbers[side].saturating_add(n),
+                })
+            })),
+        }
+    }
+
+    #[cfg(test)]
+    fn window(&self, top: usize, cursor: usize, height: usize) -> (usize, Vec<Pair>) {
+        let start = viewport(self.row_for(top), self.row_for(cursor), self.height, height);
+        let rows = (start..(start + height).min(self.height))
+            .map(|row| self.pair(row))
+            .collect();
+        (start, rows)
     }
 }
 
@@ -240,7 +185,8 @@ mod tests {
     }
     #[test]
     fn aligns_changes_without_altering_patch_indices() {
-        let rows = window(&patch(), 0, 0, 50);
+        let layout = Layout::new(&patch());
+        let (_, rows) = layout.window(0, 0, 50);
         assert_eq!(rows[1].indices(), [Some(1); 2]);
         assert_eq!(rows[3].indices(), [Some(3); 2]);
         assert_eq!(rows[4].indices(), [Some(4), Some(6)]);
@@ -253,27 +199,61 @@ mod tests {
         };
         assert_eq!((left.number, right.number), (11, 23));
         for cursor in 0..patch().len() {
-            let rows = window(&patch(), 6, cursor, 3);
-            assert!(rows.iter().any(|r| r.contains(cursor)));
+            let (_, rows) = layout.window(6, cursor, 3);
+            assert!(rows.iter().any(|r| r.indices().contains(&Some(cursor))));
             assert!(rows.len() <= 3);
         }
     }
     #[test]
+    fn scroll_uses_visible_rows_and_keeps_the_selected_side() {
+        let layout = Layout::new(&patch());
+        assert_eq!(layout.height, 10);
+        for i in 0..patch().len() {
+            assert!(layout.pair(layout.row_for(i)).indices().contains(&Some(i)));
+        }
+        let mut place = Place {
+            cursor: 8,
+            ..Default::default()
+        };
+        let mut view = PatchView::default();
+        view.prepare(
+            super::super::patch::Format {
+                width: 90,
+                columns: true,
+                ..Default::default()
+            },
+            &patch(),
+            &mut place,
+            3,
+        );
+        view.scroll(&mut place, 2, 4);
+        assert_eq!((place.top, place.cursor), (2, 6));
+        view.scroll(&mut place, 5, 7);
+        assert_eq!((place.top, place.cursor), (5, 7));
+        let (top, rows) = layout.window(place.top, place.cursor, 3);
+        assert_eq!(top, 5);
+        assert_eq!(rows[0].indices(), [Some(5), Some(7)]);
+        assert_eq!(layout.window(11, 11, 5).0, 5);
+        assert_eq!(layout.window(11, 11, 14).0, 0);
+    }
+
+    #[test]
     fn exact_side_and_marker_after_scroll() {
         let mut term = Terminal::new(TestBackend::new(95, 15)).unwrap();
-        let mut areas = Areas {
-            detail: Rect::new(3, 1, 91, 12),
-            ..Areas::default()
-        };
-        let mut place = Place {
-            focus: true,
-            cursor: 6,
-            horizontal: 6,
-            ..Place::default()
-        };
-        let palette = Palette::new(false);
-        term.draw(|frame| render(frame, &palette, &patch(), &mut place, &mut areas, None))
+        let tmp = tempfile::tempdir().unwrap();
+        forkrock::repository::output(tmp.path(), &["init", "--template=", "-b", "local"]).unwrap();
+        let mut app =
+            App::open(Workspace::open(Repo::discover(tmp.path()).unwrap()).unwrap()).unwrap();
+        app.areas.detail = Rect::new(3, 1, 91, 12);
+        app.areas.show_numbers = true;
+        app.place.focus = true;
+        app.place.cursor = 6;
+        app.place.horizontal = 6;
+        app.preview.lines = patch();
+        let palette = Palette::new(Theme::default());
+        term.draw(|frame| app.draw_text(frame, &palette, true, true, true, None))
             .unwrap();
+        let areas = &app.areas;
         assert_eq!(areas.detail_line(10, 5), Some(4));
         assert_eq!(areas.detail_line(48, 5), None);
         assert_eq!(areas.detail_line(60, 5), Some(6));
@@ -292,7 +272,7 @@ mod tests {
         let text = " x".repeat(1500);
         let patch = ["@@ -1 +1 @@".into(), format!("-{text}"), "+new".into()];
         let marks = diff::Highlights::lines(&patch, 0..3);
-        let left = marks.line(1, &text, 1, &Palette::new(true));
+        let left = marks.line(1, &text, 1, &Palette::new(Theme::ForkRockLight));
         assert_eq!(left.spans.len(), 1);
     }
 }

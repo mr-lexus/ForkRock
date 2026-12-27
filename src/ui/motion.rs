@@ -12,13 +12,12 @@ impl App {
             self.count = first;
         }
         if self.count == 0 {
-            match digit {
-                0 => return false,
-                1..=4 if self.place.anchor.is_none() => {
-                    self.pending_tab = Some((digit, now + Duration::from_millis(180)));
-                    return true;
-                }
-                _ => {}
+            if digit == 0 {
+                return false;
+            }
+            if digit <= Tab::NUMBERED.len() && self.place.anchor.is_none() {
+                self.pending_tab = Some((digit, now + Duration::from_millis(180)));
+                return true;
             }
         }
         self.count = (self.count * 10 + digit).min(9999);
@@ -27,7 +26,7 @@ impl App {
 
     pub(super) fn activate_tab(&mut self) {
         if let Some((number, _)) = self.pending_tab.take() {
-            self.tab(Tab::from_index(number - 1));
+            self.tab(Tab::NUMBERED[number - 1]);
             self.dirty = true;
         }
     }
@@ -61,6 +60,7 @@ impl App {
     }
 
     pub(super) fn copy_lines(&mut self) -> Result<()> {
+        self.preview.view.require_source(&self.place)?;
         let (first, last) = self.selection();
         let text = self
             .preview

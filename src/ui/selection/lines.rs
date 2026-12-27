@@ -131,6 +131,7 @@ impl App {
     }
 
     pub(in crate::ui) fn toggle_line(&mut self) -> Result<()> {
+        self.preview.view.require_source(&self.place)?;
         self.mark_rows([self.place.cursor], None, false)
     }
 
@@ -146,7 +147,7 @@ impl App {
         let start = rows
             .get(..=start)
             .and_then(|before| before.iter().rposition(|s| s.starts_with("@@ ")))
-            .context("Select a hunk with ]c or click a changed line")?
+            .context("Select a block with Ctrl+↓ or click a changed line")?
             + 1;
         let count = rows[start..]
             .iter()
@@ -249,7 +250,7 @@ impl App {
         }
         self.place.anchor = None;
         self.notice = format!(
-            "{selected} lines selected on {:?} · p line   x hunk   c review",
+            "{selected} lines selected on {:?} · p line   x block   c review",
             self.place.layer
         );
         Ok(())
