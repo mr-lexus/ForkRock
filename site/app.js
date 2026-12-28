@@ -966,7 +966,7 @@ async function verifyFormula(archives) {
     entries.some(([, cpu, source, sha]) => source === url && digest === "sha256:" + sha
       && cpu === (url.includes("-aarch64-") ? "arm" : "intel")));
   if (verified) {
-    $("#quick-label").textContent = "Homebrew";
+    $("#quick-label").textContent = t("Homebrew · Stable", "Homebrew · Стабильная");
     $("#quick-platform").textContent = "macOS / Linux / WSL2";
     const formula = element("span", "mr-lexus/tap/forkrock");
     formula.className = "quick-command-arg";
@@ -1038,6 +1038,7 @@ function copyButton(button, command, status) {
   });
 }
 copyButton("#copy", "#install-command", "#copied");
+copyButton("#copy-beta", "#beta-command", "#beta-copied");
 copyButton("#copy-quick", "#quick-command", "#quick-copied");
 releases();
 

@@ -4,9 +4,9 @@
 
 ### English
 
-The [pre-release](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) includes one archive for Apple Silicon on macOS 15+ and `SHA256SUMS`. [Verify the download](en/install.md#apple-silicon-beta) or [build the beta from source](en/install.md#build-from-source). Homebrew and the [six stable archives](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0) still provide 1.2.0.
+On Apple Silicon with macOS 15+, install the [pre-release](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) with `brew install --formula mr-lexus/tap/forkrock-beta`. Run `forkrock-beta --diagnose` to check the version. The [beta formula](en/install.md#apple-silicon-beta) uses a separate profile by default. The `forkrock` formula and [six stable archives](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0) still provide 1.2.0.
 
-- Run `forkrock` from anywhere in a checkout to open it. Outside Git, ForkRock opens **Repositories**. Press `F2` and click a project or press `Enter` to switch. ForkRock remembers trust per checkout. Use `:revoke-trust` to ask again next time.
+- Run `forkrock-beta` from anywhere in a checkout to open it. Outside Git, ForkRock opens **Repositories**. Press `F2` and click a project or press `Enter` to switch. ForkRock remembers trust per checkout. Use `:revoke-trust` to ask again next time.
 - Choose **Open local repository…** to [browse folders](en/projects.md#find-a-repository-on-disk). Type to filter, press `Tab` to complete a path or `F6` to search subfolders for repositories. Press `Esc` to stop the search.
 - In **Changes**, drag the divider left to shrink the list to 10% of the terminal width, with a minimum of 11 columns. In the [commit editor](en/interface.md#create-a-commit), long subjects wrap on screen and the description has more space below a divider.
 - Click shortcuts in the bottom bar. **History** shows a loading indicator while reading commits. Use `:themes` to preview all 20 themes, including two new dark and two new light options.
@@ -15,9 +15,9 @@ The [pre-release](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.
 
 ### Русский
 
-Готовая сборка [предварительного выпуска](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) доступна только для Apple Silicon на macOS 15 и новее. [Скачайте архив и сверьте хеш с SHA256SUMS](user/install.md#бета-для-apple-silicon) или [соберите бету из исходников](user/install.md#сборка-из-исходников). Homebrew и [шесть архивов](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0) по-прежнему предлагают стабильную версию 1.2.0.
+На Mac с Apple Silicon и macOS 15 или новее установите [предварительный выпуск](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) командой `brew install --formula mr-lexus/tap/forkrock-beta`. Проверьте версию через `forkrock-beta --diagnose`. [Формула беты](user/install.md#бета-для-apple-silicon) по умолчанию использует отдельный профиль. Формула `forkrock` и [шесть архивов](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0) по-прежнему устанавливают стабильную версию 1.2.0.
 
-- Запустите `forkrock` в любой папке рабочей копии, чтобы открыть проект. Вне Git откроется меню **Repositories**. Для смены проекта нажмите `F2` и выберите проект щелчком или клавишей `Enter`. ForkRock запоминает доверие для каждой рабочей копии. Отозвать его можно командой `:revoke-trust`.
+- Запустите `forkrock-beta` в любой папке рабочей копии, чтобы открыть проект. Вне Git откроется меню **Repositories**. Для смены проекта нажмите `F2` и выберите проект щелчком или клавишей `Enter`. ForkRock запоминает доверие для каждой рабочей копии. Отозвать его можно командой `:revoke-trust`.
 - Откройте [навигатор](user/projects.md#найти-репозиторий-на-диске) через **Open local repository…**. Введите часть имени, чтобы отфильтровать список. Нажмите `Tab` для дополнения пути или `F6` для поиска репозиториев во вложенных папках. Клавиша `Esc` останавливает поиск.
 - В **Changes** список файлов можно сузить до 10% ширины терминала. Минимальная ширина — 11 колонок. В [редакторе коммита](user/interface.md#сделайте-коммит) длинный заголовок переносится на экране. Под разделителем стало больше места для описания.
 - Команды нижней панели теперь можно вызвать мышью. В **History** виден индикатор загрузки коммитов. Команда `:themes` открывает предпросмотр 20 тем, включая две новые тёмные и две светлые.

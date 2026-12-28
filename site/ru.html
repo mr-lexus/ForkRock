@@ -65,7 +65,7 @@
       <div class="setup">
         <div>
           <h3 id="release-state" role="status">Стабильная версия v1.2.0</h3>
-          <p>Для macOS, Windows, Linux и WSL2. Через Homebrew устанавливается стабильная версия.</p>
+          <p>Для macOS, Windows, Linux и WSL2. В Homebrew стабильная версия называется <code>forkrock</code>.</p>
           <div id="assets">
             <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
             <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
@@ -90,16 +90,22 @@
         <div id="beta">
           <h3>Предрелиз <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1">v1.3.0-beta.1 ↗</a></h3>
           <p>Переключайте проекты через F2, смотрите отложенные изменения на вкладке 5 и выбирайте из 20 тем через :themes. В редакторе стало больше места для описания коммита.</p>
-          <p>Только Apple Silicon · macOS 15 и новее · Git от 2.45. У сборки нет подписи Developer ID и нотариального заверения Apple.</p>
+          <p>Только Apple Silicon · macOS 15 и новее · Git от 2.45.</p>
+          <h3>Бета через Homebrew</h3>
+          <div class="command">
+            <code id="beta-command">brew install --formula <span class="quick-command-arg">mr-lexus/tap/forkrock-beta</span></code>
+            <button type="button" id="copy-beta" hidden>Копировать</button>
+          </div>
+          <span id="beta-copied" role="status"></span>
+          <pre class="run"><code>forkrock-beta --diagnose
+forkrock-beta</code></pre>
+          <p>Если этот tap уже подключён, сначала выполните <code>brew update</code>. У беты своя команда и отдельный профиль по умолчанию. Стабильную версию можно оставить.</p>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md#бета-для-apple-silicon">Установка и обновление ↗</a>
           <div class="beta-links">
             <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz">Скачать для Apple Silicon ↓</a>
             <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS">SHA256SUMS ↓</a>
           </div>
-          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md#бета-для-apple-silicon">Проверить и распаковать архив ↗</a>
-          <h3>Запуск из распакованной папки</h3>
-          <pre class="run"><code>./forkrock --diagnose
-./forkrock</code></pre>
-          <p>Внутри репозитория откроется текущий проект. Вне его появится меню. Перед подтверждением доверия проверьте путь. Хуки и фильтры Git могут выполнять код проекта.</p>
+          <p>У сборки нет подписи Developer ID и нотариального заверения Apple. Перед подтверждением доверия проверьте путь к проекту. Хуки и фильтры Git могут выполнять код.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/projects.md">Смена проектов и управление доверием ↗</a>
         </div>
       </div>

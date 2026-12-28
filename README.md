@@ -14,7 +14,14 @@ This guide covers **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases
 
 Both releases require **Git 2.45 or newer**.
 
-**1.3.0-beta.1** ships a single binary for **Apple Silicon on macOS 15+**. [Download and verify the beta](docs/en/install.md#apple-silicon-beta) or [build it from source](docs/en/install.md#build-from-source) on other platforms.
+**1.3.0-beta.1 for Apple Silicon on macOS 15+** installs alongside stable. If you already use `mr-lexus/tap`, run `brew update` first.
+
+```sh
+brew install --formula mr-lexus/tap/forkrock-beta
+forkrock-beta --diagnose
+```
+
+Run `forkrock-beta` in your project. Homebrew gives the beta a [separate profile](docs/en/install.md#apple-silicon-beta). You can also [verify and extract the archive](docs/en/install.md#manual-beta-download) or [build from source](docs/en/install.md#build-from-source).
 
 **Stable 1.2.0** offers [six archives](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0). On macOS, Linux and WSL2, [Homebrew](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) installs the stable version.
 
@@ -27,7 +34,7 @@ On Windows, download the stable x64 or ARM64 ZIP, [check its SHA-256](docs/en/in
 
 ## Open a project
 
-1. Run `forkrock` in a checkout or any subdirectory, or pass a path such as `forkrock ~/src/atlas`. Outside Git, ForkRock shows **Repositories**.
+1. Run `forkrock-beta` in a checkout or any subdirectory, or pass a path such as `forkrock-beta ~/src/atlas`. For a source or archive install, use `forkrock`. Outside Git, ForkRock shows **Repositories**.
 2. To find a project on disk, select **Open local repository…** in **Repositories**. Type a few letters and use `Tab` to complete a path. Press `F6` to search subfolders for repositories or `Esc` to stop the search.
 3. Check the directory before pressing `Y` to trust it. Git filters and hooks can run programs as your user. ForkRock remembers this choice for the checkout. Use `:revoke-trust` to remove it.
 4. To switch projects, press `F2` or click **F2 repos** in the bottom bar. Click a project or select it and press `Enter`. In the commit editor, `F2` saves your draft before opening the list.

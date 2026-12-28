@@ -6,7 +6,24 @@ ForkRock запускает Git из `PATH`. Нужен Git 2.45 или нове
 
 ## Бета для Apple Silicon
 
-Для [1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) есть один готовый архив. Он подходит для Mac с Apple Silicon и macOS 15 или новее. На других системах [соберите бету из исходников](#сборка-из-исходников) или [установите стабильную версию 1.2.0](#выбор-архива).
+[Формула forkrock-beta](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock-beta.rb) устанавливает программу из официального [архива 1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) на Mac с Apple Silicon и macOS 15 или новее. На других системах [соберите бету из исходников](#сборка-из-исходников) или [установите стабильную версию 1.2.0](#выбор-архива).
+
+### Установка беты через Homebrew
+
+Если уже подключили `mr-lexus/tap`, сначала выполните `brew update`, чтобы Homebrew увидел новую формулу.
+
+```sh
+brew install --formula mr-lexus/tap/forkrock-beta
+forkrock-beta --diagnose
+```
+
+В выводе должна быть строка `forkrock 1.3.0-beta.1`. Запустите `forkrock-beta` в папке проекта или укажите путь, например `forkrock-beta ~/src/atlas`. В примерах руководства заменяйте `forkrock` на `forkrock-beta`. Если установлена стабильная версия, она по-прежнему запускается командой `forkrock`.
+
+Бета из Homebrew по умолчанию хранит профиль в `~/Library/Application Support/forkrock-beta`. Чтобы выбрать другую папку, задайте абсолютный путь в `FORKROCK_STATE_DIR` только для беты. Храните профили двух версий отдельно. При записи общего профиля версия 1.2.0 удаляет сохранённые решения о доверии. [Вход в ChatGPT](ai.md) остаётся общим.
+
+Для обновления выполните `brew update` и затем `brew upgrade mr-lexus/tap/forkrock-beta`. Чтобы удалить только бету, выполните `brew uninstall mr-lexus/tap/forkrock-beta`.
+
+### Установка беты из архива
 
 Скачайте [forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz) и [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS) в пустую папку. Откройте в ней терминал. Ожидаемая сумма SHA-256 — `330f3b0abb31d4c3ac3b6d8091656c9fc5750c4810a5285e186a82debafbfe81`.
 
@@ -17,11 +34,17 @@ shasum -a 256 -c SHA256SUMS &&
   ./forkrock-beta/forkrock --diagnose
 ```
 
-Убедитесь, что в выводе есть `OK` и `forkrock 1.3.0-beta.1`. Для запуска беты без изменения `PATH` выполните `./forkrock-beta/forkrock`. Если macOS блокирует запуск программы без подписи, см. [Совместимость и подписи](#совместимость-и-подписи).
+Убедитесь, что в выводе есть `OK` и `forkrock 1.3.0-beta.1`. В архиве программа называется `forkrock`. Чтобы хранить профиль беты отдельно от стабильной версии, укажите папку при запуске.
+
+```sh
+FORKROCK_STATE_DIR="$HOME/Library/Application Support/forkrock-beta" ./forkrock-beta/forkrock
+```
+
+Если macOS блокирует запуск программы без подписи, см. [Совместимость и подписи](#совместимость-и-подписи).
 
 ## Homebrew
 
-[Формула ForkRock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает **стабильную версию 1.2.0** на macOS, Linux и в WSL2.
+[Формула forkrock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает **стабильную версию 1.2.0** на macOS, Linux и в WSL2. Для [беты на Apple Silicon](#бета-для-apple-silicon) используйте `forkrock-beta`.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock
@@ -41,7 +64,7 @@ cargo install --locked --path .
 forkrock --diagnose
 ```
 
-Чтобы собрать стабильную версию, замените `v1.3.0-beta.1` на `v1.2.0` в команде клонирования. Для проверки любой версии без установки выполните `cargo run --locked -- --diagnose` после `cd ForkRock`.
+Cargo устанавливает программу под именем `forkrock`. Если также пользуетесь версией 1.2.0, при запуске беты задайте в `FORKROCK_STATE_DIR` абсолютный путь к отдельной папке. Чтобы собрать стабильную версию, замените `v1.3.0-beta.1` на `v1.2.0` в команде клонирования. Для проверки любой версии без установки выполните `cargo run --locked -- --diagnose` после `cd ForkRock`.
 
 Обычно Cargo устанавливает программы в `~/.cargo/bin`. В PowerShell путь по умолчанию — `$HOME\.cargo\bin`. Если команда не найдена, проверьте `PATH` и откройте новый терминал.
 
@@ -113,7 +136,9 @@ awk -v file="$archive" '$2 == file' SHA256SUMS | verify_forkrock_archive &&
 
 Сначала завершите активные операции, сохраните черновики и закройте клиент. Для установки через Cargo повторите сборку из обновлённого клона. Для удаления выполните `cargo uninstall forkrock`. При ручной установке сначала проверьте новую версию в другой папке, затем замените путь в `PATH`. Для удаления достаточно убрать этот путь и папку программы.
 
-Профиль хранится отдельно. Проверьте `FORKROCK_STATE_DIR`, если задали абсолютный путь вручную. По умолчанию ForkRock использует системную папку состояния или локальных данных пользователя и вложенную папку `forkrock`. Не удаляйте её до завершения bisect и проверки журналов восстановления. В ней могут находиться исходные файлы и заметки. Если вы входили через ChatGPT, перед удалением выполните `forkrock ai logout chatgpt`. Данные входа хранятся в `forkrock/account` в каталоге локальных данных пользователя независимо от `FORKROCK_STATE_DIR`. Подробнее в разделе [Профили AI](ai.md).
+Профиль хранится отдельно. Проверьте `FORKROCK_STATE_DIR`, если задали путь вручную. По умолчанию ForkRock использует системную папку состояния или локальных данных пользователя и вложенную папку `forkrock`. Для [беты из Homebrew](#бета-для-apple-silicon) эта папка называется `forkrock-beta`. Сохраните профиль до завершения bisect и проверки журналов восстановления. В нём могут находиться исходные файлы и заметки.
+
+Если удаляете все версии, сначала выйдите из ChatGPT командой `forkrock ai logout chatgpt` или `forkrock-beta ai logout chatgpt`. Любая из них завершает сеанс **для обеих версий**. Данные входа хранятся в `forkrock/account` в каталоге локальных данных пользователя независимо от `FORKROCK_STATE_DIR`. Подробнее в разделе [Профили AI](ai.md).
 
 ### Если профиль не открывается
 

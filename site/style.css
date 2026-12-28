@@ -65,9 +65,9 @@ header nav { gap: clamp(16px, 2.7vw, 46px); color: #b7c1c9 }
 .quick-links { gap: .55em 1.15em; flex-wrap: wrap; font-size: .88rem; margin-top: .65em; color: var(--muted) }
 .quick-links a:first-child, .setup a, .all { color: var(--amber) }
 .quick-links .beta-link { color: var(--aqua) }
-#quick-copied, #copied { color: var(--aqua); font-size: .85rem }
-#quick-copied:empty, #copied:empty { display: none }
-#copied { margin-top: .5em; display: block }
+#quick-copied, #copied, #beta-copied { color: var(--aqua); font-size: .85rem }
+#quick-copied:empty, #copied:empty, #beta-copied:empty { display: none }
+#copied, #beta-copied { margin-top: .5em; display: block }
 
 /* Terminal */
 #demo {
@@ -353,6 +353,7 @@ footer a:last-child { margin-left: auto }
   .shell { width: calc(100% - 28px) }
   .intro { padding: 1.65rem 0 1.3rem; gap: 1.2rem }
   .intro p, .prompt-head, .quick-links { font-size: .8rem }
+  .prompt-head { flex-wrap: wrap; column-gap: 1em }
   .quick .command, .command { font-size: .86rem }
   .project { display: grid; grid-template-columns: 1fr auto auto auto }
   .project strong, .keys button[data-command=sync], .keys button[data-command=branch], #sync span, #fetch { display: none }
