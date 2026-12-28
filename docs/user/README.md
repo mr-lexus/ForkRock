@@ -4,7 +4,7 @@
 
 ForkRock — терминальный Git-клиент на Rust. В нём можно просмотреть патч одного файла в коммите, сравнить ветки или собрать коммит из части правок. ForkRock запускает Git из `PATH`.
 
-Руководство описывает **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1)**. В этой версии есть навигатор репозиториев и 20 тем. ForkRock запоминает доверенные рабочие копии, а команды нижней панели можно вызвать мышью. Для стабильной версии есть [руководство 1.2.0](https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/docs/user/README.md).
+Руководство описывает **[1.3.0-beta.2](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2)**. В этой версии есть навигатор репозиториев и 20 тем. ForkRock запоминает доверенные рабочие копии, а команды нижней панели можно вызвать мышью. Для стабильной версии есть [руководство 1.2.0](https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/docs/user/README.md).
 
 ![История в ForkRock 1.3.0-beta.1 с графом веток, изменёнными файлами и патчем выбранного файла](../screenshots/beta-history.png)
 
@@ -14,7 +14,7 @@ ForkRock — терминальный Git-клиент на Rust. В нём мо
 
 Для обеих версий нужен **Git 2.45 или новее**.
 
-**1.3.0-beta.1 для Apple Silicon на macOS 15 и новее** можно установить рядом со стабильной версией. Если уже подключили `mr-lexus/tap`, сначала выполните `brew update`.
+**1.3.0-beta.2 для Apple Silicon на macOS 15 и новее** можно установить рядом со стабильной версией. Если уже подключили `mr-lexus/tap`, сначала выполните `brew update`.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock-beta

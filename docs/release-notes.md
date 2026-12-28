@@ -1,5 +1,19 @@
 # ForkRock releases · Выпуски ForkRock
 
+## ForkRock 1.3.0-beta.2
+
+### English
+
+On Apple Silicon with macOS 15 or later, run `brew update` and `brew upgrade mr-lexus/tap/forkrock-beta`. For a first installation, run `brew install --formula mr-lexus/tap/forkrock-beta`. The stable formula stays at 1.2.0.
+
+The [image viewer](en/images.md) now sends Kitty, iTerm2 and Sixel graphics directly in the preview pane and full screen. Try Kitty, Ghostty, iTerm2 or WezTerm on macOS. Terminal.app uses coloured blocks. If automatic detection misses a compatible terminal, set `FORKROCK_IMAGE_PROTOCOL` to `kitty`, `iterm2` or `sixel`.
+
+### Русский
+
+На Apple Silicon с macOS 15 или новее выполните `brew update` и `brew upgrade mr-lexus/tap/forkrock-beta`. Для первой установки выполните `brew install --formula mr-lexus/tap/forkrock-beta`. Стабильная формула по-прежнему устанавливает 1.2.0.
+
+[Просмотрщик](user/images.md) теперь выводит графику Kitty, iTerm2 и Sixel без дополнительных программ в панели и на весь экран. На macOS используйте Kitty, Ghostty, iTerm2 или WezTerm. Стандартный Терминал показывает цветные блоки. Если ForkRock не распознал совместимый терминал, задайте `FORKROCK_IMAGE_PROTOCOL` со значением `kitty`, `iterm2` или `sixel`.
+
 ## ForkRock 1.3.0-beta.1
 
 ### English

@@ -2,6 +2,7 @@
 import argparse
 import codecs
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import pty
 import re
 import runpy
 import select
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -454,9 +457,10 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
     commit_smoke(home, env, pane_type)
     commit_smoke(home, env, pane_type, mouse=True)
     resolve_smoke(home, env, pane_type)
+    image_smoke(home, env)
 
 
-def session(repo, env, pane_type, scenario, *, trusted=True):
+def session(repo, env, pane_type, scenario, *, trusted=True, args=()):
     master, slave = pty.openpty()
     try:
         pane = pane_type(master)
@@ -474,6 +478,7 @@ sys.exit(0 if code == 0 else 1)
         cmd = [sys.executable, "-I", "-c", launch, str(slave)]
         if trusted:
             cmd.append("--trust")
+        cmd.extend(args)
         child = subprocess.Popen(cmd, pass_fds=(slave,), cwd=repo, env=env)
         try:
             scenario(pane)
@@ -487,6 +492,60 @@ sys.exit(0 if code == 0 else 1)
     finally:
         os.close(slave)
         os.close(master)
+
+
+def image_smoke(home, env):
+    """Capture graphics bytes in a private PTY with no kitten or chafa on PATH."""
+    kitty = runpy.run_path(str(Path(__file__).with_name("kitty_test.py")))
+    repo = home / "images"
+    repo.mkdir()
+    subprocess.check_call(["git", "init", "--template=", "-q", "-b", "main"],
+                          cwd=repo, env=env, timeout=15)
+    (repo / "test.png").write_bytes(kitty["fixture"]())
+    tools = home / "bin"
+    (tools / "git").symlink_to(shutil.which("git", path=env["PATH"]))
+
+    class ImagePane(Pane):
+        def __init__(self, master):
+            super().__init__(master)
+            self.output = bytearray()
+            # Report a 10 by 20 pixel cell so Sixel can bound its raster.
+            fcntl.ioctl(master, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", self.rows, self.cols, self.cols * 10, self.rows * 20))
+
+        def feed(self, chunk):
+            self.output.extend(chunk)
+            if b"\x1b[6n" in chunk:
+                self.send("\x1b[1;1R")
+
+    def inspect(pane):
+        pane.wait(f"opened {mode} viewer", lambda _: b"Press Enter" in pane.output)
+        require(re.search(pattern, pane.output), f"Missing {mode} image data")
+        if mode == "Pixels":
+            require(not re.search(rb"\x1b(?:_G|\]1337;|P)", pane.output),
+                    "Unexpected graphics in Apple Terminal")
+        else:
+            require("▀".encode() not in pane.output, f"{mode} fell back to blocks")
+        pane.send("q")
+        pane.wait(f"closed {mode} viewer", lambda _: b"\x1b[?1049l" in pane.output)
+
+    for mode, settings, pattern in (
+        ("Kitty", {"TERM": "xterm-kitty"}, rb"\x1b_G[^;]+;iVBORw0KGgo"),
+        ("iTerm2", {"TERM_PROGRAM": "iTerm.app"}, rb"\x1b\]1337;File=[^:]+:iVBORw0KGgo"),
+        ("Sixel", {"FORKROCK_IMAGE_PROTOCOL": "sixel"}, rb"\x1bP[0-9;]*q"),
+        ("Pixels", {"TERM_PROGRAM": "Apple_Terminal"}, "▀".encode()),
+    ):
+        session(repo, dict(env, PATH=str(tools), **settings), ImagePane, inspect,
+                args=("--yes", "image", "test.png"))
+
+    def preview(pane):
+        pane.wait("inline Kitty PNG", lambda _: re.search(rb"\x1b_G[^;]+;iVBORw0KGgo", pane.output))
+        require("▀".encode() not in pane.output, "Inline preview used colour blocks")
+        pane.send("q")
+        pane.wait("cleared inline Kitty image", lambda _: b"\x1b_Ga=d,d=I," in pane.output
+                  and b"\x1b[?1049l" in pane.output)
+
+    session(repo, dict(env, PATH=str(tools), TERM_PROGRAM="ghostty"), ImagePane, preview)
 
 
 def help_smoke(home, env, pane_type):

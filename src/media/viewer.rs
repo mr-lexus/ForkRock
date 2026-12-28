@@ -16,30 +16,74 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 use std::io::{self, IsTerminal, Write};
 use std::process::{Command, Stdio};
 
-#[derive(Debug, PartialEq, Eq)]
+mod native;
+mod sixel;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Graphics {
-    Kitty { passthrough: bool },
-    Sixel { max_bytes: usize },
+    Kitty {
+        passthrough: bool,
+    },
+    Iterm {
+        passthrough: bool,
+    },
+    Sixel {
+        max_bytes: usize,
+        cell: Option<(u16, u16)>,
+    },
     Auto,
 }
 
-// Native sixel is handled by tmux itself. Kitty needs explicit passthrough
-// and a matching client because icat cannot probe through the multiplexer.
-fn tmux_graphics(capabilities: &str) -> Option<Graphics> {
+const KITTY: Graphics = Graphics::Kitty { passthrough: false };
+const ITERM: Graphics = Graphics::Iterm { passthrough: false };
+const SIXEL: Graphics = Graphics::Sixel {
+    max_bytes: usize::MAX,
+    cell: None,
+};
+
+fn direct_graphics(term: &str, program: &str) -> Option<Graphics> {
+    if term == "dumb" || program == "apple_terminal" {
+        return None;
+    }
+    // A multiplexer can inherit the outer terminal's environment even
+    // when it does not forward its graphics commands.
+    if term.starts_with("screen") || term.starts_with("tmux") || program == "tmux" {
+        return Some(Graphics::Auto);
+    }
+    match (term, program) {
+        ("xterm-kitty" | "kitty" | "xterm-ghostty" | "ghostty", _) | (_, "kitty" | "ghostty") => {
+            Some(KITTY)
+        }
+        ("wezterm" | "iterm2", _) | (_, "iterm.app" | "iterm2" | "wezterm") => Some(ITERM),
+        ("foot" | "foot-extra" | "mlterm" | "xterm-sixel" | "sixel" | "contour", _)
+        | (_, "foot" | "mintty" | "contour" | "mlterm") => Some(SIXEL),
+        _ => Some(Graphics::Auto),
+    }
+}
+
+// tmux handles Sixel itself. Other protocols need explicit passthrough.
+// Never infer the client from the server environment.
+fn tmux_graphics(capabilities: &str, protocol: &str) -> Option<Graphics> {
     let parts: Vec<_> = capabilities.trim().split('|').collect();
     match parts.as_slice() {
-        ["kitty" | "xterm-kitty", _, _, "on" | "all", _, _, _] => {
+        [_, _, _, "on" | "all", _, _, _] if matches!(protocol, "iterm" | "iterm2") => {
+            Some(Graphics::Iterm { passthrough: true })
+        }
+        [term, _, _, "on" | "all", _, _, _]
+            if protocol == "kitty"
+                || (protocol == "auto" && direct_graphics(term, "") == Some(KITTY)) =>
+        {
             Some(Graphics::Kitty { passthrough: true })
         }
-        // Without client pixel dimensions tmux draws a rectangle of '+' placeholders.
         [_, features, "1", _, width, height, limit]
-            if features.split(',').any(|f| f == "sixel")
-                && [width, height]
-                    .iter()
-                    .all(|n| n.parse::<u16>().is_ok_and(|v| v > 0)) =>
+            if matches!(protocol, "auto" | "sixel")
+                && features.split(',').any(|f| f == "sixel") =>
         {
-            Some(Graphics::Sixel {
+            // Without cell dimensions tmux draws a rectangle of '+' placeholders.
+            let cell = (width.parse().ok()?, height.parse().ok()?);
+            (cell.0 > 0 && cell.1 > 0).then_some(Graphics::Sixel {
                 max_bytes: limit.parse().ok()?,
+                cell: Some(cell),
             })
         }
         _ => None,
@@ -47,8 +91,11 @@ fn tmux_graphics(capabilities: &str) -> Option<Graphics> {
 }
 
 fn detect(repo: &Repo, inline: bool) -> Result<Graphics> {
-    let tmux = std::env::var_os("TMUX").is_some();
-    if tmux {
+    let protocol = std::env::var("FORKROCK_IMAGE_PROTOCOL")
+        .unwrap_or_else(|_| "auto".into())
+        .to_ascii_lowercase();
+    ensure!(protocol != "pixels", "Pixels requested");
+    if std::env::var_os("TMUX").is_some() {
         let pane = std::env::var("TMUX_PANE")?;
         ensure!(
             pane.strip_prefix('%')
@@ -68,24 +115,40 @@ fn detect(repo: &Repo, inline: bool) -> Result<Graphics> {
             ])
             .output()?;
         ensure!(output.status.success(), "Cannot inspect tmux pane");
-        let capability = tmux_graphics(std::str::from_utf8(&output.stdout)?)
-            .context("No graphics in this pane")?;
-        if inline || matches!(capability, Graphics::Sixel { .. }) {
-            return Ok(capability);
-        }
+        return tmux_graphics(std::str::from_utf8(&output.stdout)?, &protocol)
+            .context("No graphics in this pane");
     }
-    // A background job must never read keys from the interactive terminal.
-    if inline {
-        if matches!(
-            std::env::var("TERM").as_deref(),
-            Ok("kitty" | "xterm-kitty")
-        ) && projects::command(repo, "kitten").is_ok()
+    let term = std::env::var("TERM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let program = std::env::var("TERM_PROGRAM")
+        .or_else(|_| std::env::var("LC_TERMINAL"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let graphics = match protocol.as_str() {
+        "auto" => direct_graphics(&term, &program).context("No terminal graphics")?,
+        "kitty" => KITTY,
+        "iterm" | "iterm2" => ITERM,
+        "sixel" => SIXEL,
+        _ => anyhow::bail!("Unknown image protocol"),
+    };
+    if graphics != Graphics::Auto {
+        return Ok(graphics);
+    }
+    if program.is_empty() && !term.starts_with("screen") && !term.starts_with("tmux") {
+        if std::env::var_os("KITTY_WINDOW_ID").is_some() {
+            return Ok(KITTY);
+        }
+        if std::env::var_os("ITERM_SESSION_ID").is_some()
+            || std::env::var_os("WEZTERM_PANE").is_some()
         {
-            return Ok(Graphics::Kitty { passthrough: false });
+            return Ok(ITERM);
         }
-        return Ok(Graphics::Auto);
     }
-    if let Ok(mut kitten) = projects::command(repo, "kitten")
+    // Only probe an unidentified terminal in the foreground. A preview
+    // worker must never read keys from the interactive terminal.
+    if !inline
+        && let Ok(mut kitten) = projects::command(repo, "kitten")
         && kitten
             .args([
                 "icat",
@@ -97,9 +160,8 @@ fn detect(repo: &Repo, inline: bool) -> Result<Graphics> {
             .status()
             .is_ok_and(|s| s.success())
     {
-        return Ok(Graphics::Kitty { passthrough: tmux });
+        return Ok(KITTY);
     }
-    ensure!(!tmux, "Kitty graphics unavailable");
     Ok(Graphics::Auto)
 }
 
@@ -131,116 +193,111 @@ fn send(command: &mut Command, frame: &[u8]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-struct Renderer {
-    graphics: Graphics,
-    frame: Vec<u8>,
-    id: u32,
+// An optional last resort for terminals that do not identify themselves.
+fn chafa(
+    repo: &Repo,
+    image: &DynamicImage,
+    area: Rect,
+    probe: bool,
+) -> Result<(&'static str, Vec<u8>)> {
+    let (cols, rows) = (area.width, area.height);
+    let mut command = projects::command(repo, "chafa")?;
+    command
+        .args([
+            "--animate=off",
+            "--passthrough=none",
+            "--relative=on",
+            "--align=center,center",
+            "--polite=on",
+            "--scale=max",
+        ])
+        .arg(format!("--view-size={cols}x{rows}"))
+        .arg(format!("--size={}x{}", cols.min(160), rows.min(60)))
+        .stdout(Stdio::piped());
+    if probe {
+        command.args(["--probe=0.25", "--probe-mode=ctty"]);
+    } else {
+        command.arg("--probe=off");
+    }
+    let data = send(command.arg("-"), &png(image)?)?;
+    // Chafa can succeed with plain character art. Use our own consistent
+    // block renderer unless the result really is a graphics stream.
+    let mode = if data.windows(2).any(|s| s == b"\x1bP") {
+        "Sixel"
+    } else if data.windows(3).any(|s| s == b"\x1b_G") {
+        "Kitty"
+    } else if data.windows(7).any(|s| s == b"\x1b]1337;") {
+        "iTerm2"
+    } else {
+        anyhow::bail!("No graphics response");
+    };
+    Ok((mode, data))
 }
 
-impl Renderer {
-    fn new(repo: &Repo, image: &DynamicImage, inline: bool) -> Result<Self> {
-        let graphics = detect(repo, inline)?;
-        if !matches!(graphics, Graphics::Kitty { .. }) {
-            projects::command(repo, "chafa")?;
-        }
-        let mut nonce = [0; 4];
-        getrandom::fill(&mut nonce)
-            .map_err(|_| anyhow::anyhow!("Cannot allocate a unique placement"))?;
+struct Graphic {
+    mode: &'static str,
+    rect: Rect,
+    data: Vec<u8>,
+    delete: Option<String>,
+}
+
+impl Graphic {
+    fn prepare(repo: &Repo, image: &DynamicImage, area: Rect, inline: bool) -> Result<Self> {
+        ensure!(!area.is_empty(), "No space for image");
+        let mut delete = None;
+        let (mode, rect, data) = match detect(repo, inline)? {
+            Graphics::Kitty { passthrough } => {
+                let mut nonce = [0; 4];
+                getrandom::fill(&mut nonce)
+                    .map_err(|_| anyhow::anyhow!("Cannot allocate a unique placement"))?;
+                let id = u32::from_ne_bytes(nonce).max(1);
+                delete = Some(deletion(id, passthrough));
+                let rect = native::fit(image, area, native::cell_size());
+                (
+                    "Kitty",
+                    rect,
+                    native::kitty(&png(image)?, rect, id, passthrough)?,
+                )
+            }
+            Graphics::Iterm { passthrough } => {
+                let rect = native::fit(image, area, native::cell_size());
+                (
+                    "iTerm2",
+                    rect,
+                    native::iterm(&png(image)?, rect, passthrough),
+                )
+            }
+            Graphics::Sixel { max_bytes, cell } => {
+                let (rect, data) = native::raster(
+                    image,
+                    area,
+                    cell.unwrap_or_else(native::cell_size),
+                    max_bytes,
+                )?;
+                ("Sixel", rect, data)
+            }
+            Graphics::Auto => {
+                let (mode, data) = chafa(repo, image, area, !inline)?;
+                (mode, area, data)
+            }
+        };
         Ok(Self {
-            graphics,
-            frame: png(image)?,
-            id: u32::from_ne_bytes(nonce).max(1),
+            mode,
+            rect,
+            data,
+            delete,
         })
     }
 
-    fn draw(&self, repo: &Repo, out: &mut impl Write, area: Rect) -> Result<&'static str> {
-        let Rect {
-            x,
-            y,
-            width: cols,
-            height: rows,
-        } = area;
-        if matches!(self.graphics, Graphics::Kitty { .. }) {
-            let mut command = projects::command(repo, "kitten")?;
-            command
-                // Kitty 0.32 needs "auto" to use the native PNG decoder.
-                .args([
-                    "icat",
-                    "--engine=auto",
-                    "--transfer-mode=stream",
-                    "--passthrough=detect",
-                    "--stdin=yes",
-                ])
-                .arg(format!("--place={cols}x{rows}@{x}x{y}"))
-                .arg(format!("--image-id={}", self.id));
-            send(&mut command, &self.frame)?;
-            return Ok("Kitty");
-        }
-
-        let (mode, data) = self.chafa(repo, cols, rows, true)?;
-        out.write_all(&data)?;
-        Ok(mode)
-    }
-
-    fn chafa(
-        &self,
-        repo: &Repo,
-        cols: u16,
-        rows: u16,
-        probe: bool,
-    ) -> Result<(&'static str, Vec<u8>)> {
-        let (mut width, mut height) = (cols.min(160), rows.min(60));
-        let data = loop {
-            let mut command = projects::command(repo, "chafa")?;
-            command
-                .args([
-                    "--animate=off",
-                    "--passthrough=none",
-                    "--relative=on",
-                    "--align=center,center",
-                    "--polite=on",
-                    "--scale=max",
-                ])
-                .arg(format!("--view-size={cols}x{rows}"))
-                .arg(format!("--size={width}x{height}"))
-                .stdout(Stdio::piped());
-            let limit = if let Graphics::Sixel { max_bytes } = self.graphics {
-                command.args(["--format=sixels", "--probe=off"]);
-                max_bytes
-            } else {
-                if probe {
-                    command.args(["--probe=0.25", "--probe-mode=ctty"]);
-                } else {
-                    command.arg("--probe=off");
-                }
-                usize::MAX
-            };
-            let data = send(command.arg("-"), &self.frame)?;
-            if data.len() <= limit {
-                break data;
-            }
-            // tmux silently drops a graphics sequence larger than input-buffer-size.
-            width /= 2;
-            height /= 2;
-            ensure!(width > 0 && height > 0, "Sixel exceeds the tmux buffer");
-        };
-        // Chafa can succeed with plain character art. Use our own consistent
-        // block renderer unless the result really is a graphics stream.
-        let mode = if data.windows(2).any(|s| s == b"\x1bP") {
-            "Sixel"
-        } else if data.windows(3).any(|s| s == b"\x1b_G") {
-            "Kitty"
-        } else if data.windows(7).any(|s| s == b"\x1b]1337;") {
-            "iTerm"
-        } else {
-            anyhow::bail!("No graphics response");
-        };
-        Ok((mode, data))
+    fn draw(&self, out: &mut impl Write) -> io::Result<()> {
+        execute!(out, MoveTo(self.rect.x, self.rect.y))?;
+        out.write_all(&self.data)
     }
 
     fn clear(&self, out: &mut impl Write) -> io::Result<()> {
-        if let Graphics::Kitty { passthrough } = self.graphics {
-            out.write_all(deletion(self.id, passthrough).as_bytes())?;
+        if let Some(delete) = &self.delete {
+            out.write_all(delete.as_bytes())?;
+            out.flush()?;
         }
         Ok(())
     }
@@ -249,49 +306,31 @@ impl Renderer {
 /// Prepared off the UI thread. Only the foreground can write to the terminal.
 pub struct Inline {
     area: Rect,
-    content: Content,
-}
-
-enum Content {
-    Kitty(Renderer),
-    Stream(Vec<u8>),
+    graphic: Graphic,
 }
 
 impl Inline {
     pub fn prepare(repo: &Repo, image: &Picture, area: Rect) -> Result<Self> {
-        let renderer = Renderer::new(repo, &image.frame, true)?;
-        let content = match renderer.graphics {
-            Graphics::Kitty { .. } => Content::Kitty(renderer),
-            _ => Content::Stream(renderer.chafa(repo, area.width, area.height, false)?.1),
-        };
-        Ok(Self { area, content })
+        let graphic = Graphic::prepare(repo, &image.frame, area, true)?;
+        Ok(Self { area, graphic })
     }
 
-    pub fn paint(&self, repo: &Repo) -> Result<()> {
+    pub fn paint(&self, _repo: &Repo) -> Result<()> {
         let area = self.area;
-        let mut out = io::stdout();
+        let mut out = io::stdout().lock();
         // Clear any block preview, including cells behind transparent pixels.
         write!(out, "\x1b7\x1b[0m")?;
         for y in area.y..area.bottom() {
             write!(out, "\x1b[{};{}H\x1b[{}X", y + 1, area.x + 1, area.width)?;
         }
-        execute!(out, MoveTo(area.x, area.y))?;
-        let result = match &self.content {
-            Content::Kitty(renderer) => renderer.draw(repo, &mut out, area).map(|_| ()),
-            Content::Stream(data) => out.write_all(data).map_err(Into::into),
-        };
+        let result = self.graphic.draw(&mut out);
         write!(out, "\x1b8")?;
         out.flush()?;
-        result
+        result.map_err(Into::into)
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        if let Content::Kitty(renderer) = &self.content {
-            let mut out = io::stdout();
-            renderer.clear(&mut out)?;
-            out.flush()?;
-        }
-        Ok(())
+        self.graphic.clear(&mut io::stdout())
     }
 }
 
@@ -378,24 +417,26 @@ fn wait() -> io::Result<Action> {
 }
 
 fn run(repo: &Repo, image: &DynamicImage, out: &mut impl Write) -> Result<()> {
-    let mut renderer = Renderer::new(repo, image, false).ok();
     let mut pixels = false;
+    let mut renderer = None;
+    let mut resized = true;
     loop {
         let (cols, rows) = size()?;
         ensure!(cols >= 8 && rows >= 5, "Terminal too small");
+        if resized {
+            let area = Rect::new(0, 0, cols - 1, rows - 3);
+            renderer = Graphic::prepare(repo, image, area, false).ok();
+            resized = false;
+        }
         execute!(out, Clear(ClearType::All), MoveTo(0, 0))?;
         let mut mode = "Pixels";
         if !pixels && let Some(r) = &renderer {
-            match r.draw(repo, out, Rect::new(0, 0, cols - 1, rows - 3)) {
-                Ok(label) => mode = label,
-                Err(_) => {
-                    r.clear(out)?;
-                    execute!(out, Clear(ClearType::All), MoveTo(0, 0))?;
-                    renderer = None;
-                }
+            if let Err(error) = r.draw(out) {
+                r.clear(out)?;
+                return Err(error.into());
             }
-        }
-        if pixels || renderer.is_none() {
+            mode = r.mode;
+        } else {
             blocks(out, image, cols - 1, rows - 3)?;
         }
         let switch = match (&renderer, pixels) {
@@ -422,6 +463,7 @@ fn run(repo: &Repo, image: &DynamicImage, out: &mut impl Write) -> Result<()> {
         }
         match action? {
             Action::Close => return Ok(()),
+            Action::Resize => resized = true,
             Action::Toggle if renderer.is_some() => pixels = !pixels,
             _ => {}
         }
@@ -451,10 +493,37 @@ mod tests {
     use image::{Rgba, RgbaImage};
 
     #[test]
+    fn terminal_identification_does_not_depend_on_the_cpu_or_helpers() {
+        for (term, program, expected) in [
+            ("xterm-kitty", "", Some(KITTY)),
+            ("xterm-ghostty", "", Some(KITTY)),
+            ("xterm-256color", "ghostty", Some(KITTY)),
+            ("xterm-256color", "iterm.app", Some(ITERM)),
+            ("xterm-256color", "iterm2", Some(ITERM)),
+            ("xterm-256color", "wezterm", Some(ITERM)),
+            ("foot", "", Some(SIXEL)),
+            ("xterm-256color", "mintty", Some(SIXEL)),
+            ("xterm-256color", "", Some(Graphics::Auto)),
+            ("screen-256color", "iterm.app", Some(Graphics::Auto)),
+            ("tmux-256color", "ghostty", Some(Graphics::Auto)),
+            ("xterm-256color", "apple_terminal", None),
+            ("dumb", "kitty", None),
+        ] {
+            assert_eq!(direct_graphics(term, program), expected, "{term} {program}");
+        }
+    }
+
+    #[test]
     fn tmux_requires_a_capable_client_and_server() {
         assert_eq!(
-            tmux_graphics("xterm-256color|rgb,sixel,title|1|off|10|20|1048576\n"),
-            Some(Graphics::Sixel { max_bytes: 1048576 })
+            tmux_graphics(
+                "xterm-256color|rgb,sixel,title|1|off|10|20|1048576\n",
+                "auto"
+            ),
+            Some(Graphics::Sixel {
+                max_bytes: 1048576,
+                cell: Some((10, 20))
+            })
         );
         for pane in [
             "xterm-256color|rgb,nosixel|1|on|10|20|1048576",
@@ -464,12 +533,23 @@ mod tests {
             "kitty|rgb|0|off|10|20|1048576",
             "",
         ] {
-            assert_eq!(tmux_graphics(pane), None, "{pane}");
+            assert_eq!(tmux_graphics(pane, "auto"), None, "{pane}");
         }
         assert_eq!(
-            tmux_graphics("xterm-kitty|rgb||on|||"),
+            tmux_graphics("xterm-kitty|rgb||on|||", "auto"),
             Some(Graphics::Kitty { passthrough: true })
         );
+        assert_eq!(
+            tmux_graphics("xterm-ghostty|rgb||all|||", "auto"),
+            Some(Graphics::Kitty { passthrough: true })
+        );
+        assert_eq!(
+            tmux_graphics("xterm-256color|rgb||on|||", "iterm2"),
+            Some(Graphics::Iterm { passthrough: true })
+        );
+        for protocol in ["iterm2", "kitty"] {
+            assert_eq!(tmux_graphics("xterm-kitty|rgb||off|||", protocol), None);
+        }
     }
 
     #[test]

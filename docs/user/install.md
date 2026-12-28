@@ -6,7 +6,7 @@ ForkRock запускает Git из `PATH`. Нужен Git 2.45 или нове
 
 ## Бета для Apple Silicon
 
-[Формула forkrock-beta](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock-beta.rb) устанавливает программу из официального [архива 1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) на Mac с Apple Silicon и macOS 15 или новее. На других системах [соберите бету из исходников](#сборка-из-исходников) или [установите стабильную версию 1.2.0](#выбор-архива).
+[Формула forkrock-beta](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock-beta.rb) устанавливает программу из официального [архива 1.3.0-beta.2](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2) на Mac с Apple Silicon и macOS 15 или новее. На других системах [соберите бету из исходников](#сборка-из-исходников) или [установите стабильную версию 1.2.0](#выбор-архива).
 
 ### Установка беты через Homebrew
 
@@ -17,7 +17,7 @@ brew install --formula mr-lexus/tap/forkrock-beta
 forkrock-beta --diagnose
 ```
 
-В выводе должна быть строка `forkrock 1.3.0-beta.1`. Запустите `forkrock-beta` в папке проекта или укажите путь, например `forkrock-beta ~/src/atlas`. В примерах руководства заменяйте `forkrock` на `forkrock-beta`. Если установлена стабильная версия, она по-прежнему запускается командой `forkrock`.
+В выводе должна быть строка `forkrock 1.3.0-beta.2`. Запустите `forkrock-beta` в папке проекта или укажите путь, например `forkrock-beta ~/src/atlas`. В примерах руководства заменяйте `forkrock` на `forkrock-beta`. Если установлена стабильная версия, она по-прежнему запускается командой `forkrock`.
 
 Бета из Homebrew по умолчанию хранит профиль в `~/Library/Application Support/forkrock-beta`. Чтобы выбрать другую папку, задайте абсолютный путь в `FORKROCK_STATE_DIR` только для беты. Храните профили двух версий отдельно. При записи общего профиля версия 1.2.0 удаляет сохранённые решения о доверии. [Вход в ChatGPT](ai.md) остаётся общим.
 
@@ -25,16 +25,16 @@ forkrock-beta --diagnose
 
 ### Установка беты из архива
 
-Скачайте [forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz) и [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS) в пустую папку. Откройте в ней терминал. Ожидаемая сумма SHA-256 — `330f3b0abb31d4c3ac3b6d8091656c9fc5750c4810a5285e186a82debafbfe81`.
+Скачайте [forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz) и [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/SHA256SUMS) в пустую папку. Откройте в ней терминал.
 
 ```sh
 shasum -a 256 -c SHA256SUMS &&
   mkdir forkrock-beta &&
-  tar -xzf forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz -C forkrock-beta &&
+  tar -xzf forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz -C forkrock-beta &&
   ./forkrock-beta/forkrock --diagnose
 ```
 
-Убедитесь, что в выводе есть `OK` и `forkrock 1.3.0-beta.1`. В архиве программа называется `forkrock`. Чтобы хранить профиль беты отдельно от стабильной версии, укажите папку при запуске.
+Убедитесь, что в выводе есть `OK` и `forkrock 1.3.0-beta.2`. В архиве программа называется `forkrock`. Чтобы хранить профиль беты отдельно от стабильной версии, укажите папку при запуске.
 
 ```sh
 FORKROCK_STATE_DIR="$HOME/Library/Application Support/forkrock-beta" ./forkrock-beta/forkrock
@@ -58,13 +58,13 @@ forkrock --diagnose
 Для разработки используйте Rust 1.88 или новее. Нужны компоновщик, инструменты C/C++ и CMake. В Windows выберите Rust MSVC и установите компоненты C++ для Visual Studio Build Tools. В macOS нужны Command Line Tools. В Linux установите комплект системных инструментов сборки для своего дистрибутива.
 
 ```sh
-git clone --branch v1.3.0-beta.1 --depth 1 https://github.com/mr-lexus/ForkRock.git
+git clone --branch v1.3.0-beta.2 --depth 1 https://github.com/mr-lexus/ForkRock.git
 cd ForkRock
 cargo install --locked --path .
 forkrock --diagnose
 ```
 
-Cargo устанавливает программу под именем `forkrock`. Если также пользуетесь версией 1.2.0, при запуске беты задайте в `FORKROCK_STATE_DIR` абсолютный путь к отдельной папке. Чтобы собрать стабильную версию, замените `v1.3.0-beta.1` на `v1.2.0` в команде клонирования. Для проверки любой версии без установки выполните `cargo run --locked -- --diagnose` после `cd ForkRock`.
+Cargo устанавливает программу под именем `forkrock`. Если также пользуетесь версией 1.2.0, при запуске беты задайте в `FORKROCK_STATE_DIR` абсолютный путь к отдельной папке. Чтобы собрать стабильную версию, замените `v1.3.0-beta.2` на `v1.2.0` в команде клонирования. Для проверки любой версии без установки выполните `cargo run --locked -- --diagnose` после `cd ForkRock`.
 
 Обычно Cargo устанавливает программы в `~/.cargo/bin`. В PowerShell путь по умолчанию — `$HOME\.cargo\bin`. Если команда не найдена, проверьте `PATH` и откройте новый терминал.
 

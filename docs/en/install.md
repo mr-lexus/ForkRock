@@ -6,7 +6,7 @@ ForkRock runs Git from `PATH`. It requires **Git 2.45 or newer**. Run `git --ver
 
 ## Apple Silicon beta
 
-The [forkrock-beta formula](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock-beta.rb) installs the official [1.3.0-beta.1 archive](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) on Macs with Apple Silicon running macOS 15 or later. On other systems, [build from source](#build-from-source) or [install stable 1.2.0](#choose-a-release-archive).
+The [forkrock-beta formula](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock-beta.rb) installs the official [1.3.0-beta.2 archive](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2) on Macs with Apple Silicon running macOS 15 or later. On other systems, [build from source](#build-from-source) or [install stable 1.2.0](#choose-a-release-archive).
 
 ### Install the beta with Homebrew
 
@@ -17,7 +17,7 @@ brew install --formula mr-lexus/tap/forkrock-beta
 forkrock-beta --diagnose
 ```
 
-Look for `forkrock 1.3.0-beta.1` in the output. Run `forkrock-beta` in a checkout or pass a path, for example `forkrock-beta ~/src/atlas`. Use `forkrock-beta` in place of `forkrock` throughout this guide. The stable command `forkrock` stays available if installed.
+Look for `forkrock 1.3.0-beta.2` in the output. Run `forkrock-beta` in a checkout or pass a path, for example `forkrock-beta ~/src/atlas`. Use `forkrock-beta` in place of `forkrock` throughout this guide. The stable command `forkrock` stays available if installed.
 
 The Homebrew beta uses `~/Library/Application Support/forkrock-beta` by default. To override this, set `FORKROCK_STATE_DIR` to an absolute path for the beta only. Keep the two profiles separate. Version 1.2.0 drops saved trust decisions when it writes a shared profile. [ChatGPT sign-in](ai.md) is shared across versions.
 
@@ -25,16 +25,16 @@ To upgrade, run `brew update` and then `brew upgrade mr-lexus/tap/forkrock-beta`
 
 ### Manual beta download
 
-Download [forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz) and [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS) into an empty directory. Open a terminal there. The expected SHA-256 is `330f3b0abb31d4c3ac3b6d8091656c9fc5750c4810a5285e186a82debafbfe81`.
+Download [forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz) and [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/SHA256SUMS) into an empty directory. Open a terminal there.
 
 ```sh
 shasum -a 256 -c SHA256SUMS &&
   mkdir forkrock-beta &&
-  tar -xzf forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz -C forkrock-beta &&
+  tar -xzf forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz -C forkrock-beta &&
   ./forkrock-beta/forkrock --diagnose
 ```
 
-Check for `OK` and `forkrock 1.3.0-beta.1`. The archive contains the plain `forkrock` binary. To keep the beta profile separate from stable, run it with an explicit directory.
+Check for `OK` and `forkrock 1.3.0-beta.2`. The archive contains the plain `forkrock` binary. To keep the beta profile separate from stable, run it with an explicit directory.
 
 ```sh
 FORKROCK_STATE_DIR="$HOME/Library/Application Support/forkrock-beta" ./forkrock-beta/forkrock
@@ -58,13 +58,13 @@ To upgrade, run `brew update` followed by `brew upgrade mr-lexus/tap/forkrock`. 
 Development requires Rust 1.88 or later, a linker, C/C++ build tools and CMake. On Windows choose the MSVC Rust toolchain and the C++ components of Visual Studio Build Tools. On macOS install Command Line Tools. On Linux use your distribution's development tools.
 
 ```sh
-git clone --branch v1.3.0-beta.1 --depth 1 https://github.com/mr-lexus/ForkRock.git
+git clone --branch v1.3.0-beta.2 --depth 1 https://github.com/mr-lexus/ForkRock.git
 cd ForkRock
 cargo install --locked --path .
 forkrock --diagnose
 ```
 
-Cargo installs the command as `forkrock`. If you also use 1.2.0, give the beta its own absolute `FORKROCK_STATE_DIR` when you run it. For the stable release, replace `v1.3.0-beta.1` with `v1.2.0` in the clone command. To test either version without installing it, run `cargo run --locked -- --diagnose` after `cd ForkRock`.
+Cargo installs the command as `forkrock`. If you also use 1.2.0, give the beta its own absolute `FORKROCK_STATE_DIR` when you run it. For the stable release, replace `v1.3.0-beta.2` with `v1.2.0` in the clone command. To test either version without installing it, run `cargo run --locked -- --diagnose` after `cd ForkRock`.
 
 Cargo usually installs binaries in `~/.cargo/bin` (`$HOME\.cargo\bin` in PowerShell). If the command is missing, check `PATH` and open a new terminal.
 

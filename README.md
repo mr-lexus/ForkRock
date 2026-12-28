@@ -4,7 +4,7 @@
 
 ForkRock is a terminal Git client written in Rust. Review one file in a commit, compare two branches, or prepare a partial commit across staged and unstaged changes. ForkRock runs the Git executable in your `PATH`.
 
-This guide covers **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1)**. The beta adds a repository browser, remembers trusted checkouts and offers clickable shortcuts and 20 themes. For the stable release, see the [1.2.0 manual](https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/README.md).
+This guide covers **[1.3.0-beta.2](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2)**. The beta adds a repository browser, remembers trusted checkouts and offers clickable shortcuts and 20 themes. For the stable release, see the [1.2.0 manual](https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/README.md).
 
 ![History in ForkRock 1.3.0-beta.1 with the branch graph, changed files and selected patch](docs/screenshots/beta-history.png)
 
@@ -14,7 +14,7 @@ This guide covers **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases
 
 Both releases require **Git 2.45 or newer**.
 
-**1.3.0-beta.1 for Apple Silicon on macOS 15+** installs alongside stable. If you already use `mr-lexus/tap`, run `brew update` first.
+**1.3.0-beta.2 for Apple Silicon on macOS 15+** installs alongside stable. If you already use `mr-lexus/tap`, run `brew update` first.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock-beta

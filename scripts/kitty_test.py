@@ -101,7 +101,12 @@ def exercise(home, repo, env, multiplex):
             require(options() == b"on", "tmux passthrough not enabled on fixture")
         color(False)
         send(":image test.png\r")
-        wait("Press Enter")
+        wait("Kitty", "Press Enter")
+        color(True)
+        send("p")
+        wait("Pixels", "p graphics", "▀")
+        send("p")
+        wait("Kitty", "p pixels")
         color(True)
         send("\r")
         wait("Viewer closed.")
@@ -118,6 +123,8 @@ def exercise(home, repo, env, multiplex):
         send("\rj")
         wait("Image i", "test.png")
         color(True)
+        text = run("kitten", "@", "--to", address, "get-text").stdout
+        require("▀".encode() not in text, "Inline preview fell back to blocks")
         send("k")
         wait("alpha.txt", "initial")
         color(False)
@@ -139,9 +146,8 @@ def exercise(home, repo, env, multiplex):
 
 def smoke(args, home):
     common["install"](args, home)
-    # A host installation of ImageMagick would mask an icat engine regression.
-    # The normalized PNG must display with just kitten's own decoder.
-    for tool in ("magick", "convert", "identify"):
+    # Keep the test independent of external image converters.
+    for tool in ("chafa", "magick", "convert", "identify"):
         stub = home / "bin" / tool
         stub.write_text("#!/bin/sh\nexit 127\n", encoding="ascii")
         stub.chmod(0o755)

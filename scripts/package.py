@@ -23,7 +23,7 @@ RUNNERS = {
     "x86_64-apple-darwin": "macos-15-intel",
     "aarch64-apple-darwin": "macos-26",
 }
-APPLE_BETA = "1.3.0-beta.1"
+APPLE_BETA = "1.3.0-beta.2"
 
 
 def release_targets(version):
