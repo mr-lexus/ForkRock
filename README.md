@@ -4,7 +4,7 @@
 
 ForkRock is a terminal Git client written in Rust. Review one file in a commit, compare two branches, or prepare a partial commit across staged and unstaged changes. ForkRock runs the Git executable in your `PATH`.
 
-This guide covers **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1)**. The beta adds a repository browser, remembers trusted checkouts and offers clickable shortcuts and 20 themes. For the stable release, see the [1.2.0 manual](https://github.com/mr-lexus/ForkRock/blob/v1.2.0/README.md).
+This guide covers **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1)**. The beta adds a repository browser, remembers trusted checkouts and offers clickable shortcuts and 20 themes. For the stable release, see the [1.2.0 manual](https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/README.md).
 
 ![History in ForkRock 1.3.0-beta.1 with the branch graph, changed files and selected patch](docs/screenshots/beta-history.png)
 
