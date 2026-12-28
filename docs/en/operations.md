@@ -178,9 +178,15 @@ To handle a conflict from the command line, use these actions after `op`.
 
 ## Stash and recovery
 
-Press `5` for **Stashes**. Filter descriptions with `/`. Select a stash, then a file to see its diff. Use `Enter` and `Esc` to move between lists and the preview in a narrow window. Press `n` to save all changes including untracked files with a description. To save only highlighted paths, use **Stash selected…** in **Changes**.
+Press `5` or enter `:stashes` to open **Stashes**. Select a stash, then a file to see its diff. In a narrow window, press `Enter` to open the next pane or `Esc` to go back. The `/` key filters stash descriptions or file names, or searches the patch, depending on which pane has focus.
 
-Open **Actions** to apply, pop, create a branch or drop a stash. **Pop** keeps the stash on conflicts. **Branch** creates a branch at the original base and keeps the entry. Use `Ctrl+R` after another worktree changes the list.
+![Stashes in ForkRock 1.3.0-beta.1](../screenshots/beta-stashes.png)
+
+*ForkRock 1.3.0-beta.1 · The selected stash is `Group routes by trailhead`. Inspect the saved changes before applying them.*
+
+In the stash list, press `n` to save all changes including untracked files. The description is optional. To save only highlighted paths, use **Stash selected…** in **Changes**.
+
+Open **Actions** to apply, pop, create a branch or drop a stash. **Apply** keeps the entry. **Pop** removes it only after a successful application. **Branch** creates a branch at the original base and keeps the entry. Press `Ctrl+R` after another worktree changes the list. ForkRock keeps the same stash selected if it is still available.
 
 All linked worktrees share a stash list. Finish any merge or replay before stashing changes. Use `stash-push [keep-index] [untracked] [message=TEXT] [-- PATH...]`. Copy a full object ID from `stash-list` for subsequent operations.
 

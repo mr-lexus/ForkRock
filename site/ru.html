@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0e1012">
-  <meta name="description" content="ForkRock — терминальный Git-клиент на Rust. Просмотр коммитов по файлам, сравнение веток, разрешение конфликтов и работа с несколькими рабочими копиями.">
+  <meta name="description" content="Попробуйте ForkRock в браузере. Переключайте репозитории, изучайте историю и собирайте частичные коммиты в терминальном Git-клиенте на Rust.">
   <meta name="referrer" content="no-referrer">
   <title>ForkRock — Терминальный Git-клиент</title>
   <link rel="alternate" hreflang="en" href="./">
@@ -40,48 +40,67 @@
       <div class="quick">
         <div class="prompt-head"><b id="quick-label">Запуск</b><span id="quick-platform">Windows / macOS / Linux</span></div>
         <div class="command">
-          <code id="quick-command">forkrock ~/src/atlas</code>
+          <code id="quick-command">forkrock .</code>
           <button type="button" id="copy-quick" hidden>Копировать</button>
         </div>
         <div class="quick-links">
-          <a href="#install">Все сборки ↓</a>
-          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">Последний релиз ↗</a>
+          <a href="#install">Стабильные сборки ↓</a>
+          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">v1.2.0 ↗</a>
+          <a class="beta-link" href="#beta">Бета 1.3 · Apple Silicon ↓</a>
           <span id="quick-copied" role="status"></span>
         </div>
       </div>
     </div>
 
-    <section id="demo" aria-label="Интерактивный пример" tabindex="0">
-      <a href="./screenshots/history.png"><img src="./screenshots/history.png" width="1518" height="730" alt="История, файлы и патч"></a>
+    <section id="demo" aria-label="Интерактивный пример беты" tabindex="0">
+      <a href="./screenshots/beta-history.png"><img src="./screenshots/beta-history.png" alt="История коммитов, изменённые файлы и патч"></a>
     </section>
-    <p class="caption"><span>Учебный репозиторий. Команды Git не выполняются.</span>
+    <div class="caption">
+      <span>Нажмите F2 Repos, чтобы сменить учебный проект. Демо не запускает Git.</span>
       <a href="#screens">Снимки из терминала ↓</a>
-    </p>
+    </div>
 
     <section class="chapter" id="install">
       <h2><span>01</span> Установка</h2>
       <div class="setup">
         <div>
-          <h3>Архивы релиза</h3>
-          <p id="release-state" role="status">Выберите сборку на GitHub.</p>
-          <div id="assets"><a href="https://github.com/mr-lexus/ForkRock/releases/latest">GitHub Releases ↗</a></div>
-          <p>Сверьте архив с SHA256SUMS перед распаковкой. В WSL2 используйте сборку для Linux.</p>
-          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md">Требования и проверка файлов ↗</a>
-        </div>
-        <div>
-          <h3>Из исходников</h3>
-          <p>Rust ≥ 1.88 · Cargo · CMake · компилятор C/C++</p>
-          <div class="command">
-            <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
-            <button type="button" id="copy" hidden>Копировать</button>
+          <h3 id="release-state" role="status">Стабильная версия v1.2.0</h3>
+          <p>Для macOS, Windows, Linux и WSL2. Через Homebrew устанавливается стабильная версия.</p>
+          <div id="assets">
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-pc-windows-msvc.zip">Windows ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-pc-windows-msvc.zip">Windows x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-unknown-linux-gnu.tar.gz">Linux / WSL2 ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-unknown-linux-gnu.tar.gz">Linux / WSL2 x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/SHA256SUMS">Контрольные суммы</a>
           </div>
-          <span id="copied" role="status"></span>
-          <h3>Первый запуск</h3>
-          <pre class="run"><code>git --version
-forkrock --diagnose
-forkrock .</code></pre>
-          <p>Перед нажатием Y проверьте путь. Хуки и фильтры Git могут выполнять код проекта.</p>
-          <a href="https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb">Формула Homebrew ↗</a>
+          <p>Перед распаковкой сверьте архив с SHA256SUMS. В WSL2 используйте сборку для Linux.</p>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md">Инструкция по установке ↗</a>
+          <details class="source-install">
+            <summary>Собрать стабильную версию из исходников</summary>
+            <p>Rust ≥ 1.88 · Cargo · CMake · компилятор C/C++</p>
+            <div class="command">
+              <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
+              <button type="button" id="copy" hidden>Копировать</button>
+            </div>
+            <span id="copied" role="status"></span>
+          </details>
+        </div>
+        <div id="beta">
+          <h3>Предрелиз <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1">v1.3.0-beta.1 ↗</a></h3>
+          <p>Переключайте проекты через F2, смотрите отложенные изменения на вкладке 5 и выбирайте из 20 тем через :themes. В редакторе стало больше места для описания коммита.</p>
+          <p>Только Apple Silicon · macOS 15 и новее · Git от 2.45. У сборки нет подписи Developer ID и нотариального заверения Apple.</p>
+          <div class="beta-links">
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz">Скачать для Apple Silicon ↓</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS">SHA256SUMS ↓</a>
+          </div>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md#бета-для-apple-silicon">Проверить и распаковать архив ↗</a>
+          <h3>Запуск из распакованной папки</h3>
+          <pre class="run"><code>./forkrock --diagnose
+./forkrock</code></pre>
+          <p>Внутри репозитория откроется текущий проект. Вне его появится меню. Перед подтверждением доверия проверьте путь. Хуки и фильтры Git могут выполнять код проекта.</p>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/projects.md">Смена проектов и управление доверием ↗</a>
         </div>
       </div>
     </section>
@@ -90,9 +109,15 @@ forkrock .</code></pre>
       <h2><span>02</span> Снимки терминала</h2>
       <div class="captures">
         <nav id="screen-list" aria-label="Выбрать снимок">
-          <a href="./screenshots/history.png" data-description="Выберите коммит, затем файл. В этом патче появился фильтр открытых маршрутов." aria-current="true">История</a>
-          <a href="./screenshots/changes.png" data-description="В коммит попадёт отмеченный файл. Подготовленная правка Markdown останется в индексе.">Изменения</a>
-          <a href="./screenshots/commit.png" data-description="Сверьте ветку, автора и итоговый патч. Ctrl+S сразу создаст локальный коммит.">Коммит</a>
+          <b>v1.3.0-beta.1</b>
+          <a href="./screenshots/beta-navigator.png" data-description="Нажмите F2 и выберите Open local repository. Tab дополнит путь, F6 найдёт проекты во вложенных папках." aria-current="true">Репозитории</a>
+          <a href="./screenshots/beta-history.png" data-description="Проследите ветку в History. Выберите коммит, затем файл, чтобы увидеть его патч.">История</a>
+          <a href="./screenshots/beta-graph.png" data-description="Перейдите к списку коммитов и нажмите Ctrl+W z, чтобы развернуть граф. Повторите сочетание, чтобы вернуть панели.">Граф коммитов</a>
+          <a href="./screenshots/beta-changes.png" data-description="Отметьте файлы для коммита. Перетащите границу списка, чтобы дать патчу больше места.">Изменения</a>
+          <a href="./screenshots/beta-commit.png" data-description="Введите заголовок над чертой, а описание под ней. Esc сохранит черновик.">Редактор коммита</a>
+          <a href="./screenshots/beta-stashes.png" data-description="Нажмите 5, чтобы просмотреть отложенные изменения перед восстановлением.">Stashes</a>
+          <a href="./screenshots/beta-themes.png" data-description="Введите :themes и попробуйте 20 тем. Enter применит выбранную тему, Esc отменит выбор.">Темы</a>
+          <b>v1.2.0</b>
           <a href="./screenshots/branches.png" data-description="Ветка с пометкой open занята в другой рабочей копии. Нажмите H, чтобы увидеть её историю.">Ветки</a>
           <a href="./screenshots/compare.png" data-description="Только в feat/routes есть два коммита, один уже отправлен. В develop три собственных коммита.">Сравнение</a>
           <a href="./screenshots/fetch.png" data-description="Получите обновления один раз или разрешите проверку этого сервера каждые пять минут.">Fetch</a>
@@ -101,17 +126,18 @@ forkrock .</code></pre>
           <a href="./screenshots/compact.png" data-description="При такой ширине Enter открывает патч выбранного файла. Esc возвращает к списку.">75 колонок</a>
         </nav>
         <figure>
-          <a id="original" href="./screenshots/history.png" target="_blank" rel="noopener">
-            <img id="shot" loading="lazy" src="./screenshots/history.png" width="1518" height="730" alt="История">
+          <a id="original" href="./screenshots/beta-navigator.png" target="_blank" rel="noopener">
+            <img id="shot" loading="lazy" src="./screenshots/beta-navigator.png" alt="Репозитории">
           </a>
-          <figcaption><span id="shot-text">Выберите коммит, затем файл. В этом патче появился фильтр открытых маршрутов.</span><a id="png" href="./screenshots/history.png">PNG ↗</a></figcaption>
+          <figcaption><span id="shot-text">Нажмите F2 и выберите Open local repository. Tab дополнит путь, F6 найдёт проекты во вложенных папках.</span><a id="png" href="./screenshots/beta-navigator.png">PNG ↗</a></figcaption>
         </figure>
       </div>
-      <p class="capture-note">ForkRock 1.2.0 · WSL2 · JetBrainsMono Nerd Font Mono. Если значки не видны, введите <code>:icons plain</code>.</p>
+      <p class="capture-note">WSL2 · JetBrainsMono Nerd Font Mono. Если значки не видны, введите <code>:icons plain</code>.</p>
     </section>
 
     <section class="chapter" id="guide">
       <h2><span>03</span> Руководство</h2>
+      <p class="guide-note">Руководство для бета-версии 1.3. <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/release-notes.md#русский">Что нового ↗</a> · <a href="https://github.com/mr-lexus/ForkRock/blob/v1.2.0/docs/user/README.md">Инструкция для стабильной версии 1.2.0 ↗</a></p>
       <nav id="manuals" aria-label="Руководство на GitHub">
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md"><span>01</span>Установка и обновление</a>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/interface.md"><span>02</span>Клавиши и частичные коммиты</a>

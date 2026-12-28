@@ -22,7 +22,7 @@
 body, h1, h2, h3, figure, p, pre { margin: 0 }
 body { color: var(--text); background: var(--bg) }
 a, button { color: inherit; text-decoration: none }
-button, input, code, pre, kbd { font: inherit }
+button, input, textarea, code, pre, kbd { font: inherit }
 button { border: 0; padding: 0; background: none }
 a, button:not(:disabled), summary { cursor: pointer }
 :disabled { cursor: default; color: var(--muted) }
@@ -62,34 +62,60 @@ header nav { gap: clamp(16px, 2.7vw, 46px); color: #b7c1c9 }
 .command code::before { content: "$ "; color: var(--amber); user-select: none }
 .command button { border-left: 1px solid var(--line); padding-inline: 1em; font-size: .88em; color: var(--amber) }
 .command button:hover { color: var(--bg); background: var(--amber) }
-.quick-links { gap: 1.45em; flex-wrap: wrap; font-size: .88rem; margin-top: .65em; color: var(--muted) }
+.quick-links { gap: .55em 1.15em; flex-wrap: wrap; font-size: .88rem; margin-top: .65em; color: var(--muted) }
 .quick-links a:first-child, .setup a, .all { color: var(--amber) }
+.quick-links .beta-link { color: var(--aqua) }
 #quick-copied, #copied { color: var(--aqua); font-size: .85rem }
 #quick-copied:empty, #copied:empty { display: none }
 #copied { margin-top: .5em; display: block }
 
 /* Terminal */
 #demo {
+  --added: #193124; --removed: #3c2125; --syntax: #92bcfa;
+  color: var(--text);
   font-size: clamp(.85rem, 1.13vw, 1rem);
   background: var(--screen); border: 1px solid var(--edge);
   box-shadow: 5px 5px #252b2f;
   position: relative; scroll-margin-top: 8px;
 }
-#demo button:hover:not(:disabled) { background: #314049; color: white }
+#demo[data-theme="Dark Neon"] {
+  --bg: #050509; --screen: #13131d; --bar: #050509; --text: #fcfbff; --muted: #aaaac9;
+  --aqua: #ff87f9; --amber: #66ccff; --select: #341b48; --green: #c4ff63; --red: #ff767d;
+  --added: #14341f; --removed: #3b1529; --syntax: #c69aff;
+}
+#demo[data-theme="Zenburn"] {
+  --bg: #383836; --screen: #30302f; --bar: #383836; --text: #e9e9d4; --muted: #bdbfb1;
+  --aqua: #fed6af; --amber: #87d6d5; --select: #454e4a; --green: #a5dea4; --red: #ffa7a3;
+  --added: #364c3d; --removed: #523938; --syntax: #94bff3;
+}
+#demo[data-theme="Coldark Cold"], #demo[data-theme="OneHalf Light"] {
+  color-scheme: light; --line: #bbc5ce; --edge: #8593a1;
+  --bg: #f4f8fc; --screen: #f4f8fc; --bar: #e3eaf2; --text: #111b27; --muted: #3c526d;
+  --aqua: #004d96; --amber: #623fb7; --select: #c4d9ed; --green: #145d12; --red: #a11d39;
+  --added: #c8e4d7; --removed: #f5d6da; --syntax: #005f72;
+}
+#demo[data-theme="OneHalf Light"] {
+  --bg: #fafafa; --screen: #fafafa; --bar: #f1f0f3; --text: #383a42; --muted: #535562;
+  --aqua: #8e258f; --amber: #305bb5; --select: #e5d8ed; --green: #2e662e; --red: #aa2336;
+  --added: #daeedb; --removed: #f7dcdd; --syntax: #007087;
+}
+#demo button:hover:not(:disabled) { background: var(--select); color: var(--text) }
 #demo :focus-visible { outline-offset: -2px }
 .project, .toolbar, .tabs, .status, .keys, .project button, .keys button, .file, .mini-head {
   display: flex; align-items: center;
 }
 .project, .status { background: var(--bar) }
 .project { gap: .35em; white-space: nowrap; border-bottom: 1px solid var(--line) }
-.project strong, .status strong { color: #0b1115; padding: .38em .9em; background: var(--amber); letter-spacing: .04em }
+.project strong, .status strong { color: var(--bg); padding: .38em .9em; background: var(--amber); letter-spacing: .04em }
 .project button, .repo, .counts { padding: .36em .74em; gap: .65em }
-.counts { color: var(--muted) }
+.counts, .toolbar { color: var(--muted) }
+.counts { white-space: pre }
+#repos { color: var(--text) }
 .project svg { width: 1.08em; height: 1.08em; stroke: currentColor; fill: none; stroke-width: 1.5 }
 #branch { color: var(--aqua); margin-right: auto }
 #delta { color: var(--amber) }
 #enlarge { border-left: 1px solid var(--line); align-self: stretch }
-.toolbar { padding: .6em .7em; color: #b8c2c9; position: relative }
+.toolbar { padding: .6em .7em; position: relative }
 .tabs { margin-right: auto }
 .toolbar button { padding: .35em .85em; white-space: nowrap }
 .tabs span, #actions span { color: var(--amber) }
@@ -117,14 +143,14 @@ header nav { gap: clamp(16px, 2.7vw, 46px); color: #b7c1c9 }
 }
 #rows button[aria-pressed=true], #changed button[aria-pressed=true], #unique button[aria-pressed=true],
 .file:has([aria-pressed=true]), .segments button[aria-pressed=true] {
-  background: var(--select); color: #d7fff8;
+  background: var(--select); color: var(--text);
 }
 #rows i, #changed i, #code i { font-style: normal; color: var(--aqua) }
 #rows span, #changed span, #unique button, #compare-files button { overflow-wrap: anywhere }
 .history #rows button { padding-block: .41em; align-items: baseline }
 .history #rows i { color: var(--muted) }
 .history #rows button[aria-pressed=true] i { color: var(--amber) }
-#rows small { display: block; font-size: .85em; color: #a4b0ba; white-space: pre }
+#rows small { display: block; font-size: .85em; color: var(--muted); white-space: pre }
 #rows small code { color: var(--amber) }
 #changed button { flex-wrap: wrap; gap: .2em .6em }
 #changed small { margin-left: auto; white-space: pre; font-size: .88em }
@@ -135,7 +161,7 @@ header nav { gap: clamp(16px, 2.7vw, 46px); color: #b7c1c9 }
 .segments button { flex: 1; background: var(--bar); padding: .32em; overflow-wrap: anywhere }
 #sides { position: sticky; top: 0; background: var(--screen) }
 #comparison { height: 100% }
-#unique button { color: #bdc5cc }
+#unique button { color: var(--text) }
 #compare-files { display: flex; flex-wrap: wrap; margin: .35em .55em }
 #compare-files button { color: var(--aqua); width: auto; padding: .25em .6em; text-decoration: underline }
 #preview, #commit { color: var(--screen); background: var(--aqua); font-weight: bold; padding: .4em .8em }
@@ -144,18 +170,25 @@ header nav { gap: clamp(16px, 2.7vw, 46px); color: #b7c1c9 }
 .file label { display: flex; cursor: pointer; width: 2.25em; padding-left: .75em; align-self: stretch }
 .file input { font: inherit; accent-color: var(--aqua); width: 1em; margin: 0; cursor: pointer }
 #rows .file button { min-width: 0; padding-left: .45em }
-#composer { display: grid; gap: .55em; padding: .65em .7em .22em; margin-top: auto }
-#summary, #query { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--edge); min-width: 0; padding: .38em .6em }
+#composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55em; padding: .65em .7em .22em; margin-top: auto }
+.message { border: 1px solid var(--edge); background: var(--bg) }
+.message:focus-within { border-color: var(--amber) }
+.message textarea, #query, #example input { color: var(--text); background: var(--bg); border: 1px solid var(--edge); min-width: 0; padding: .38em .6em }
+.message textarea { display: block; width: 100%; resize: none; border: 0; line-height: 1.35; scrollbar-width: thin }
+.message textarea::placeholder, #example input::placeholder { color: var(--muted) }
+#summary { max-height: 4.81em; font-weight: bold }
+#divider { display: block; width: 100%; height: 1px; overflow: hidden; background: var(--edge); color: var(--text) }
+#divider:focus { height: auto; font-size: .85em; line-height: 1.7; background: var(--select) }
 #code { height: 100%; line-height: 1.43 }
 #code span { display: block; min-height: 1.43em; padding: 0 .62em; min-width: 100%; width: max-content }
 #code i { display: inline-block; font-size: .9em; text-align: right; width: 3ch; margin-right: 1.1em; color: var(--muted); user-select: none }
-#code .special { color: #92bcfa }
-#code .add { background: #193124; color: var(--green) }
-#code .remove { background: #3c2125; color: var(--red) }
+#code .special { color: var(--syntax) }
+#code .add { background: var(--added); color: var(--green) }
+#code .remove { background: var(--removed); color: var(--red) }
 .status { gap: 1.15em; color: var(--muted); font-size: .92em; min-height: 2.6em }
 .status strong { background: var(--aqua); align-self: stretch; display: flex; align-items: center }
-.keys { margin-left: auto }
-.keys button { padding: .45em .65em; gap: .5em }
+.keys { margin-left: auto; flex-wrap: wrap }
+.keys button { padding: .45em .65em; gap: .5em; white-space: nowrap }
 .keys kbd { color: var(--amber) }
 #query { flex: 1; padding: .25em }
 #query[aria-invalid=true] { color: var(--red) }
@@ -183,6 +216,10 @@ dialog button:disabled { opacity: .6 }
 dialog pre, dialog code { white-space: pre-wrap; color: var(--aqua) }
 #example { display: grid; gap: .5em; margin-bottom: 1em }
 #example .segments { margin: 0 }
+#theme-list, #project-list { display: grid; gap: .3em }
+#project-list button, #theme-list button { text-align: left }
+#project-list [aria-pressed=true], #theme-list [aria-pressed=true] { color: var(--aqua); background: var(--select) }
+#project-list [aria-pressed=true]::before, #theme-list [aria-pressed=true]::before { content: "› " }
 #nodes { display: flex; padding: 1.2em 0; gap: .5em }
 #nodes span { height: .7em; flex: 1; background: var(--edge) }
 #nodes .good { background: var(--green) }
@@ -204,6 +241,12 @@ h3 { font-size: 1rem; color: var(--aqua) }
 .setup { display: grid; grid-template-columns: 1fr 1fr; gap: 6%; font-size: .95rem }
 .setup p { margin: .55rem 0 1rem; color: #b7c1c9 }
 .setup h3:not(:first-child) { margin-top: 1.6em }
+.source-install, .guide-note { margin-block: 1rem; color: var(--muted) }
+.guide-note a { color: var(--aqua) }
+.beta-links { display: flex; flex-wrap: wrap; align-items: center; gap: .8em 1.2em; margin: 1.3em 0 }
+.beta-links a:first-child { padding: .65em .9em; background: var(--aqua); color: var(--bg); font-weight: bold }
+.beta-links a:first-child:hover { background: var(--amber); text-decoration: none }
+#beta { scroll-margin-top: 3rem }
 .setup .command { margin: .5em 0; font-size: .93em }
 .setup .command code { padding-left: 2.8ch; text-indent: -2ch }
 #assets { display: grid; grid-template-columns: 1fr 1fr }
@@ -212,7 +255,9 @@ h3 { font-size: 1rem; color: var(--aqua) }
 #assets a:last-child { grid-column: 1/-1 }
 .run { margin-top: .5em; padding-left: 1em; border-left: 2px solid var(--line) }
 .captures { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 2.5rem }
-#screen-list a { display: block; padding: .43em .65em; color: #c3cdd5; white-space: nowrap }
+#screen-list b { display: block; color: var(--muted); padding: 0 .65em .35em; font-size: .87em }
+#screen-list b:not(:first-child) { margin-top: 1.2em }
+#screen-list a { display: block; padding: .27em .65em; color: #c3cdd5; white-space: nowrap }
 #screen-list a::before { content: "  "; white-space: pre }
 #screen-list [aria-current] { color: var(--aqua); background: var(--select); font-weight: bold }
 #screen-list [aria-current]::before { content: "> " }
@@ -245,7 +290,7 @@ footer a:last-child { margin-left: auto }
   .command button { padding-inline: .75em }
   .quick .command { font-size: .95em }
   .quick-links { gap: .8em }
-  .keys button:first-child, .keys button:last-child, #view { display: none }
+  .keys button[data-command=actions], .keys button:last-child, #help { display: none }
   #panes.history { grid-template-columns: 26% 22% minmax(0, 1fr) }
   #panes { height: 23.5em }
   .toolbar button { padding-inline: .62em }
@@ -267,7 +312,7 @@ footer a:last-child { margin-left: auto }
   .quick { font-size: .96rem }
   .quick .command { font-size: 1em }
   .project, .toolbar, .status { gap: .2em }
-  .counts, .keys button:nth-child(2), #help, #find { display: none }
+  .counts, .keys button[data-command=sync], #themes, #find { display: none }
   #commands [data-command] { display: flex }
   #panes, #panes.history, #panes.branches { grid-template-columns: minmax(0,1fr) minmax(0,1fr); height: auto; gap: 1.35em .6em }
   #panes .diff { grid-column: 1/-1; height: 21em }
@@ -276,7 +321,7 @@ footer a:last-child { margin-left: auto }
   .history .files, .history .file-list { height: 16.3em }
   .history #rows button { padding-block: .31em }
   #scope { width: min(20rem, 90%) }
-  #composer { grid-template-columns: minmax(0, 1fr) minmax(0,1fr) }
+  #composer { grid-template-columns: minmax(0, 1.4fr) minmax(0,1fr); align-items: end }
   #rows button { padding-block: .3em }
   #hint { margin-left: .5em }
   .zoom #panes { min-height: max-content; flex: none }
@@ -285,6 +330,7 @@ footer a:last-child { margin-left: auto }
   #assets { grid-template-columns: 1fr 1fr }
   .captures { grid-template-columns: 1fr }
   #screen-list { display: flex; flex-wrap: wrap; gap: .2em .35em }
+  #screen-list b { width: 100% }
   #screen-list a::before { content: none !important }
   #screen-list a { padding: .5em .65em; background: var(--bar) }
   #manuals { gap: 0 3% }
@@ -303,19 +349,21 @@ footer a:last-child { margin-left: auto }
   .chapter { margin-top: 3rem }
   #manuals { grid-template-columns: 1fr }
 }
-@media (max-width: 570px) {
+@media (max-width: 590px) {
   .shell { width: calc(100% - 28px) }
   .intro { padding: 1.65rem 0 1.3rem; gap: 1.2rem }
   .intro p, .prompt-head, .quick-links { font-size: .8rem }
   .quick .command, .command { font-size: .86rem }
   .project { display: grid; grid-template-columns: 1fr auto auto auto }
-  .project strong, .repo, .keys button:first-child, .keys button:nth-child(2), #sync span { display: none }
+  .project strong, .keys button[data-command=sync], .keys button[data-command=branch], #sync span, #fetch { display: none }
+  .project button { min-width: 0 }
+  #branch svg { display: none }
   .project button, .toolbar button, .tabs button { min-height: 2.7em }
   .toolbar { padding-inline: .1em; gap: 0 }
-  .tabs { flex: 1; justify-content: space-around }
+  .tabs { flex: 1; justify-content: space-between; overflow-x: auto; scrollbar-width: thin }
   .tabs span { display: none }
   .toolbar button { padding: .35em }
-  #actions { font-size: 0; width: 34px }
+  #actions { font-size: 0; flex: 0 0 34px }
   #actions span { font-size: 1.4rem; line-height: 1 }
   #panes { padding-inline: .5em; font-size: .96em }
   #panes.history { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) }
@@ -328,7 +376,7 @@ footer a:last-child { margin-left: auto }
   #panes .diff { height: 21em }
   #code span { white-space: pre-wrap; overflow-wrap: anywhere; width: 100% }
   #code i { display: none }
-  #composer { grid-template-columns: 1fr }
+  #composer { grid-template-columns: minmax(0, 1fr) }
   .status, .keys { font-size: .95em }
   .keys button { padding: .67em .4em; gap: .35em }
   .caption, figcaption, .capture-note { font-size: .8rem }
@@ -344,9 +392,11 @@ footer a:last-child { margin-left: auto }
   .quick .command, .command { font-size: .8rem }
   .command button { padding-inline: .5em }
   .project button { padding-inline: .32em; gap: .35em }
+  .project { font-size: .9em }
   .languages { gap: 0 }
-  .tabs, .status { font-size: .9em }
-  .toolbar button { padding-inline: .25em }
+  .status { font-size: .9em }
+  .tabs { font-size: clamp(.65rem, 3.2vw, .76rem) }
+  .toolbar button { padding-inline: .16em }
   .status strong { padding-inline: .5em }
   #rows small { font-size: .82em }
   #panes .pane-title { left: .25em; max-width: calc(100% - .5em); font-size: .92em }
@@ -355,6 +405,10 @@ footer a:last-child { margin-left: auto }
   .choices button { padding-inline: .5em }
 }
 @media (max-width: 348px) {
+  .project { grid-template-columns: 1fr auto auto }
+  #sync { display: none }
+  .keys button[data-command=sync] { display: flex }
+  .keys #branches { display: none }
   .intro p { font-size: .74rem }
   .quick .command { font-size: .76rem }
   .history #rows button { font-size: .95em }

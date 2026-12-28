@@ -4,7 +4,7 @@
 
 Run `forkrock` in the project root or any subdirectory. Outside Git, it opens the [repository menu](projects.md). On first open, review the project and its linked worktrees. Git settings, filters and hooks can run programs with your permissions. Press `y` or `Y` (Cyrillic `н` or `Н`) to remember trust for this checkout, or `Esc` to cancel. Use `:revoke-trust` to remove that permission.
 
-Click any command in the bottom bar to use it. A progress indicator appears when loading takes a while, for example when reading history. In the directory picker, `F6` searches subdirectories for projects. In the main window, it opens Branches.
+The bottom bar changes with the active view. Click **Ctrl+P palette**, **F9 menu** or **F2 repos** to run the displayed command. Narrow windows show fewer shortcuts. If clicks select terminal text, enter `:mouse` to toggle mouse capture for this session.
 
 Click the project name in the top bar or press `F2`. Click the branch name or press `F3` to switch branches. Press `F4` for the full sync menu. Type to filter menus. Press `Enter` or click a row to choose an item. `Esc` closes the menu.
 
@@ -44,6 +44,10 @@ To change themes quickly, choose **Change theme** in the palette or enter `:them
 Type to filter by name. Use `↑` and `↓` to preview interface colors and syntax highlighting. The mouse wheel scrolls the list and keeps the current preview. Press `Enter` or click a theme to save it. Press `Esc` to restore the previous colors.
 
 There are 20 built-in themes. ForkRock, Gruvbox, Solarized and GitHub each have Dark and Light variants. Catppuccin includes Mocha, Macchiato, Frappé and Latte. The other dark themes are Tokyo Night, Nord, Dracula, Monokai Extended, Dark Neon and Zenburn. The other light themes are Coldark Cold and OneHalf Light.
+
+![Theme picker in ForkRock 1.3.0-beta.1](../screenshots/beta-themes.png)
+
+*ForkRock 1.3.0-beta.1 · Preview a theme before saving it with `Enter`.*
 
 ### Help and command search
 
@@ -86,7 +90,8 @@ Select **Review discard**, check the list and press `Y` to proceed or `Esc` to c
 1. For [Fetch](sync.md), press `F5` or choose **Fetch once** from the `▾` menu at the top right. Both work even when the button shows **Push** or **Pull**. The `↑` and `↓` counters compare the current branch with its upstream. Click a number to see those commits.
 2. Open [Branches](branches.md) with `F6`. Select a branch. Press `H` for its history or `C` to compare. `F7` reopens the saved comparison.
 3. In [History](history.md), select a commit, then a file. At 120 columns or more, both lists and the patch are visible together. In a narrow window, press `Enter` to go deeper or `Esc` to go back.
-4. A conflict opens [Resolve](conflicts.md). Press `F4` to return to it. Check the result before applying it, then review the index with `i`.
+4. Open [Stashes](operations.md#stash-and-recovery) with `5` or `:stashes` to inspect saved changes. For a regression search, choose **Actions → Find a regression · Bisect**.
+5. A conflict opens [Resolve](conflicts.md). Press `F4` to return to it. Check the result before applying it, then review the index with `i`.
 
 ## Icons and terminal width
 
@@ -94,7 +99,7 @@ Choose a font marked **Nerd Font Mono** in your terminal settings. For example, 
 
 Wide panes show full status labels. When a long path needs more room, ForkRock uses Git status codes. `M` means modified, `A` added, `D` deleted, `R` renamed and `?` untracked. An `I` by the status indicates staged changes.
 
-To give the diff more room, drag the **Changes** divider left or press `Ctrl+W`, then `<`. You can shrink the list to 10% of the terminal width, with a minimum of 11 columns. ForkRock remembers this width for the tab. In a narrow list, **Pick** means **For commit** and **Index** means **Git index**.
+To give the diff more room, drag the **Changes** divider left or press `Ctrl+W`, then `<`. The list can shrink to 10% of the terminal width, with a minimum of 11 columns. At 120 columns, that leaves 12 columns for the list. ForkRock remembers this width for the tab. Press `Ctrl+W =` to reset it. In a narrow list, **Pick** means **For commit** and **Index** means **Git index**.
 
 Use `:icons plain` or `:icons nerd` to set the application default for text labels or icons. At startup, `FORKROCK_ICONS` takes priority over both scopes. For one run in WSL use `FORKROCK_ICONS=plain forkrock`. In plain mode `[x]` means fully selected, `[-]` partially selected and `[ ]` unchecked.
 
@@ -102,11 +107,13 @@ Use `:icons plain` or `:icons nerd` to set the application default for text labe
 
 1. Open `1 Changes`. On first opening a branch and worktree in **For commit** mode, ForkRock checks modified tracked files that have no staged changes. Choose new files and staged edits yourself.
 2. Click a row to inspect the patch. Click the checkbox or press `x` to toggle selection. `X` selects or clears all listed files. Filtering with `/` keeps selections outside the list.
-3. Press `c` or click **Summary**. Type the subject. To add a description, click **Description** below the divider or press `Enter` twice. Arrow keys move the cursor, `Ctrl+U` clears the field and `Esc` saves a draft. Use `:drafts` to view saved variants.
+3. Press `c` or click **Summary**. Type the subject. To add a description, click **Description** below the divider or press `Enter` twice. Arrow keys move the cursor. `Ctrl+U` clears the entire message, including the subject. Press `Esc` to save a draft. Use `:drafts` to view saved variants.
 4. Check the author, branch, **Commit** list and final patch. **Remaining staged** lists edits that will stay in the index. Scroll the preview with the wheel or `PageUp` and `PageDown`.
 5. **Press `Ctrl+S` or click Commit to … in the editor to create the local commit.** This is the confirmation. There is no separate `Y` prompt. Use the button if your terminal intercepts `Ctrl+S`.
 
-A short subject takes one row. A long subject wraps on screen, leaving the remaining rows for the description. Resizing the terminal keeps the commit text intact. The divider appears only in the interface.
+A short subject takes one row. A longer subject wraps on screen. The divider and visual line breaks stay out of the commit text. Clicking the empty description inserts the blank line that separates the subject from the body in Git.
+
+The editor needs at least 48 columns and 16 rows. Below 98 columns the preview sits above the message. To switch projects while typing, press `F2`. ForkRock saves the draft for the current checkout and branch before opening the project list.
 
 ![Commit preview for feat/routes with one file to commit and one to leave staged](../screenshots/commit.png)
 
@@ -190,6 +197,8 @@ Press `:` and start typing a command. Select a suggestion with the arrows and pr
 | Action | Controls |
 |---|---|
 | Move between list and details | `Tab` or click the pane |
+| Switch repositories | `F2`, `:repos` or click the project name |
+| Search subfolders for repositories | `F6` inside the [directory picker](projects.md#find-a-repository-on-disk) |
 | Select a tab | `1` Changes, `2` History, `3` or `F6` Branches, `4` Worktrees, `5` Stashes or click a tab |
 | Focus the panel on the left or right | `Ctrl+←/→` or `Ctrl+H/L` |
 | Previous or next change | `Ctrl+↑/↓` or `Ctrl+K/J` |
@@ -202,7 +211,7 @@ Press `:` and start typing a command. Select a suggestion with the arrows and pr
 | Copy a line or selection without numbers | `y`, then confirm with `Y` |
 | Copy the path relative to the repository root | `Shift+Y`, the button before the file name or **Edit → Copy relative path** |
 | Cycle line numbers | `Shift+L` or **View → Line numbers** |
-| Find text | `/`, then `n` and `N` |
+| Filter a list or search the patch | `/` in the active pane. In a patch, `n` and `N` move between matches |
 | Go back or forward | `Ctrl+O` to go back, `Ctrl+I` or `Space →` to go forward |
 | Resize panes | Drag the divider or press `Ctrl+W`, then `<` or `>` |
 | Reset pane width | `Ctrl+W =` or `:layout reset` |

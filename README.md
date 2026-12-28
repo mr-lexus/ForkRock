@@ -1,43 +1,58 @@
 # ForkRock
 
-**English** / [Русский](docs/user/README.md) · [Interactive terminal](https://mr-lexus.github.io/ForkRock/) · [Downloads](https://github.com/mr-lexus/ForkRock/releases/latest) · [Manual](#manual)
+**English** / [Русский](docs/user/README.md) · [Interactive terminal](https://mr-lexus.github.io/ForkRock/) · [Install](#install) · [Manual](#manual) · [Release notes](docs/release-notes.md)
 
 ForkRock is a terminal Git client written in Rust. Review one file in a commit, compare two branches, or prepare a partial commit across staged and unstaged changes. ForkRock runs the Git executable in your `PATH`.
 
-![History showing five commits, four files in the selected commit and the patch for src/routes.rs](docs/screenshots/history.png)
+This guide covers **[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1)**. The beta adds a repository browser, remembers trusted checkouts and offers clickable shortcuts and 20 themes. For the stable release, see the [1.2.0 manual](https://github.com/mr-lexus/ForkRock/blob/v1.2.0/README.md).
 
-*ForkRock 1.2.0 in WSL2, using a sample repository and JetBrainsMono Nerd Font Mono. Press `2` for History. In a narrow window, press `Enter` to move from commit to file to patch and `Esc` to go back.*
+![History in ForkRock 1.3.0-beta.1 with the branch graph, changed files and selected patch](docs/screenshots/beta-history.png)
+
+*Press `2` for History. In a narrow window, press `Enter` to move from commit to file to patch and `Esc` to go back. [History in 1.2.0 on WSL2](docs/screenshots/history.png).*
 
 ## Install
 
-You need **Git 2.45 or newer**. For macOS, Linux and WSL2, use [Homebrew](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb).
+Both releases require **Git 2.45 or newer**.
+
+**1.3.0-beta.1** ships a single binary for **Apple Silicon on macOS 15+**. [Download and verify the beta](docs/en/install.md#apple-silicon-beta) or [build it from source](docs/en/install.md#build-from-source) on other platforms.
+
+**Stable 1.2.0** offers [six archives](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0). On macOS, Linux and WSL2, [Homebrew](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) installs the stable version.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock
 forkrock --diagnose
 ```
 
-On Windows, download the [x64 or ARM64 ZIP](https://github.com/mr-lexus/ForkRock/releases/latest), check it against `SHA256SUMS`, extract it and add the folder containing `forkrock.exe` to `PATH`. Inside WSL2 install the Linux build. See [installation](docs/en/install.md) for all six native builds, checksums, requirements and upgrades.
+On Windows, download the stable x64 or ARM64 ZIP, [check its SHA-256](docs/en/install.md#windows-powershell), extract it and add the folder containing `forkrock.exe` to `PATH`. Inside WSL2 install the Linux build.
 
-Run `forkrock` inside a repository or pass a path, for example `forkrock ~/src/atlas`. Check the directory before pressing `Y`. Repository configuration, hooks and filters may execute code as your user.
+## Open a project
+
+1. Run `forkrock` in a checkout or any subdirectory, or pass a path such as `forkrock ~/src/atlas`. Outside Git, ForkRock shows **Repositories**.
+2. To find a project on disk, select **Open local repository…** in **Repositories**. Type a few letters and use `Tab` to complete a path. Press `F6` to search subfolders for repositories or `Esc` to stop the search.
+3. Check the directory before pressing `Y` to trust it. Git filters and hooks can run programs as your user. ForkRock remembers this choice for the checkout. Use `:revoke-trust` to remove it.
+4. To switch projects, press `F2` or click **F2 repos** in the bottom bar. Click a project or select it and press `Enter`. In the commit editor, `F2` saves your draft before opening the list.
+
+![Searching subfolders for atl in ForkRock 1.3.0-beta.1 with a preview of atlas-web](docs/screenshots/beta-navigator.png)
 
 If icons appear as squares, select a Nerd Font Mono in your terminal or enter `:icons plain` in ForkRock.
 
 ## Make a partial commit
 
 1. Press `1`. In **For commit**, use `x` to toggle files. Review the initial selection. New files and previously staged changes need explicit selection. Press `m` only if you want to work directly with the Git index.
-2. Press `c` and enter a summary. Read **Commit** and **Remaining staged**, then check the final patch.
+2. Press `c` and enter a summary. Long subjects wrap on screen. Click **Description** below the divider or press `Enter` twice to add details. Read **Commit** and **Remaining staged**, then check the final patch.
 3. **Ctrl+S creates a local commit immediately.** Use `Esc` to keep a draft instead. Open `F4` separately to push.
 
-![Commit preview with src/routes.rs selected, docs/search.md left staged and notes.md excluded](docs/screenshots/commit.png)
+![ForkRock 1.3.0-beta.1 showing the subject “Respect seasonal closures in trail search” and two lines of description](docs/screenshots/beta-commit.png)
 
-Here only `src/routes.rs` goes into the commit. The staged edit to `docs/search.md` stays in the index. The untracked `notes.md` stays on disk.
+In the [1.2.0 example on WSL2](docs/screenshots/commit.png), only `src/routes.rs` goes into the commit. The staged edit to `docs/search.md` stays in the index. The untracked `notes.md` stays on disk.
 
 ## Compare with develop
 
 Press `F5` to fetch. Open **Branches** with `F6`, select `develop` and press `C`. Press `F7` to reopen the saved comparison. You can inspect another branch without checking it out.
 
 ![Two commits unique to feat/routes, three unique to develop, one of the two published](docs/screenshots/compare.png)
+
+*Compare in ForkRock 1.2.0 on WSL2.*
 
 | Readout | What it compares |
 |---|---|
@@ -53,6 +68,8 @@ Choose **Merge preview** first. Check the source and destination, then review th
 
 ![Resolve with the current filter and incoming sort shown side by side](docs/screenshots/resolve.png)
 
+*Resolve in ForkRock 1.2.0 on WSL2.*
+
 One side filters closed trails. The other sorts by distance. To keep both behaviors, use `e` to edit the result and `m` to mark it resolved. Simply appending both blocks may produce invalid code. Press `Enter`, review the result and confirm with `Y`. Inspect the index with `i` before continuing with `c`. See [conflicts](docs/en/conflicts.md) for rebase, deletion and abort cases.
 
 ## Keys
@@ -60,12 +77,14 @@ One side filters closed trails. The other sorts by distance. To keep both behavi
 | Keys | Action |
 |---|---|
 | `1` / `2` / `3` / `4` / `5` | Changes / History / Branches / Worktrees / Stashes |
+| `Ctrl+P` / `F9` / `:themes` | Command palette / main menu / theme preview |
 | `Ctrl` + click / `Shift` + click / `Ctrl+A` | Highlight files / range / filtered list. Right-click for group actions. |
 | `Ctrl+↑/↓` or `Ctrl+K/J` | Previous / next change in a diff |
 | `Ctrl+←/→` or `Ctrl+H/L` | Focus the panel on the left / right |
 | `F2` / `F3` | Projects / quick branch switch |
 | `F4` / `F5` | Sync or Resolve / Fetch. In Resolve, `F5` reloads and discards unapplied choices. |
-| `F6` / `F7` | Branches / Compare |
+| `F6` / `F7` | Branches / Compare. In the directory browser, `F6` searches subfolders. |
+| `Ctrl+W`, then `<` or `>` | Resize the list. You can also drag its divider. |
 | `j` `k` / `Tab` / `Ctrl+O` | Move / switch pane / go back |
 | `;` or `F10` / `?` / `q` | Actions / help / quit |
 
@@ -80,7 +99,7 @@ One side filters closed trails. The other sorts by distance. To keep both behavi
 | 05 | [Fetch, upstreams, push and pull](docs/en/sync.md) |
 | 06 | [Resolve blocks, check the index, continue or abort](docs/en/conflicts.md) |
 | 07 | [Git operations, rebase, tags and recovery](docs/en/operations.md) |
-| 08 | [Projects, worktrees, editor, shell and tmux](docs/en/projects.md) |
+| 08 | [Find repositories, switch worktrees, open an editor, shell or tmux](docs/en/projects.md) |
 | 09 | [Review notes and changes since the last review](docs/en/review.md) |
 | 10 | [Inspect images in the worktree, index or a commit](docs/en/images.md) |
 | 11 | [Open a repository, branch, commit or PR/MR form](docs/en/links.md) |
@@ -99,6 +118,6 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-Start feature branches from `develop`. Stable releases ship from `main`. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) builds x86_64 and ARM64 on Windows, macOS and Linux. Engineering notes in Russian cover [test fixtures](docs/testing.md), [terminal checks](docs/terminal.md) and [benchmarks](docs/performance.md).
+Start feature branches from `develop`. Use a release tag to build a specific version. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) packages Apple Silicon for this beta. The full release matrix covers x86_64 and ARM64 on Windows, macOS and Linux. Engineering notes in Russian cover [test fixtures](docs/testing.md), [terminal checks](docs/terminal.md) and [benchmarks](docs/performance.md).
 
 [Apache License 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

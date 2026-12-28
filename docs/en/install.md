@@ -4,9 +4,24 @@
 
 ForkRock runs Git from `PATH`. It requires **Git 2.45 or newer**. Run `git --version` in the terminal you plan to use. In WSL2 install both the Linux build of ForkRock and the Linux version of Git inside your distribution.
 
+## Apple Silicon beta
+
+[1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) has one prebuilt archive for Macs with Apple Silicon running macOS 15 or later. On other systems, [build the beta from source](#build-from-source) or [install stable 1.2.0](#choose-a-release-archive).
+
+Download [forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz) and [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS) into an empty directory. Open a terminal there. The expected SHA-256 is `330f3b0abb31d4c3ac3b6d8091656c9fc5750c4810a5285e186a82debafbfe81`.
+
+```sh
+shasum -a 256 -c SHA256SUMS &&
+  mkdir forkrock-beta &&
+  tar -xzf forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz -C forkrock-beta &&
+  ./forkrock-beta/forkrock --diagnose
+```
+
+Check for `OK` and `forkrock 1.3.0-beta.1`. Run `./forkrock-beta/forkrock` to try the beta without changing `PATH`. If macOS blocks the unsigned binary, see [compatibility and signatures](#compatibility-and-signatures).
+
 ## Homebrew
 
-The [ForkRock formula](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) installs a prebuilt archive on macOS, Linux and WSL2.
+The [ForkRock formula](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) installs **stable 1.2.0** on macOS, Linux and WSL2.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock
@@ -20,17 +35,19 @@ To upgrade, run `brew update` followed by `brew upgrade mr-lexus/tap/forkrock`. 
 Development requires Rust 1.88 or later, a linker, C/C++ build tools and CMake. On Windows choose the MSVC Rust toolchain and the C++ components of Visual Studio Build Tools. On macOS install Command Line Tools. On Linux use your distribution's development tools.
 
 ```sh
-git clone --branch develop https://github.com/mr-lexus/ForkRock.git
+git clone --branch v1.3.0-beta.1 --depth 1 https://github.com/mr-lexus/ForkRock.git
 cd ForkRock
 cargo install --locked --path .
 forkrock --diagnose
 ```
 
-Cargo usually installs binaries in `~/.cargo/bin` (`$HOME\.cargo\bin` in PowerShell). If the command is missing, check `PATH` and open a new terminal. To run the development version without installing it, use `cargo run --locked -- --diagnose`.
+For the stable release, replace `v1.3.0-beta.1` with `v1.2.0` in the clone command. To test either version without installing it, run `cargo run --locked -- --diagnose` after `cd ForkRock`.
+
+Cargo usually installs binaries in `~/.cargo/bin` (`$HOME\.cargo\bin` in PowerShell). If the command is missing, check `PATH` and open a new terminal.
 
 ## Choose a release archive
 
-Choose a published version on [GitHub Releases](https://github.com/mr-lexus/ForkRock/releases). If no release is available, build from source. Individual CI artifacts are intended for development checks.
+The six archives below are for [stable 1.2.0](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0).
 
 | System | x86_64 (Intel or AMD) | ARM64 |
 |---|---|---|

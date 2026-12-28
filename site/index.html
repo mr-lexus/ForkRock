@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0e1012">
-  <meta name="description" content="ForkRock is a terminal Git client written in Rust. Browse commits by file, compare branches, resolve conflicts and manage worktrees.">
+  <meta name="description" content="Try ForkRock in your browser. Switch repositories, inspect commit history and prepare a partial commit in a terminal Git client written in Rust.">
   <meta name="referrer" content="no-referrer">
   <title>ForkRock — Terminal Git client</title>
   <link rel="alternate" hreflang="en" href="./">
@@ -40,48 +40,67 @@
       <div class="quick">
         <div class="prompt-head"><b id="quick-label">Run</b><span id="quick-platform">Windows / macOS / Linux</span></div>
         <div class="command">
-          <code id="quick-command">forkrock ~/src/atlas</code>
+          <code id="quick-command">forkrock .</code>
           <button type="button" id="copy-quick" hidden>Copy</button>
         </div>
         <div class="quick-links">
-          <a href="#install">All builds ↓</a>
-          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">Latest release ↗</a>
+          <a href="#install">Stable builds ↓</a>
+          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">v1.2.0 ↗</a>
+          <a class="beta-link" href="#beta">Beta 1.3 · Apple Silicon ↓</a>
           <span id="quick-copied" role="status"></span>
         </div>
       </div>
     </div>
 
-    <section id="demo" aria-label="Interactive example" tabindex="0">
-      <a href="./screenshots/history.png"><img src="./screenshots/history.png" width="1518" height="730" alt="History, changed files and patch"></a>
+    <section id="demo" aria-label="Interactive beta demo" tabindex="0">
+      <a href="./screenshots/beta-history.png"><img src="./screenshots/beta-history.png" alt="Commit history, changed files and a patch"></a>
     </section>
-    <p class="caption"><span>Sample repository. No Git commands run.</span>
-      <a href="#screens">Real terminal captures ↓</a>
-    </p>
+    <div class="caption">
+      <span>Try F2 Repos to switch sample projects. This demo runs no Git commands.</span>
+      <a href="#screens">Terminal captures ↓</a>
+    </div>
 
     <section class="chapter" id="install">
       <h2><span>01</span> Install</h2>
       <div class="setup">
         <div>
-          <h3>Release archives</h3>
-          <p id="release-state" role="status">Select a build on GitHub.</p>
-          <div id="assets"><a href="https://github.com/mr-lexus/ForkRock/releases/latest">GitHub Releases ↗</a></div>
-          <p>Verify the archive against SHA256SUMS before extracting it. In WSL2 use the Linux build.</p>
-          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md">Requirements and checksums ↗</a>
-        </div>
-        <div>
-          <h3>From source</h3>
-          <p>Rust ≥ 1.88 · Cargo · CMake · C/C++ toolchain</p>
-          <div class="command">
-            <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
-            <button type="button" id="copy" hidden>Copy</button>
+          <h3 id="release-state" role="status">Stable release v1.2.0</h3>
+          <p>For macOS, Windows, Linux and WSL2. Homebrew installs the stable version.</p>
+          <div id="assets">
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-pc-windows-msvc.zip">Windows ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-pc-windows-msvc.zip">Windows x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-unknown-linux-gnu.tar.gz">Linux / WSL2 ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-unknown-linux-gnu.tar.gz">Linux / WSL2 x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/SHA256SUMS">Checksums</a>
           </div>
-          <span id="copied" role="status"></span>
-          <h3>First run</h3>
-          <pre class="run"><code>git --version
-forkrock --diagnose
-forkrock .</code></pre>
-          <p>Check the repository path before pressing Y. Git hooks and filters may execute project code.</p>
-          <a href="https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb">Homebrew formula ↗</a>
+          <p>Verify the archive against SHA256SUMS before extracting it. In WSL2 use the Linux build.</p>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md">Installation guide ↗</a>
+          <details class="source-install">
+            <summary>Build stable from source</summary>
+            <p>Rust ≥ 1.88 · Cargo · CMake · C/C++ toolchain</p>
+            <div class="command">
+              <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
+              <button type="button" id="copy" hidden>Copy</button>
+            </div>
+            <span id="copied" role="status"></span>
+          </details>
+        </div>
+        <div id="beta">
+          <h3>Preview <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1">v1.3.0-beta.1 ↗</a></h3>
+          <p>Switch projects with F2, inspect stashes with 5 and preview 20 themes with :themes. The commit editor now gives long messages more room.</p>
+          <p>Apple Silicon only · macOS 15 or later · Git 2.45 or later. This build has no Developer ID signature or Apple notarization.</p>
+          <div class="beta-links">
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz">Download for Apple Silicon ↓</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS">SHA256SUMS ↓</a>
+          </div>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md#apple-silicon-beta">Verify and unpack the archive ↗</a>
+          <h3>Run from the extracted folder</h3>
+          <pre class="run"><code>./forkrock --diagnose
+./forkrock</code></pre>
+          <p>Run inside a checkout to open it. Elsewhere, pick a project from the menu. Check the path before trusting a project. Git hooks and filters may execute its code.</p>
+          <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/projects.md">Switch projects and manage trust ↗</a>
         </div>
       </div>
     </section>
@@ -90,9 +109,15 @@ forkrock .</code></pre>
       <h2><span>02</span> Terminal captures</h2>
       <div class="captures">
         <nav id="screen-list" aria-label="Choose a screenshot">
-          <a href="./screenshots/history.png" data-description="Pick a commit, then a file. Here the patch adds a filter for open trails." aria-current="true">History</a>
-          <a href="./screenshots/changes.png" data-description="Only the checked file will go into the commit. The staged Markdown edit stays in the index.">Changes</a>
-          <a href="./screenshots/commit.png" data-description="Check the branch, author and final patch. Ctrl+S writes the local commit.">Commit</a>
+          <b>v1.3.0-beta.1</b>
+          <a href="./screenshots/beta-navigator.png" data-description="Press F2 and choose Open local repository. Tab completes the path, F6 looks inside subfolders." aria-current="true">Repositories</a>
+          <a href="./screenshots/beta-history.png" data-description="Follow a branch in History. Choose a commit, then a file to read its patch.">History</a>
+          <a href="./screenshots/beta-graph.png" data-description="Focus the commit list and press Ctrl+W z to expand the graph. Repeat to restore the panels.">Commit graph</a>
+          <a href="./screenshots/beta-changes.png" data-description="Pick files for the next commit. Drag the divider to give the patch more space.">Changes</a>
+          <a href="./screenshots/beta-commit.png" data-description="Write the summary above the divider and the description below. Esc saves the draft.">Commit editor</a>
+          <a href="./screenshots/beta-stashes.png" data-description="Press 5 to browse stashes and inspect the saved changes before restoring them.">Stashes</a>
+          <a href="./screenshots/beta-themes.png" data-description="Type :themes to preview 20 colour schemes. Enter applies the selection. Esc cancels it.">Themes</a>
+          <b>v1.2.0</b>
           <a href="./screenshots/branches.png" data-description="The branch marked open already has a worktree. Press H to read its history.">Branches</a>
           <a href="./screenshots/compare.png" data-description="Two commits belong only to feat/routes. One has been pushed. The other branch has three of its own.">Compare</a>
           <a href="./screenshots/fetch.png" data-description="Fetch once or allow a check every five minutes for this remote.">Fetch</a>
@@ -101,17 +126,18 @@ forkrock .</code></pre>
           <a href="./screenshots/compact.png" data-description="At this width, Enter takes you from the file list to the patch. Esc takes you back.">75 columns</a>
         </nav>
         <figure>
-          <a id="original" href="./screenshots/history.png" target="_blank" rel="noopener">
-            <img id="shot" loading="lazy" src="./screenshots/history.png" width="1518" height="730" alt="History">
+          <a id="original" href="./screenshots/beta-navigator.png" target="_blank" rel="noopener">
+            <img id="shot" loading="lazy" src="./screenshots/beta-navigator.png" alt="Repositories">
           </a>
-          <figcaption><span id="shot-text">Pick a commit, then a file. Here the patch adds a filter for open trails.</span><a id="png" href="./screenshots/history.png">PNG ↗</a></figcaption>
+          <figcaption><span id="shot-text">Press F2 and choose Open local repository. Tab completes the path, F6 looks inside subfolders.</span><a id="png" href="./screenshots/beta-navigator.png">PNG ↗</a></figcaption>
         </figure>
       </div>
-      <p class="capture-note">ForkRock 1.2.0 · WSL2 · JetBrainsMono Nerd Font Mono. Missing icons? Run <code>:icons plain</code>.</p>
+      <p class="capture-note">WSL2 · JetBrainsMono Nerd Font Mono. Missing icons? Run <code>:icons plain</code>.</p>
     </section>
 
     <section class="chapter" id="guide">
       <h2><span>03</span> Manual</h2>
+      <p class="guide-note">This manual covers 1.3 beta. <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/release-notes.md#english">What’s new ↗</a> · <a href="https://github.com/mr-lexus/ForkRock/blob/v1.2.0/README.md#manual">Stable v1.2.0 manual ↗</a></p>
       <nav id="manuals" aria-label="GitHub manual">
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md"><span>01</span>Install &amp; update</a>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/interface.md"><span>02</span>Keys &amp; partial commits</a>

@@ -10,7 +10,7 @@ Run `forkrock` from the checkout root or any subdirectory. ForkRock opens that p
 
 1. Press `F2`, click the project name at the top or **F2 repos** at the bottom, or enter `:repos`. In the commit editor, `F2` first saves the draft for the original checkout and branch.
 2. Type part of a name, alias, or path. Click a project once or select it with the arrow keys and press `Enter`.
-3. If prompted for trust, check the path. Git filters and hooks can run programs with your permissions. Click **Enter/Y Open** or press `Enter`, `Y`, `y`, Cyrillic `Н` or `н`. At startup, click **Trust and open** or press one of those letters. Press `Esc` to cancel.
+3. If prompted for trust, check the path. Git filters and hooks can run programs with your permissions. At startup, click **Trust and open** or press `Y`, `y`, Cyrillic `Н` or `н`. The startup prompt ignores `Enter`. When switching projects, you can also press `Enter` or click **Enter/Y Open**. Press `Esc` to cancel.
 
 ForkRock remembers your approval for this checkout. The next time you open it, ForkRock skips the prompt. Choose **Repository → Revoke saved trust** or enter `:revoke-trust` to ask again on the next open. Your current session stays active. Git operation confirmations and the CLI `--trust` flag remain separate.
 
@@ -18,14 +18,18 @@ ForkRock remembers your approval for this checkout. The next time you open it, F
 
 Select **Open local repository…** in the project list to browse folders alongside the current checkout. When you start outside a repository, browsing starts in your current directory. Use **File → Add local repository…** to register a project without switching to it or granting trust.
 
+![Directory picker showing atlas-web and its contents in ForkRock 1.3.0-beta.1](../screenshots/beta-navigator.png)
+
+*ForkRock 1.3.0-beta.1 · Press `F6` and type `atl` to find matching repositories in subfolders. The right pane previews `atlas-web`.*
+
 | Action | How |
 | --- | --- |
-| Find a folder | Type part of the name or a sequence of letters. For example, `frk` matches `ForkRock`. Paste paths with spaces without quotes. |
+| Find a folder | Type part of the name or a sequence of letters. For example, `frk` matches `ForkRock`. Use `~/` for your home directory or `../` to go up. Paste paths with spaces without quotes. |
 | Complete a path | Select a suggestion with `↑` or `↓` and press `Tab`. |
 | Open or add a repository | Click a row marked **git** or press `Enter`. A regular folder opens in the browser. |
-| Look inside | Wide terminals show a preview on the right. Click **→** at the end of a row to enter any folder, including a repository. |
+| Look inside | Select a row with `↑` or `↓`, then press `→`. You can also click **→** at the end of a row to enter a folder, including a repository. |
 | Go up or home | Click **Parent** or **Home**. With an empty input, `Backspace` goes up one level. |
-| Find repositories in subfolders | Press `F6` or click **Find Git**. The search runs in the background. Press `Esc` to stop it and restore the folder list. Press `Esc` again to close the browser. |
+| Find repositories in subfolders | Press `F6` or click **Find Git**. Search starts in the displayed directory and runs in the background. Press `Esc` to stop it and restore the folder list. Press `Esc` again to close the browser. |
 
 To initialize a repository, select **New project** and enter an absolute path to a new directory under an existing parent. Confirm creation, then confirm opening the directory.
 

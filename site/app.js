@@ -11,7 +11,7 @@ const book = "https://github.com/mr-lexus/ForkRock/blob/main/docs/" + t("en", "u
 demo.innerHTML = `
   <div class="project">
     <strong>FORKROCK</strong>
-    <span class="repo">~/atlas</span>
+    <button id="repos" class="repo" title="${t('Switch project', 'Сменить проект')} (F2)" aria-haspopup="dialog">~/atlas ▾</button>
     <button id="branch" title="${t('Switch branch', 'Сменить ветку')} (F3)" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 5v6m0-3h4l4-3"/><circle cx="4" cy="3" r="2"/><circle cx="4" cy="13" r="2"/><circle cx="12" cy="3" r="2"/></svg>feat/routes ▾</button>
     <span class="counts">I 1 &nbsp; D 2 &nbsp; ? 1</span>
     <button id="fetch" title="Fetch origin (F5)">↻ Fetch</button>
@@ -24,16 +24,18 @@ demo.innerHTML = `
       <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>2</span> History</button>
       <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1" title="Branches (F6)"><span>3</span> Branches</button>
       <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>4</span> Worktrees</button>
+      <button role="tab" aria-selected="false" aria-controls="panes" tabindex="-1"><span>5</span> Stashes</button>
     </div>
     <button id="help">Help</button>
-    <button id="view">View</button>
+    <button id="themes" aria-haspopup="dialog" title="${t('Preview themes', 'Попробовать темы')}">◐ Themes</button>
     <button id="find">Find</button>
     <button id="actions" aria-expanded="false" aria-controls="commands"><span aria-hidden="true">≡</span> Actions</button>
     <div id="commands" role="group" aria-label="Actions" hidden>
       <button id="write">Commit <kbd>c</kbd></button>
       <button id="compare">Compare <kbd>F7</kbd></button>
       <button id="resolve">Resolve conflicts</button>
-      <button id="open-bisect" aria-haspopup="dialog" aria-controls="bisect">Find a regression · Bisect <kbd>5</kbd></button>
+      <button id="open-bisect" aria-haspopup="dialog" aria-controls="bisect">Find a regression · Bisect</button>
+      <button data-command="themes">Themes</button>
       <button data-command="find">Find <kbd>/</kbd></button>
       <button data-command="help">Help <kbd>?</kbd></button>
     </div>
@@ -46,7 +48,11 @@ demo.innerHTML = `
       </div>
       <div id="rows"></div>
       <div id="composer" hidden>
-        <input id="summary" aria-label="${t('Commit summary','Заголовок коммита')}" maxlength="72" placeholder="Summary" value="Filter routes" autocomplete="off" spellcheck="false">
+        <div class="message">
+          <textarea id="summary" aria-label="${t('Commit summary','Заголовок коммита')}" rows="1" placeholder="Summary" autocomplete="off" spellcheck="false">Filter routes</textarea>
+          <button type="button" id="divider" tabindex="-1">${t("Enter → Description", "Enter → Описание")}</button>
+          <textarea id="description" aria-label="${t('Commit description','Описание коммита')}" rows="3" placeholder="Description" spellcheck="false"></textarea>
+        </div>
         <button id="commit">Commit to feat/routes</button>
       </div>
     </div>
@@ -70,11 +76,13 @@ demo.innerHTML = `
     <span id="hint"></span>
     <input id="query" type="search" aria-label="${t('Search list','Поиск в списке')}" placeholder="${t('Search list','Поиск в списке')}" hidden>
     <div class="keys">
+      <button data-command="repos"><kbd>F2</kbd> Repos</button>
       <button data-command="branch"><kbd>F3</kbd> Switch</button>
       <button data-command="sync"><kbd>F4</kbd> Sync</button>
       <button data-command="fetch"><kbd>F5</kbd> Fetch</button>
       <button id="branches"><kbd>F6</kbd> Branches</button>
       <button data-command="compare"><kbd>F7</kbd> Compare</button>
+      <button data-command="actions"><kbd>;</kbd> Actions</button>
       <button data-command="help"><kbd>?</kbd> Help</button>
     </div>
   </div>
@@ -148,6 +156,10 @@ const pages = [
     ["○", "main", ["~/atlas-main", "HEAD 42b9031", "", "Clean working tree", "origin/main · ↑0 ↓0"]],
     ["○", "fix/markers", ["~/atlas-markers", "HEAD 7b515ba", "", "Index      0", "Disk       1", "", " M src/marker.rs"]],
   ],
+  [
+    ["0", "Night map colours", ["stash@{0} · feat/routes", "src/map.rs", "", "@@ -8,2 +8,2 @@ fn background()", "-    Color::WHITE", "+    Color::NAVY", " }"]],
+    ["1", "Trailhead notes", ["stash@{1} · develop", "docs/trails.md", "", "@@ -1,1 +1,3 @@", " # Trails", "+", "+Start at the north gate."]],
+  ],
 ];
 
 // The sample uses references to the same commits on each branch. The two
@@ -206,20 +218,19 @@ const labelsTest = ["be34fd9", "Test labels", [
 const initial = ["8e0fbc9", "Import trail data", [
   ["A", "src/atlas.rs", ["@@ -0,0 +1,3 @@", "+pub struct Atlas {", "+    pub routes: Vec<Route>,", "+}"]],
 ]];
-const local = {
+let local = {
   "feat/routes": [routes, zoom, markers, tiles, initial],
   develop: [docs, contours, trails, markers, tiles, initial],
   main: [tiles, initial],
   "fix/markers": [markers, tiles, initial],
 };
-const remote = {
+let remote = {
   "origin/feat/routes": [labels, zoom, markers, tiles, initial],
   "origin/develop": [contours, trails, markers, tiles, initial],
   "origin/main": [tiles, initial],
   "origin/fix/markers": [markers, tiles, initial],
 };
 let current = "feat/routes";
-let fetched = false;
 let scope = 0;
 const panes = $("#panes");
 const modal = $("#walkthrough");
@@ -269,6 +280,10 @@ function showExample(title, ...nodes) {
 }
 
 function updateProject() {
+  $("#repos").textContent = project.path + " ▾";
+  $("#resolve").hidden = project !== projects[0];
+  $(".counts").textContent = project.counts;
+  panes.setAttribute("aria-label", project.path);
   $("#branch").lastChild.textContent = current + " ▾";
   $("#commit").lastChild.textContent = "Commit to " + current;
   $("#sync").title = t("Sync with ", "Синхронизация с ") + upstream() + " (F4)";
@@ -295,9 +310,11 @@ function showBranches(nextScope = 0, target) {
 function quickSwitch() {
   showExample("Current branch",
     element("p", t("Select a local branch. This example carries your edits across.", "Выберите локальную ветку. В примере текущие правки переносятся вместе с вами.")),
-    ...["feat/routes", "develop"].map(name => {
+    ...project.branches.map(name => {
       const button = exampleButton(name + (name === current ? "  ✓" : ""), () => {
+        saveDraft();
         current = name;
+        restoreDraft();
         modal.close();
         scope = 0;
         selected[1] = selected[2] = 0;
@@ -311,8 +328,8 @@ function quickSwitch() {
 }
 
 function fetchOrigin() {
-  if (!fetched) remote["origin/feat/routes"].unshift(labelsTest);
-  fetched = true;
+  if (!project.fetched) remote["origin/" + project.branches[0]].unshift(project.incoming);
+  project.fetched = true;
   setMenu(false);
   if (modal.open) modal.close();
   updateProject();
@@ -325,7 +342,7 @@ function showSync() {
   const outgoing = only(current, upstream());
   const incoming = only(upstream(), current);
   showExample("Sync · " + upstream(),
-    element("p", fetched ? t("Just fetched the sample remote.", "Данные примера обновлены только что.") : t("Showing the last fetch. New commits may be available.", "Данные последнего Fetch. На сервере могут быть новые коммиты.")),
+    element("p", project.fetched ? t("Just fetched the sample remote.", "Данные примера обновлены только что.") : t("Showing the last fetch. New commits may be available.", "Данные последнего Fetch. На сервере могут быть новые коммиты.")),
     element("b", "↑ " + outgoing.length + "  Not pushed"),
     ...outgoing.map(([sha, title]) => element("code", sha + "  " + title)),
     element("b", "↓ " + incoming.length + "  Not pulled"),
@@ -447,9 +464,115 @@ function resolveExample(left, right) {
 let page = 0;
 const selected = pages.map(() => 0);
 // The sample starts with two tracked edits, a staged test and one new file.
-const picked = new Set(pages[0].filter(([status]) => status === "M"));
 const summary = $("#summary");
+const description = $("#description");
 const commit = $("#commit");
+const guideStart = ["f65e31b", "Start field guide", [
+  ["A", "guide.md", ["@@ -0,0 +1,1 @@", "+# Field guide"]],
+]];
+const guideEdit = ["da835bf", "Add trail distances", [
+  ["M", "guide.md", ["@@ -1,1 +1,3 @@", " # Field guide", "+", "+River loop · 3 km"]],
+]];
+const projects = [
+  {
+    path: "~/atlas", branch: current, branches: ["feat/routes", "develop"], local, remote,
+    counts: "I 1   D 2   ? 1", changes: pages[0], trees: pages[3], stashes: pages[4],
+    drafts: new Map([[current, [summary.value, ""]]]), incoming: labelsTest,
+  },
+  {
+    path: "~/field-guide", branch: "main", branches: ["main", "trails"],
+    local: {main: [guideEdit, guideStart], trails: [guideStart]},
+    remote: {"origin/main": [guideStart], "origin/trails": [guideStart]},
+    counts: "I 0   D 1   ? 1", drafts: new Map([["main", ["Add the east trail", ""]]]),
+    changes: [
+      ["M", "guide.md", ["@@ -1,3 +1,4 @@", " # Field guide", " ", " River loop · 3 km", "+East trail · 7 km"]],
+      ["?", "photos.md", ["# Photo credits", "", "North gate · June"]],
+    ],
+    trees: [["●", "main", ["~/field-guide", "HEAD da835bf", "", "Index      0", "Disk       1", "Untracked  1", "", " M guide.md", " ? photos.md"]]],
+    stashes: [["0", "Winter notes", ["stash@{0} · main", "guide.md", "", "@@ -1,1 +1,3 @@", " # Field guide", "+", "+Check winter closures."]]],
+    incoming: ["5426dc1", "Credit contributors", [["A", "AUTHORS", ["+Atlas team"]]]],
+  },
+];
+let project = projects[0];
+const initialPicks = () => new Set(pages[0].filter(([status]) => status === "M"));
+let picked = initialPicks();
+
+function saveDraft() {
+  project.drafts.set(current, [summary.value, description.value]);
+}
+
+function restoreDraft() {
+  [summary.value, description.value] = project.drafts.get(current) || ["", ""];
+}
+
+function openProject(next) {
+  modal.close();
+  if (next === project) return;
+  saveDraft();
+  project.branch = current;
+  project.picked = picked;
+  project = next;
+  current = project.branch;
+  local = project.local;
+  remote = project.remote;
+  pages[0] = project.changes;
+  pages[3] = project.trees;
+  pages[4] = project.stashes;
+  picked = project.picked || initialPicks();
+  restoreDraft();
+  scope = 0;
+  selected.fill(0);
+  updateProject();
+  showPage(0, true);
+}
+
+function projectMenu() {
+  const search = element("input", "");
+  search.type = "search";
+  search.placeholder = t("Filter sample projects", "Поиск по учебным проектам");
+  search.setAttribute("aria-label", search.placeholder);
+  const list = element("div", "");
+  list.id = "project-list";
+  const hint = element("p", t("↑ ↓ Select · Tab complete · Enter open", "↑ ↓ Выбор · Tab дополнить · Enter открыть"));
+  let matches, cursor;
+  function filter() {
+    cursor = 0;
+    matches = projects.filter(p => p.path.includes(search.value.toLowerCase().trim()));
+    list.replaceChildren(...matches.map(p => exampleButton(p.path + (p === project ? "  ✓" : ""), () => openProject(p))));
+    if (!matches.length) list.textContent = t("No matches", "Нет совпадений");
+    markChoice(list, cursor);
+  }
+  search.addEventListener("input", filter);
+  search.addEventListener("keydown", event => {
+    if (!matches.length) return;
+    if (event.key === "Enter") openProject(matches[cursor]);
+    else if (event.key === "Tab" && !event.shiftKey && search.value !== matches[cursor].path) {
+      search.value = matches[cursor].path;
+      filter();
+    } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      cursor = (cursor + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+      markChoice(list, cursor);
+    } else return;
+    event.preventDefault();
+  });
+  filter();
+  const manual = element("a", t("Browse folders and run a deep search ↗", "Навигация по папкам и глубокий поиск ↗"));
+  manual.href = book + "projects.md";
+  showExample("F2 · Repositories", search, list, hint, manual);
+  search.focus({preventScroll: true});
+}
+
+function themeMenu() {
+  const names = ["ForkRock Dark", "Dark Neon", "Zenburn", "Coldark Cold", "OneHalf Light"];
+  const list = element("div", "");
+  list.id = "theme-list";
+  choices(list, names, names.indexOf(demo.dataset.theme || names[0]), index => {
+    demo.dataset.theme = names[index];
+    modal.close();
+  });
+  showExample(t("Try a theme", "Выберите тему"), list,
+    element("p", t("In ForkRock, use :themes to preview all 20 themes.", "В ForkRock команда :themes показывает все 20 тем.")));
+}
 
 function updateSelection() {
   $("#label").textContent = "For commit · " + picked.size + "/" + pages[0].length;
@@ -463,13 +586,26 @@ function showCommit() {
   $("#filename").textContent = t("Sample commit · ", "Пример коммита · ") + current;
   details([
     summary.value.trim(), "",
+    ...(description.value.trim() ? [...description.value.trim().split("\n"), ""] : []),
     ...files.map(([, title]) => "+ " + title),
     ...(remaining.length ? ["", "Remaining staged", ...remaining.map(([, title]) => "  " + title)] : []),
     "", t("No Git commands ran.", "Git не запускался."),
   ]);
 }
 commit.addEventListener("click", showCommit);
-summary.addEventListener("input", () => {
+const divider = $("#divider");
+divider.addEventListener("click", () => description.focus());
+function sizeSummary() {
+  if (!summary.clientWidth) return;
+  summary.style.height = "auto";
+  summary.style.height = summary.scrollHeight + "px";
+}
+window.addEventListener("resize", sizeSummary);
+for (const field of [summary, description]) field.addEventListener("input", () => {
+  if (field === summary) {
+    summary.value = summary.value.replace(/\n+/g, " ");
+    sizeSummary();
+  }
   updateSelection();
   selectRow(selected[0]);
 });
@@ -526,12 +662,14 @@ function showPage(index, focus = false) {
   });
   $("#composer").hidden = page !== 0;
   $("#scope").hidden = page !== 2;
-  $("#hint").textContent = [t("x select   c commit   F5 Fetch", "x выбор   c коммит   F5 Fetch"), t("Commit → file → patch", "Коммит → файл → патч"), t("F7 compare   F4 Sync", "F7 сравнить   F4 Sync"), t("↑ ↓ select worktree", "↑ ↓ выбор копии")][page];
+  $("#hint").textContent = [t("x select   c commit", "x выбор   c коммит"), t("Commit → file → patch", "Коммит → файл → патч"), t("F7 compare   F4 Sync", "F7 сравнить   F4 Sync"), t("↑ ↓ select worktree", "↑ ↓ выбор копии"), t("↑ ↓ inspect stash", "↑ ↓ выбор stash")][page];
   panes.classList.toggle("history", page === 1);
   panes.classList.toggle("branches", page === 2);
   $(".file-list").hidden = page !== 1;
-  if (page === 0) updateSelection();
-  else $("#label").textContent = ["", "Commits", "Branches", "Checkouts"][page] + " · " + pages[page].length;
+  if (page === 0) {
+    updateSelection();
+    sizeSummary();
+  } else $("#label").textContent = ["", "Commits", "Branches", "Checkouts", "Stashes"][page] + " · " + pages[page].length;
   $("#rows").replaceChildren(...pages[page].map((file, i) => {
     const [key, title] = file;
     const button = document.createElement("button");
@@ -573,6 +711,7 @@ function showPage(index, focus = false) {
 
 function toggleSize() {
   const expanded = document.body.classList.toggle("zoom");
+  sizeSummary();
   $("#enlarge").setAttribute("aria-pressed", expanded);
   $("#enlarge").setAttribute("aria-label", expanded ? t("Exit expanded view", "Свернуть демонстрацию") : t("Expand terminal", "Развернуть демонстрацию"));
   for (const other of $$("header, footer, .intro, .caption, .chapter")) other.inert = expanded;
@@ -584,17 +723,19 @@ function showHelp() {
     setMenu(false);
     actions.focus();
   }
-  $("#filename").textContent = t("Help", "Справка");
+  $("#filename").textContent = t("Demo controls", "Клавиши демо");
   details([
-    t("1–4    switch view", "1–4    сменить вкладку"),
+    t("1–5    switch view", "1–5    сменить вкладку"),
+    t("F2     switch project", "F2     сменить проект"),
     "F3     Switch", "F4     Sync", "F5     Fetch", "F6     Branches", "F7     Compare",
     t("← →    change view", "← →    сменить вкладку"),
     t("↑ ↓    select row", "↑ ↓    выбрать строку"),
     t("x      toggle file", "x      отметить файл"),
     t("c      edit summary", "c      ввести заголовок"),
+    t("Enter ×2  edit description", "Enter ×2  ввести описание"),
     t("Ctrl+S preview commit", "Ctrl+S показать пример коммита"),
     t("/      search list", "/      найти в списке"),
-    ";      Actions", "5      Bisect", t("Esc    back", "Esc    вернуться"),
+    ";      Actions → Bisect", t("Esc    back", "Esc    вернуться"),
   ]);
 }
 
@@ -617,6 +758,8 @@ function writeMessage() {
   summary.focus();
   summary.select();
 }
+$("#repos").addEventListener("click", projectMenu);
+$("#themes").addEventListener("click", themeMenu);
 $("#branch").addEventListener("click", quickSwitch);
 $("#fetch").addEventListener("click", fetchOrigin);
 $("#sync").addEventListener("click", showSync);
@@ -631,7 +774,7 @@ document.addEventListener("focusin", (event) => {
   if (!commands.hidden && !commands.contains(event.target) && event.target !== actions) setMenu(false);
 });
 document.addEventListener("click", (event) => {
-  if (!commands.hidden && !actions.contains(event.target)) setMenu(false);
+  if (!commands.hidden && !actions.contains(event.target) && !event.target.closest("[data-command=actions]")) setMenu(false);
 });
 $("#write").addEventListener("click", writeMessage);
 $("#open-bisect").addEventListener("click", openBisect);
@@ -661,7 +804,6 @@ query.addEventListener("blur", () => {
 
 tabs.forEach((tab, i) => tab.addEventListener("click", () => showPage(i)));
 $("#enlarge").addEventListener("click", toggleSize);
-$("#view").addEventListener("click", toggleSize);
 $("#help").addEventListener("click", showHelp);
 $("#branches").addEventListener("click", () => showBranches());
 document.addEventListener("keydown", (event) => {
@@ -673,9 +815,26 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (event.target === summary) {
+  if (demo.contains(event.target) && event.key === "F2") {
+    event.preventDefault();
+    projectMenu();
+    return;
+  }
+  if ([summary, divider, description].includes(event.target)) {
     if (event.key === "Escape") selectRow(selected[0], true);
-    else if (event.ctrlKey && event.key.toLowerCase() === "s") {
+    else if (event.target === summary && event.key === "Enter") {
+      event.preventDefault();
+      divider.focus();
+    } else if (event.target === divider && event.key === "ArrowUp") summary.focus();
+    else if (event.target === divider && event.key === "ArrowDown") description.focus();
+    else if (event.ctrlKey && event.key.toLowerCase() === "u") {
+      event.preventDefault();
+      summary.value = description.value = "";
+      updateSelection();
+      sizeSummary();
+      selectRow(selected[0]);
+      summary.focus();
+    } else if (event.ctrlKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
       showCommit();
     }
@@ -703,8 +862,7 @@ document.addEventListener("keydown", (event) => {
   // Only the demo handles application shortcuts. Keep native browser keys elsewhere.
   const inside = demo.contains(event.target);
   if (/^[1-5]$/.test(event.key) && (inside || event.target === document.body && demo.getBoundingClientRect().top < innerHeight && demo.getBoundingClientRect().bottom > 160)) {
-    if (event.key === "5") openBisect();
-    else showPage(Number(event.key) - 1, true);
+    showPage(Number(event.key) - 1, true);
     return;
   }
   if (!inside) return;
@@ -859,7 +1017,7 @@ async function releases() {
     // A missing or unreachable tap must not hide verified GitHub downloads.
     verifyFormula(unix).catch(() => { /* Keep the local launch example. */ });
   } catch {
-    status.textContent = t("Could not verify the latest release. See GitHub Releases.", "Не удалось проверить последнюю версию. Посмотрите список релизов на GitHub.");
+    // Keep the pinned stable links and matching install command available offline.
   }
 }
 

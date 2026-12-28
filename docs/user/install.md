@@ -4,9 +4,24 @@
 
 ForkRock запускает Git из `PATH`. Нужен Git 2.45 или новее. Выполните `git --version` в том терминале, где будете работать. В WSL2 используйте Linux-сборку и Linux-версию Git.
 
+## Бета для Apple Silicon
+
+Для [1.3.0-beta.1](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.1) есть один готовый архив. Он подходит для Mac с Apple Silicon и macOS 15 или новее. На других системах [соберите бету из исходников](#сборка-из-исходников) или [установите стабильную версию 1.2.0](#выбор-архива).
+
+Скачайте [forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz) и [SHA256SUMS](https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.1/SHA256SUMS) в пустую папку. Откройте в ней терминал. Ожидаемая сумма SHA-256 — `330f3b0abb31d4c3ac3b6d8091656c9fc5750c4810a5285e186a82debafbfe81`.
+
+```sh
+shasum -a 256 -c SHA256SUMS &&
+  mkdir forkrock-beta &&
+  tar -xzf forkrock-v1.3.0-beta.1-aarch64-apple-darwin.tar.gz -C forkrock-beta &&
+  ./forkrock-beta/forkrock --diagnose
+```
+
+Убедитесь, что в выводе есть `OK` и `forkrock 1.3.0-beta.1`. Для запуска беты без изменения `PATH` выполните `./forkrock-beta/forkrock`. Если macOS блокирует запуск программы без подписи, см. [Совместимость и подписи](#совместимость-и-подписи).
+
 ## Homebrew
 
-[Формула ForkRock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает готовый архив на macOS, Linux и в WSL2.
+[Формула ForkRock](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) устанавливает **стабильную версию 1.2.0** на macOS, Linux и в WSL2.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock
@@ -20,17 +35,19 @@ forkrock --diagnose
 Для разработки используйте Rust 1.88 или новее. Нужны компоновщик, инструменты C/C++ и CMake. В Windows выберите Rust MSVC и установите компоненты C++ для Visual Studio Build Tools. В macOS нужны Command Line Tools. В Linux установите комплект системных инструментов сборки для своего дистрибутива.
 
 ```sh
-git clone --branch develop https://github.com/mr-lexus/ForkRock.git
+git clone --branch v1.3.0-beta.1 --depth 1 https://github.com/mr-lexus/ForkRock.git
 cd ForkRock
 cargo install --locked --path .
 forkrock --diagnose
 ```
 
-Обычно Cargo устанавливает программы в `~/.cargo/bin`. В PowerShell путь по умолчанию — `$HOME\.cargo\bin`. Если команда не найдена, проверьте `PATH` и откройте новый терминал. Ветку разработки можно проверить без установки через `cargo run --locked -- --diagnose`.
+Чтобы собрать стабильную версию, замените `v1.3.0-beta.1` на `v1.2.0` в команде клонирования. Для проверки любой версии без установки выполните `cargo run --locked -- --diagnose` после `cd ForkRock`.
+
+Обычно Cargo устанавливает программы в `~/.cargo/bin`. В PowerShell путь по умолчанию — `$HOME\.cargo\bin`. Если команда не найдена, проверьте `PATH` и откройте новый терминал.
 
 ## Выбор архива
 
-На странице [GitHub Releases](https://github.com/mr-lexus/ForkRock/releases) выберите опубликованную версию. Если страница пуста, используйте сборку из исходников. Файлы отдельных заданий CI предназначены для проверки разработки.
+Все шесть архивов в таблице относятся к [стабильной версии 1.2.0](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0).
 
 | Система | x86_64, Intel или AMD | ARM64 |
 |---|---|---|

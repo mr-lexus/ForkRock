@@ -18,23 +18,22 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      apple_beta: ${{ steps.scope.outputs.apple_beta }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: scope
-        run: python3 -I scripts/package.py ci >> "$GITHUB_OUTPUT"
       - run: |
           node --check site/app.js
           test -s site/index.html && test -s site/ru.html && test -s site/style.css
           test -s site/mark.svg && test -s site/wordmark.svg
-          test -d docs/screenshots
+          for file in site/index.html site/ru.html; do
+            grep -oE 'screenshots/[a-z0-9-]+\.png' "$file" | sort -u |
+              while read -r image; do test -s "docs/$image" || exit 1; done
+          done
 
   publish:
     needs: check
-    if: needs.check.outputs.apple_beta == 'false'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:

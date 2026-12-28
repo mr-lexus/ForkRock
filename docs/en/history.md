@@ -8,6 +8,8 @@
 2. Click a file in **Changed files**, or press `Tab` to focus that list and use the arrow keys. The patch changes as you move. The header shows the subject, short SHA, date and author. The `+` and `-` counts give added and removed lines. Binary files have no line counts.
 3. Press `D` to toggle unified and side-by-side diffs. The split view needs at least 56 columns in the patch pane. Press `Ctrl+W z` to zoom the active pane.
 
+If a background read takes longer than 150 ms, **Reading…** appears with an animated indicator. You can still navigate. Press `Esc` to cancel the read or `Ctrl+R` to reload the current view.
+
 ![History showing the commit list, four changed files and the patch for src/routes.rs](../screenshots/history.png)
 
 *Commit `16188818` changes four files. The highlighted file accounts for four additions and one deletion out of the commit's 17 additions and one deletion.*
@@ -16,7 +18,7 @@
 |---|---|
 | 120 columns or more | Commits, changed files and patch |
 | 98–119 columns | Commits and files, then files and patch when you focus a file |
-| Below 98 columns | One pane at a time |
+| Below 98 columns | One pane at a time for text patches |
 
 Press `Enter` to go deeper. Press `Esc` or `Ctrl+O` to go back. `Tab` and `Shift+Tab` cycle through panes. The mouse wheel scrolls the pane under the pointer.
 
@@ -112,9 +114,17 @@ forkrock --trust series v1..old v1..new
 forkrock --trust origin feature main
 ```
 
-In **History**, press `g` or click **Graph g**. From other tabs, press `Space g`. Press `Ctrl+W` then `z` to expand the commit pane. Repeat to restore the other panes.
+In **History**, press `g` or click **Graph g**. From other tabs, press `Space g`. Press `g` again to return to the list.
+
+![Commit graph and file patch in ForkRock 1.3.0-beta.1](../screenshots/beta-history.png)
+
+*ForkRock 1.3.0-beta.1 · Select a commit to inspect its changed files and patch alongside the graph.*
 
 **HEAD** shows the history of the current commit. Click **All refs** to include unmerged branches, remote refs and tags. You can also switch views from **Actions**. Your checkout stays on the same branch. Enter `:more` to load the next 1,000 commits.
+
+![Commit graph in ForkRock 1.3.0-beta.1](../screenshots/beta-graph.png)
+
+*ForkRock 1.3.0-beta.1 · Focus the commit pane and press `Ctrl+W z` to expand the graph. Repeat to restore the other panes.*
 
 Colored lines connect commits to their parents. Labels identify branches and tags. A solid highlight marks the current branch. Use `:icons plain` to turn off Nerd Fonts icons.
 
