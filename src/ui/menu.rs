@@ -93,6 +93,9 @@ impl Menu {
             .filter(|(_, (s, action))| {
                 match action {
                     Action::Heading => return q.is_empty(),
+                    Action::Ai(ai_setup::Command::Select(provider)) => {
+                        return provider.name().to_lowercase().contains(&q);
+                    }
                     Action::Nav(navigation::Nav::Switch(branch)) => {
                         return branch.to_lowercase().contains(&q);
                     }

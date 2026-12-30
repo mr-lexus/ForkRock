@@ -1045,6 +1045,12 @@ mod tests {
             return Ok(());
         }
         let (_tmp, mut app) = fixture()?;
+        app.ai_profiles();
+        for ch in "browser".chars() {
+            app.menu_key(KeyCode::Char(ch).into())?;
+        }
+        assert!(app.menu.as_ref().unwrap().visible.is_empty());
+        app.close_menu();
         for mouse in [false, true] {
             for (n, p) in Provider::ALL.iter().enumerate() {
                 app.command("settings")?;
