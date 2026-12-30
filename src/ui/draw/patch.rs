@@ -290,7 +290,7 @@ impl Visual<'_> {
 #[derive(Default, Clone)]
 pub(in crate::ui) struct PatchView {
     pub gaps: Vec<context::Gap>,
-    shown: std::collections::BTreeMap<usize, [usize; 2]>,
+    pub(super) shown: std::collections::BTreeMap<usize, [usize; 2]>,
     rows: Option<Arc<Rows>>,
     // Track a visual position independently of the source cursor inside a
     // wrap or a read-only gap. A search or a hunk jump changes the source.
@@ -463,6 +463,9 @@ impl App {
         self.preview
             .view
             .fold(id, action, usize::from(rect.y - self.areas.detail.y));
+        if action != Fold::Close {
+            self.preview.syntax.context_expanded();
+        }
         true
     }
 
@@ -496,6 +499,9 @@ impl App {
             .saturating_sub(self.place.top)
             .min(usize::from(self.areas.detail.height) / 2);
         view.fold(id, action, offset);
+        if action != Fold::Close {
+            self.preview.syntax.context_expanded();
+        }
     }
 }
 

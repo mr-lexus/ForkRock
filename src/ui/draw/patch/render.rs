@@ -200,7 +200,16 @@ impl App {
                     if place.focus && y == current {
                         bg = p.panel;
                     }
-                    Line::raw(text[range].replace('\t', "    "))
+                    let Content::Context(id, i) = visual.content else {
+                        unreachable!()
+                    };
+                    diff::Highlights::default().paint(
+                        i,
+                        &text[range.clone()],
+                        range.start + 1,
+                        p,
+                        preview.syntax.colors.context(id, i, divided && side == 0),
+                    )
                 };
                 if !columns || divided {
                     let margin = rows.margin;

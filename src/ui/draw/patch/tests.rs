@@ -3,6 +3,72 @@ use crate::ui::tests::{isolated_ui_test, ready, screen};
 use forkrock::repository::output;
 use std::fs;
 
+#[test]
+fn expanded_code_keeps_both_parser_states_and_tracks_the_theme() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::draw::patch::tests::expanded_code_keeps_both_parser_states_and_tracks_the_theme",
+    )? {
+        return Ok(());
+    }
+    use ratatui::{Terminal, backend::TestBackend};
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    output(root, &["init", "--template=", "-b", "local"])?;
+    let code = (1..=42)
+        .map(|i| match i {
+            10 => "/* old\n".to_owned(),
+            30 => "*/\n".to_owned(),
+            _ => format!("let value_{i:02} = {i};\n"),
+        })
+        .collect::<String>();
+    let file = root.join("file.rs");
+    fs::write(&file, &code)?;
+    output(root, &["add", "file.rs"])?;
+    fs::write(
+        &file,
+        code.replace("/* old", "// new").replace("*/", "// end"),
+    )?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    let mut term = Terminal::new(TestBackend::new(170, 80))?;
+    term.draw(|frame| app.draw(frame))?;
+    let original = app.preview.lines.clone();
+    assert_eq!(app.preview.view.gaps.len(), 3);
+    for id in 0..3 {
+        click(&mut app, id, Fold::All)?;
+        term.draw(|frame| app.draw(frame))?;
+    }
+    for split in [false, true] {
+        app.place.split = split;
+        app.profile.light = split;
+        term.draw(|frame| app.draw(frame))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.preview.syntax.colors.context(2, 0, false).is_empty() {
+            assert!(Instant::now() < deadline, "context syntax timeout");
+            app.preview.syntax.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+        term.draw(|frame| app.draw(frame))?;
+        let cells = &term.backend().buffer().content;
+        for sample in ["let value_01", "let value_20", "let value_42"] {
+            let occurrences: Vec<_> = cells
+                .windows(sample.len())
+                .filter(|window| window.iter().map(|c| c.symbol()).collect::<String>() == sample)
+                .collect();
+            assert_eq!(occurrences.len(), if split { 2 } else { 1 });
+            let right = occurrences.last().unwrap();
+            assert_ne!(right[0].fg, right[4].fg, "{sample}");
+            if split && sample.ends_with("20") {
+                let left = occurrences[0];
+                assert_eq!(left[0].fg, left[4].fg);
+                assert_ne!(left[0].fg, right[0].fg);
+            }
+        }
+        assert_eq!(app.preview.lines, original);
+    }
+    Ok(())
+}
+
 fn mouse(app: &mut App, kind: MouseEventKind, area: Rect, modifiers: KeyModifiers) -> Result<()> {
     app.mouse(event::MouseEvent {
         kind,

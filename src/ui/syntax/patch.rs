@@ -25,6 +25,7 @@ impl Painter<'_> {
             .collect();
         let mut bytes = 4 * MAX_BYTES;
         let mut blobs = MAX_BLOBS;
+        let mut context_lines = MAX_LINES;
         for file in rows.chunk_by(|_, (_, line)| !line.starts_with("diff --git ")) {
             if self.stopped() {
                 break;
@@ -57,10 +58,63 @@ impl Painter<'_> {
             let mut base = None;
             let mut consumed = [0usize; 2];
             let mut remaining = [0; 2];
-            for &(key, row) in &file[first..] {
+            // A final gap belongs to this file even when it ends exactly at
+            // the next file header, or at the end of the preview.
+            for i in first..=file.len() {
                 if self.stopped() {
                     return;
                 }
+                let key = file.get(i).map_or(file[0].0 + i, |&(key, _)| key);
+                let row = file.get(i).map(|&(_, row)| row);
+                if let Some(&(id, ref gap, [top, bottom])) = input.gaps.get(&key) {
+                    // Reuse the validated, immutable blob already held by the view.
+                    // Walk hidden code for parser state, but store only visible runs.
+                    let through = if bottom > 0 || row.and_then(hunk).is_some() {
+                        gap.len()
+                    } else {
+                        top
+                    };
+                    // When a blob exceeds the syntax budget, spend the
+                    // remaining work on the two ends that were opened.
+                    let head = if through <= context_lines {
+                        through
+                    } else {
+                        top.min(context_lines)
+                    };
+                    let tail = through - bottom.min(context_lines - head).min(through - head);
+                    for j in (0..head).chain(tail..through) {
+                        if self.stopped() {
+                            return;
+                        }
+                        if j == tail && tail > head {
+                            parsers =
+                                languages.map(|s| s.map(|s| HighlightLines::new(s, self.theme)));
+                        }
+                        let code = gap.line(j);
+                        if context_lines == 0 || code.len() > bytes {
+                            parsers =
+                                languages.map(|s| s.map(|s| HighlightLines::new(s, self.theme)));
+                            break;
+                        }
+                        context_lines -= 1;
+                        bytes -= code.len();
+                        let visible = j < top || j >= gap.len() - bottom;
+                        let color_key = visible.then_some(Key::Context(id, j));
+                        for side in 0..2 {
+                            if let Some(parser) = &mut parsers[side]
+                                && !self.line(parser, code, color_key, 0)
+                            {
+                                parsers[side] =
+                                    languages[side].map(|s| HighlightLines::new(s, self.theme));
+                            }
+                        }
+                    }
+                    if through > head && tail == through {
+                        parsers = languages.map(|s| s.map(|s| HighlightLines::new(s, self.theme)));
+                    }
+                    consumed = gap.numbers.map(|n| n - 1 + gap.len());
+                }
+                let Some(row) = row else { break };
                 if let Some(bounds) = hunk(row) {
                     let before =
                         bounds.map(|(start, count)| start.saturating_sub(usize::from(count > 0)));
@@ -125,7 +179,7 @@ impl Painter<'_> {
                     remaining[side] -= 1;
                     consumed[side] = consumed[side].saturating_add(1);
                     if let Some(parser) = &mut parsers[side]
-                        && !self.line(parser, &row[1..], Some(key), 0)
+                        && !self.line(parser, &row[1..], Some(Key::Row(key)), 0)
                     {
                         parsers[side] = languages[side].map(|s| HighlightLines::new(s, self.theme));
                     }

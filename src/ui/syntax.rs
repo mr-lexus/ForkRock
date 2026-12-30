@@ -37,15 +37,32 @@ const MAX_LINE: usize = 8192;
 const MAX_SPANS: usize = 100_000;
 
 type Runs = Vec<(Range<usize>, Color)>;
+
+// Context rows never have Git patch offsets. Keep them distinct even when
+// two files in a preview have the same line numbers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Row(usize),
+    Context(usize, usize),
+}
+
 #[derive(Default)]
 pub(super) struct Colors {
-    rows: BTreeMap<usize, Runs>,
+    rows: BTreeMap<Key, Runs>,
     // A context line may be a comment on just one side of a split diff.
-    before: BTreeMap<usize, Runs>,
+    before: BTreeMap<Key, Runs>,
 }
 
 impl Colors {
     pub fn runs(&self, key: usize, left: bool) -> &[(Range<usize>, Color)] {
+        self.lookup(Key::Row(key), left)
+    }
+
+    pub fn context(&self, id: usize, line: usize, left: bool) -> &[(Range<usize>, Color)] {
+        self.lookup(Key::Context(id, line), left)
+    }
+
+    fn lookup(&self, key: Key, left: bool) -> &[(Range<usize>, Color)] {
         if left && let Some(runs) = self.before.get(&key) {
             return runs;
         }
@@ -94,6 +111,7 @@ impl Source {
 #[derive(Default)]
 pub(super) struct Cache {
     theme: Option<Theme>,
+    expanded: bool,
     task: Option<Task<Colors>>,
     pub colors: Colors,
 }
@@ -118,13 +136,20 @@ impl Cache {
     }
 
     pub fn prepare(&mut self, theme: Theme, input: impl FnOnce() -> Option<Input>) {
-        if self.theme == Some(theme) {
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            self.colors = Colors::default();
+        } else if !self.expanded {
             return;
         }
-        self.theme = Some(theme);
-        self.colors = Colors::default();
+        self.expanded = false;
         self.task = input()
             .map(|input| Task::start(false, move |cancel| Ok(input.highlight(theme, cancel))));
+    }
+
+    pub fn context_expanded(&mut self) {
+        // Keep the current patch visible while the worker adds the new lines.
+        self.expanded = true;
     }
 }
 
@@ -134,6 +159,7 @@ pub(super) struct Input {
     text: String,
     byte_keys: bool,
     second_column: Option<usize>,
+    gaps: BTreeMap<usize, (usize, super::context::Gap, [usize; 2])>,
 }
 
 impl Input {
@@ -170,7 +196,20 @@ impl Input {
             text: text.into(),
             byte_keys,
             second_column: None,
+            gaps: BTreeMap::new(),
         })
+    }
+
+    pub fn with_context(
+        mut self,
+        gaps: &[super::context::Gap],
+        shown: &BTreeMap<usize, [usize; 2]>,
+    ) -> Self {
+        for (id, gap) in gaps.iter().enumerate() {
+            let visible = shown.get(&id).copied().unwrap_or_default();
+            self.gaps.insert(gap.insert, (id, gap.clone(), visible));
+        }
+        self
     }
 
     pub fn conflict(root: &Path, path: &str, columns: &[(String, Vec<String>)]) -> Option<Self> {
@@ -197,6 +236,7 @@ impl Input {
             cancel,
             colors: Colors::default(),
             remaining: MAX_SPANS,
+            context_remaining: MAX_SPANS,
         };
         match &self.source {
             Source::Plain => {}
@@ -236,6 +276,7 @@ struct Painter<'a> {
     cancel: &'a AtomicBool,
     colors: Colors,
     remaining: usize,
+    context_remaining: usize,
 }
 
 impl Painter<'_> {
@@ -272,7 +313,7 @@ impl Painter<'_> {
             } else {
                 row
             };
-            if !self.line(&mut parser, code, Some(i), row.len() - code.len()) {
+            if !self.line(&mut parser, code, Some(Key::Row(i)), row.len() - code.len()) {
                 parser = HighlightLines::new(syntax, self.theme);
             }
         }
@@ -282,7 +323,7 @@ impl Painter<'_> {
         &mut self,
         parser: &mut HighlightLines<'_>,
         code: &str,
-        key: Option<usize>,
+        key: Option<Key>,
         mut offset: usize,
     ) -> bool {
         if code.len() > MAX_LINE {
@@ -292,6 +333,10 @@ impl Painter<'_> {
             return false;
         };
         let Some(key) = key else { return true };
+        let remaining = match key {
+            Key::Row(_) => &mut self.remaining,
+            Key::Context(..) => &mut self.context_remaining,
+        };
         let mut runs = Runs::new();
         for (style, part) in tokens {
             if part.is_empty() {
@@ -309,10 +354,10 @@ impl Painter<'_> {
             {
                 range.end = end;
             } else {
-                if self.remaining == 0 {
+                if *remaining == 0 {
                     break;
                 }
-                self.remaining -= 1;
+                *remaining -= 1;
                 runs.push((offset..end, color));
             }
             offset = end;

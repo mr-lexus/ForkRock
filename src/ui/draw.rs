@@ -472,6 +472,7 @@ impl App {
                     &self.preview.source,
                     &self.preview.lines,
                 )
+                .map(|input| input.with_context(&self.preview.view.gaps, &self.preview.view.shown))
             });
             let can_split = (self.place.split || browsing)
                 && detail.width >= 56
