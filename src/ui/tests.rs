@@ -1211,7 +1211,10 @@ fn ignore_menu_reviews_only_untracked_rules() -> Result<()> {
     assert!(!root.join(".gitignore").exists());
     app.open_settings();
     choose(&mut app, "Ignore rules")?;
-    choose(&mut app, "Add rule")?;
+    let rules = screen(&mut app, 80, 20)?;
+    assert!(rules.contains("+ Add rule") && rules.contains("Switch to local"));
+    app.menu_key(KeyCode::Tab.into())?;
+    app.menu_key(KeyCode::Enter.into())?;
     app.editor.as_mut().unwrap().insert("*.local");
     app.save_editor(true)?;
     assert_eq!(app.confirm.as_ref().unwrap().args[4], "*.local");

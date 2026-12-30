@@ -136,11 +136,7 @@ fn direction(status: &Status) -> Direction {
 
 impl App {
     pub(super) fn projects_menu(&mut self) -> Result<()> {
-        let mut items = vec![
-            (
-                format!("{}Open local repository…", self.icon("  ")),
-                Action::Browse { add_only: false },
-            ),
+        let actions = vec![
             (
                 format!("{}New project · absolute path…", self.icon("  ")),
                 Action::Input(Mode::Command, "project init ".into()),
@@ -150,27 +146,34 @@ impl App {
                 Action::Tab(Tab::Worktrees),
             ),
         ];
-        items.extend(projects::choices()?.into_iter().map(|(id, label)| {
-            (
-                format!("{}{label}", self.icon(" ")),
-                Action::Run(vec!["open".into(), id.to_string()]),
-            )
-        }));
-        self.menu("Repositories", items);
+        let items = projects::choices()?
+            .into_iter()
+            .map(|(id, label)| {
+                (
+                    format!("{}{label}", self.icon(" ")),
+                    Action::Run(vec!["open".into(), id.to_string()]),
+                )
+            })
+            .collect();
+        self.list_menu(
+            "Repositories",
+            "Search repositories…",
+            vec![
+                ("Open local repository", Action::Browse { add_only: false }),
+                ("Actions ▾", Action::More(actions)),
+            ],
+            items,
+        );
         Ok(())
     }
 
     pub(super) fn branches_menu(&mut self) -> Result<()> {
         self.ws.validate()?;
         ensure!(!self.ws.repo.bare, "Open a worktree to switch branches");
-        let mut items = vec![
+        let actions = vec![
             (
                 format!("{}Manage local and remote branches  F6", self.icon("  ")),
                 Action::Tab(Tab::Branches),
-            ),
-            (
-                format!("{}New branch from HEAD…", self.icon("  ")),
-                Action::Branch(branches::BranchAction::New),
             ),
             (
                 format!("{}Compare with current branch…", self.icon("  ")),
@@ -190,20 +193,45 @@ impl App {
                 "refs/heads/",
             ],
         )?;
-        for name in refs.lines() {
+        let mut branches = refs
+            .lines()
+            .map(|name| (self.local_branch_rank(name), name))
+            .collect::<Vec<_>>();
+        branches.sort_by_key(|&(rank, _)| rank);
+        let mut items = Vec::new();
+        let mut previous = None;
+        for ((group, _), name) in branches {
+            if previous != Some(group) {
+                items.push((
+                    ["CURRENT", "RECENT", "LOCAL"][group as usize].into(),
+                    Action::Heading,
+                ));
+                previous = Some(group);
+            }
             let suffix = if self.ws.status.branch == name {
-                "   · current".into()
+                String::new()
             } else if let Some(tree) = self.ws.members.iter().find(|tree| tree.branch == name) {
                 format!("   · open {}", tree.path.display())
             } else {
                 String::new()
             };
             items.push((
-                plain_text(&format!("{}{name}{suffix}", self.icon("  "))),
+                plain_text(&format!(
+                    "{}{name}{suffix}",
+                    if group == 0 { "● " } else { "  " }
+                )),
                 Action::Nav(Nav::Switch(name.into())),
             ));
         }
-        self.menu("Branches", items);
+        self.list_menu(
+            "Branches",
+            "Search branches…",
+            vec![
+                ("+ New branch", Action::Branch(branches::BranchAction::New)),
+                ("Actions ▾", Action::More(actions)),
+            ],
+            items,
+        );
         Ok(())
     }
 
@@ -768,6 +796,63 @@ mod tests {
     fn git(root: &Path, args: &[&str]) -> Result<String> {
         let data = forkrock::repository::output(root, args)?;
         Ok(String::from_utf8(data)?.trim().to_owned())
+    }
+
+    #[test]
+    fn branch_picker_separates_tools_from_branch_search() -> Result<()> {
+        use crate::ui::tests::{isolated_ui_test, screen};
+        if !isolated_ui_test(
+            "ui::navigation::tests::branch_picker_separates_tools_from_branch_search",
+        )? {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        git(root, &["init", "--template=", "-b", "main"])?;
+        git(root, &["config", "user.name", "Test"])?;
+        git(root, &["config", "user.email", "user@example.invalid"])?;
+        git(root, &["commit", "--allow-empty", "-m", "base"])?;
+        git(root, &["branch", "topic"])?;
+        git(root, &["branch", "other"])?;
+        let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+        app.profile.recent_branches = vec!["topic".into()];
+        app.branches_menu()?;
+        let view = screen(&mut app, 88, 22)?;
+        for label in [
+            "CURRENT",
+            "RECENT",
+            "LOCAL",
+            "+ New branch",
+            "Actions",
+            "Search branches",
+        ] {
+            assert!(view.contains(label), "{view}");
+        }
+        app.menu_key(KeyCode::Down.into())?;
+        assert!(
+            matches!(app.menu.as_ref().unwrap().current(), Some(Action::Nav(Nav::Switch(s))) if s == "topic")
+        );
+        for c in "compare".chars() {
+            app.menu_key(KeyCode::Char(c).into())?;
+        }
+        assert_eq!(app.menu.as_ref().unwrap().count(), 0);
+        app.menu_key(KeyCode::Enter.into())?;
+        assert!(app.menu.is_some() && app.confirm.is_none());
+        let narrow = screen(&mut app, 40, 10)?;
+        assert!(narrow.contains("Actions"), "{narrow}");
+        let button = app.areas.menu_tools[1];
+        app.menu_mouse(event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: button.x,
+            row: button.y,
+            modifiers: KeyModifiers::NONE,
+        })?;
+        assert_eq!(app.menu.as_ref().unwrap().title, "Actions");
+        app.menu_key(KeyCode::Esc.into())?;
+        assert_eq!(app.menu.as_ref().unwrap().query, "compare");
+        app.menu_key(KeyCode::F(6).into())?;
+        assert!(app.menu.is_none() && app.place.tab == Tab::Branches);
+        Ok(())
     }
 
     fn apply(app: &mut App, op: &str) -> Result<()> {

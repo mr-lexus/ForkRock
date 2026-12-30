@@ -47,6 +47,7 @@ pub(super) struct Areas {
     pub line_checks: Vec<(Rect, usize, bool)>,
     pub menu: Rect,
     pub menu_popup: Rect,
+    pub menu_tools: Vec<Rect>,
     pub menu_first: usize,
     pub review_ready: bool,
     pub draft: desktop::message::Draft,

@@ -24,11 +24,12 @@ impl App {
                     Action::Run(plan.args),
                 ));
                 items.push(("Cancel".into(), Action::Cancel));
-                items.extend(
-                    plan.files
-                        .into_iter()
-                        .map(|name| (name, Action::Unavailable("Included in discard"))),
-                );
+                items.extend(plan.files.into_iter().map(|name| {
+                    (
+                        format!("  · {name}"),
+                        Action::Unavailable("Included in discard"),
+                    )
+                }));
             }
             Err(reason) => {
                 items.push((

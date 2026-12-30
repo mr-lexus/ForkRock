@@ -172,14 +172,15 @@ impl App {
     fn branch_rank(&self, b: &Branch) -> (u8, usize) {
         if !b.local() {
             (3, 0)
-        } else if b.name() == self.ws.status.branch {
+        } else {
+            self.local_branch_rank(b.name())
+        }
+    }
+
+    pub(super) fn local_branch_rank(&self, name: &str) -> (u8, usize) {
+        if name == self.ws.status.branch {
             (0, 0)
-        } else if let Some(n) = self
-            .profile
-            .recent_branches
-            .iter()
-            .position(|s| s == b.name())
-        {
+        } else if let Some(n) = self.profile.recent_branches.iter().position(|s| s == name) {
             (1, n)
         } else {
             (2, 0)

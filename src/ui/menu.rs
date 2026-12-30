@@ -3,6 +3,8 @@ use settings::{Kind, Setting};
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Heading,
+    More(Vec<(String, Action)>),
     Ai(ai_setup::Command),
     AiPath(std::path::PathBuf),
     Browse { add_only: bool },
@@ -43,6 +45,9 @@ pub(super) enum Action {
 }
 
 pub(super) struct Menu {
+    pub tools: Vec<(&'static str, Action)>,
+    pub focused_tool: Option<usize>,
+    pub placeholder: &'static str,
     pub kind: Kind,
     pub parent: Option<Box<Menu>>,
     pub section: Option<menubar::Section>,
@@ -61,6 +66,22 @@ impl Menu {
     pub fn current(&self) -> Option<&Action> {
         self.visible.get(self.selected).map(|&i| &self.items[i].1)
     }
+    pub fn heading(&self, n: usize) -> bool {
+        self.visible
+            .get(n)
+            .is_some_and(|&i| matches!(self.items[i].1, Action::Heading))
+    }
+
+    pub fn branches(&self) -> bool {
+        matches!(self.tools.first(), Some((_, Action::Branch(_))))
+    }
+
+    pub fn count(&self) -> usize {
+        self.visible
+            .iter()
+            .filter(|&&i| !matches!(self.items[i].1, Action::Heading))
+            .count()
+    }
     pub(super) fn filter(&mut self) {
         let q = self.query.to_lowercase();
         // A provider's status describes its settings. Searching should select the field.
@@ -70,6 +91,16 @@ impl Menu {
             .iter()
             .enumerate()
             .filter(|(_, (s, action))| {
+                match action {
+                    Action::Heading => return q.is_empty(),
+                    Action::Nav(navigation::Nav::Switch(branch)) => {
+                        return branch.to_lowercase().contains(&q);
+                    }
+                    Action::Ignore(ignore::Command::Row(_, rule)) => {
+                        return rule.to_lowercase().contains(&q);
+                    }
+                    _ => {}
+                }
                 if filter_ai && matches!(action, Action::Unavailable(_)) {
                     return false;
                 }
@@ -82,15 +113,24 @@ impl Menu {
             })
             .map(|(i, _)| i)
             .collect();
-        self.selected = 0;
+        self.focused_tool = None;
+        self.selected = usize::from(self.heading(0));
         self.scroll.follow_selection();
     }
     fn move_by(&mut self, n: isize) {
+        self.focused_tool = None;
         self.scroll.follow_selection();
         self.selected = self
             .selected
             .saturating_add_signed(n)
             .min(self.visible.len().saturating_sub(1));
+        if self.heading(self.selected) {
+            if n < 0 && self.selected > 0 {
+                self.selected -= 1;
+            } else {
+                self.selected += 1;
+            }
+        }
     }
 }
 
@@ -100,6 +140,9 @@ impl App {
         self.count = 0;
         self.last_click = None;
         self.menu = Some(Menu {
+            tools: Vec::new(),
+            focused_tool: None,
+            placeholder: "Type to filter…",
             kind: Kind::Plain,
             parent: None,
             section: None,
@@ -111,6 +154,30 @@ impl App {
             visible: (0..items.len()).collect(),
             items,
         });
+    }
+
+    pub(super) fn list_menu(
+        &mut self,
+        title: impl Into<String>,
+        placeholder: &'static str,
+        tools: Vec<(&'static str, Action)>,
+        items: Vec<(String, Action)>,
+    ) {
+        self.menu(title, items);
+        let m = self.menu.as_mut().unwrap();
+        m.placeholder = placeholder;
+        m.tools = tools;
+        m.selected = usize::from(m.heading(0));
+    }
+
+    fn choose_tool(&mut self, index: usize) -> Result<()> {
+        let Some((_, action)) = self.menu.as_ref().and_then(|m| m.tools.get(index)).cloned() else {
+            return Ok(());
+        };
+        if !matches!(action, Action::More(_) | Action::Browse { .. }) {
+            self.menu = None;
+        }
+        self.action(action)
     }
     pub(super) fn icon<'a>(&self, glyph: &'a str) -> &'a str {
         if self.icons { glyph } else { "" }
@@ -282,6 +349,12 @@ impl App {
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
         self.notice.clear();
         match action {
+            Action::Heading => {}
+            Action::More(items) => {
+                let parent = self.menu.take();
+                self.menu("Actions", items);
+                self.menu.as_mut().unwrap().parent = parent.map(Box::new);
+            }
             Action::OpenSettings => self.open_settings(),
             Action::Ai(cmd) => self.ai_action(cmd)?,
             Action::AiPath(path) => self.choose_cli_path(path)?,
@@ -345,6 +418,9 @@ impl App {
         let Some(&i) = m.visible.get(n) else {
             return Ok(());
         };
+        if m.heading(n) {
+            return Ok(());
+        }
         let action = m.items[i].1.clone();
         if !matches!(
             action,
@@ -361,6 +437,23 @@ impl App {
         };
         match k.code {
             Esc | F(9) => self.close_menu(),
+            F(6) if m.branches() && k.kind == KeyEventKind::Press => {
+                self.menu = None;
+                self.tab(self::Tab::Branches);
+            }
+            Tab | BackTab if !m.tools.is_empty() => {
+                let count = m.tools.len() + 1;
+                let pos = m.focused_tool.map_or(0, |i| i + 1);
+                let step = if k.code == Tab { 1 } else { count - 1 };
+                m.focused_tool = ((pos + step) % count).checked_sub(1);
+            }
+            Left | Right if m.focused_tool.is_some() => {
+                let len = m.tools.len();
+                m.focused_tool = Some(
+                    (m.focused_tool.unwrap() + if k.code == Left { len - 1 } else { 1 }) % len,
+                );
+            }
+            Down | Up if m.focused_tool.is_some() => m.focused_tool = None,
             Tab | BackTab if m.kind.scope().is_some() && k.kind == KeyEventKind::Press => {
                 self.setting_action(Setting::Scope)?;
             }
@@ -399,6 +492,9 @@ impl App {
                 m.filter();
             }
             Enter if k.kind == KeyEventKind::Press && self.areas.menu.height > 0 => {
+                if let Some(i) = m.focused_tool {
+                    return self.choose_tool(i);
+                }
                 let n = m.selected;
                 self.choose_menu(n)?;
             }
@@ -412,6 +508,15 @@ impl App {
             return Ok(());
         };
         let area = self.areas.menu;
+        if m.kind == Down(MouseButton::Left)
+            && let Some(i) = self
+                .areas
+                .menu_tools
+                .iter()
+                .position(|rect| rect.contains(Position::new(m.column, m.row)))
+        {
+            return self.choose_tool(i);
+        }
         match m.kind {
             Down(MouseButton::Left) | Moved if menu.section.is_some() && m.row == 0 => {
                 let hit = self
@@ -435,14 +540,15 @@ impl App {
             }
             Down(MouseButton::Left) if area.contains(Position::new(m.column, m.row)) => {
                 let index = self.areas.menu_first + usize::from(m.row - area.y);
-                if index < menu.visible.len() {
+                if index < menu.visible.len() && !menu.heading(index) {
+                    menu.focused_tool = None;
                     menu.selected = index;
                     menu.scroll.follow_selection();
                     self.choose_menu(index)?;
                 }
             }
             Down(_)
-                if menu.kind != Kind::Plain
+                if (menu.kind != Kind::Plain || !menu.tools.is_empty())
                     && self
                         .areas
                         .menu_popup

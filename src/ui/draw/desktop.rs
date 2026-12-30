@@ -828,7 +828,7 @@ impl App {
             _ => 18,
         };
         let sample = themes && (self.areas.detail.width == 0 || area.width < w + 27);
-        let header = 1 + u16::from(sample);
+        let header = 1 + u16::from(sample) + u16::from(!m.tools.is_empty());
         let h = (area.height - 2).min(m.items.len().clamp(3, max_rows) as u16 + header + 3);
         let rect = if themes && area.width >= w + 27 {
             // Keep the patch visible while previewing colours.
@@ -864,7 +864,7 @@ impl App {
                 Kind::Settings(_) => "Search settings…",
                 Kind::Themes(_) => "Search themes…",
                 Kind::Privacy => "Named searches will be kept.",
-                _ => "Type to filter…",
+                _ => m.placeholder,
             }
         } else {
             &m.query
@@ -894,6 +894,24 @@ impl App {
                 row(inner, 1),
             );
         }
+        if !m.tools.is_empty() {
+            let mut x = inner.x;
+            for (i, (name, _)) in m.tools.iter().enumerate() {
+                let width = (name.width() as u16 + 2).min(inner.right().saturating_sub(x));
+                if i == 1 {
+                    x = inner.right() - width;
+                }
+                let rect = Rect::new(x, inner.y + 1, width, 1);
+                self.areas.menu_tools.push(rect);
+                let paint = if m.focused_tool == Some(i) {
+                    bold(p.bg).bg(p.accent)
+                } else {
+                    bold(p.accent).bg(p.select)
+                };
+                frame.render_widget(Paragraph::new(format!("[{name}]")).style(paint), rect);
+                x += width;
+            }
+        }
         self.areas.menu = Rect::new(
             inner.x,
             inner.y + header,
@@ -913,6 +931,13 @@ impl App {
             m.visible.len(),
         );
         for n in first..(first + capacity).min(m.visible.len()) {
+            if m.heading(n) {
+                frame.render_widget(
+                    Paragraph::new(format!(" {}", m.label(n))).style(bold(p.muted).bg(p.bg)),
+                    row(self.areas.menu, (n - first) as u16),
+                );
+                continue;
+            }
             if m.kind != Kind::Plain {
                 dialog::render_item(frame, row(self.areas.menu, (n - first) as u16), p, m, n);
                 continue;
@@ -928,7 +953,7 @@ impl App {
             } else {
                 clipped(label, width)
             };
-            let active = n == m.selected;
+            let active = n == m.selected && m.focused_tool.is_none();
             let unavailable = matches!(m.items[m.visible[n]].1, Action::Unavailable(_));
             frame.render_widget(
                 Paragraph::new(format!("{}{}", if active { " › " } else { "   " }, text)).style(
@@ -945,7 +970,12 @@ impl App {
         }
         if m.visible.is_empty() {
             frame.render_widget(
-                Paragraph::new("   No matches").style(style(p.muted)),
+                Paragraph::new(if m.query.is_empty() {
+                    "   No items yet"
+                } else {
+                    "   No matches"
+                })
+                .style(style(p.muted)),
                 row(self.areas.menu, 0),
             );
         }
@@ -955,13 +985,18 @@ impl App {
                 dialog::hint(m, inner.width, self.preferences.env_icons.is_some())
             }
             _ if m.section.is_some() => " ←→ menu  ↑↓ item  Enter  Esc",
+            _ if m.branches() && inner.width >= 48 => {
+                " Enter Switch  Tab Actions  F6 Manage  Esc Close"
+            }
+            _ if m.branches() => " Enter Switch  Tab  F6 Manage  Esc",
+            _ if !m.tools.is_empty() => " Enter Open  Tab Actions  Esc",
             _ => " ↑↓ choose   Enter open   Esc back",
         };
         self.areas.shortcuts(row(inner, inner.height - 1), keys);
         let summary = if m.kind != Kind::Plain && !m.visible.is_empty() {
             format!("{keys}   {}/{}", m.selected + 1, m.visible.len())
         } else {
-            format!("{keys}   {} results", m.visible.len())
+            format!("{keys}   {} results", m.count())
         };
         let footer = if summary.width() <= usize::from(inner.width) {
             &summary

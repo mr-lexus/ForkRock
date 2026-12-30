@@ -168,7 +168,7 @@ def exercise(pane, state):
             "Missing alternate screen, SGR mouse, focus or paste mode")
     pane.split(38)
     for label, marker in (("Ctrl+P palette", "Search commands"), ("F9 menu", "Clone repository"),
-                          ("F2 repos", "Open local repository"), ("F3 switch", "Manage local and remote branches"),
+                          ("F2 repos", "Open local repository"), ("F3 switch", "Search branches"),
                           ("F5 fetch", "Add remote…")):
         pane.click(label, pane.rows)
         pane.contains(marker)
@@ -391,7 +391,7 @@ def smoke(args, home, pane_type=Pane, before_exercise=None):
 
         pane.send("\x1bOQ")
         pane.contains("Open local repository")
-        pane.send("\r")
+        pane.send("\t\r")
         pane.contains("F6 Find Git", "Preview")
         pane.click("F6 Find Git")
         pane.contains("Git repositories", "F6 Folders", "other-project")
@@ -983,7 +983,7 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
     index = repo / ".git/index"
     before = index.read_bytes()
 
-    checked, empty = "\uf14a", "\uf096"
+    checked, empty = "[x]", "[ ]"
 
     def keyboard_commit(pane):
         pane.contains("For commit", "1/3", "first-disk-edit")
@@ -1004,9 +1004,10 @@ def commit_smoke(home, env, pane_type, *, mouse=False):
                                     ("\x1bOS", "sync", "Sync · main")):
             for shortcut in (key, f":{command}\r"):
                 pane.send(shortcut)
-                pane.contains(title, "Type to filter")
+                prompt = {"repos": "Search repositories", "branches": "Search branches"}.get(command, "Type to filter")
+                pane.contains(title, prompt)
                 pane.send("\x1b")
-                pane.wait(f"close {command}", lambda lines: "Type to filter" not in "\n".join(lines))
+                pane.wait(f"close {command}", lambda lines: prompt not in "\n".join(lines))
 
         pane.click(checked, 5)
         pane.contains("0/3")

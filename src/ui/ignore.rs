@@ -94,23 +94,21 @@ impl App {
                     Destination::Project => (
                         "Project · .gitignore",
                         Destination::Local,
-                        "Local · .git/info/exclude",
+                        "Switch to local",
                     ),
                     Destination::Local => (
                         "Local · .git/info/exclude",
                         Destination::Project,
-                        "Project · .gitignore",
+                        "Switch to project",
                     ),
                 };
                 let mut add = args.clone();
                 add.push("add".into());
-                let mut items = vec![
-                    (format!("Switch to {label}"), action(Command::Manage(next))),
-                    (
-                        "Add rule…".into(),
-                        action(Command::Input(add, String::new())),
-                    ),
+                let tools = vec![
+                    ("+ Add rule", action(Command::Input(add, String::new()))),
+                    (label, action(Command::Manage(next))),
                 ];
+                let mut items = Vec::new();
                 for (line, body) in state.rows {
                     args.push(line.to_string());
                     items.push((
@@ -119,7 +117,12 @@ impl App {
                     ));
                     args.pop();
                 }
-                self.menu(format!("Ignore rules · {current}"), items);
+                self.list_menu(
+                    format!("Ignore rules · {current}"),
+                    "Search rules…",
+                    tools,
+                    items,
+                );
             }
             Command::Row(mut args, body) => {
                 let mut remove = args.clone();
