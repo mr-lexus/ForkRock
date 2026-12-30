@@ -29,7 +29,7 @@ impl Topic {
                     "Inside a view",
                     &[
                         ("↑ / ↓", "Move through a list"),
-                        ("j / k", "Move down or up"),
+                        ("j / k", "Move down or up · Russian layout о / л works too"),
                         ("Enter", "Open the selected item"),
                         ("Tab", "Focus the next pane"),
                         ("Ctrl+W z", "Zoom or restore the pane"),
@@ -153,7 +153,8 @@ impl Topic {
                     &[
                         ("Y", "Copy the relative file path"),
                         ("v", "Start a line selection"),
-                        ("y", "Review the lines to copy"),
+                        ("y", "Review the selected text or lines before copying"),
+                        ("Double-click", "Select a word in the diff"),
                         ("p", "Pick a changed line for commit"),
                         ("Drag", "Select text or paint checkboxes"),
                     ],
@@ -278,7 +279,7 @@ impl Topic {
                 (
                     "Sync and compare",
                     &[
-                        ("F3", "Choose a branch"),
+                        ("F3", "Search branches · Tab for New branch and Actions"),
                         ("F4", "Open sync actions"),
                         ("F5", "Fetch from a remote"),
                         ("F7", "Choose a comparison target"),
@@ -414,6 +415,10 @@ impl Topic {
                             "F8 / Space a",
                             "Generate from the Git index or review a suggestion",
                         ),
+                        (
+                            "Choose a model from server",
+                            "Request a list without project data",
+                        ),
                         ("Test model", "Send a separate test without project data"),
                         (
                             "API key",
@@ -440,8 +445,8 @@ impl Topic {
                     &[
                         ("Program", "Choose a trusted executable outside the project"),
                         (
-                            "SHA-256",
-                            "Ask your administrator for the digest of a build verified to isolate tools",
+                            "Show SHA-256",
+                            "Compare with an independently verified build before trusting the CLI",
                         ),
                         (
                             "Claude Code",

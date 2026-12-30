@@ -8,6 +8,12 @@ The bottom bar changes with the active view. Click **Ctrl+P palette**, **F9 menu
 
 Click the project name in the top bar or press `F2`. Click the branch name or press `F3` to switch branches. Press `F4` for the full sync menu. Type to filter menus. Press `Enter` or click a row to choose an item. `Esc` closes the menu.
 
+**Branches** searches branch names only. The list groups the current, recent and remaining local branches. Press `Enter` to switch. Use **+ New branch** to create a branch, **Actions** for other commands and `F6` for the full list including remotes.
+
+In **Branches**, **Repositories** and **Ignore rules**, press `Tab` to focus the buttons. Choose one with the arrow keys and press `Enter`. Press `Esc` in **Actions** to return to the search results.
+
+Shortcuts work by key position in English and Russian layouts. For example, `j` and `о` move down, while `Space a` and `Space ф` invoke AI. Your `:map` bindings still apply. Text fields and searches keep the typed characters. Use Latin `Y` to confirm directly.
+
 ![Changes showing the index, disk and untracked counters and the patch for src/routes.rs](../screenshots/changes.png)
 
 *`I 1` counts one staged file, `D 1` one tracked file with unstaged edits and `? 1` one untracked file. Only `src/routes.rs` is checked for this commit.*
@@ -45,7 +51,7 @@ To change themes quickly, choose **Change theme** in the palette or enter `:them
 
 Type to filter by name. Use `↑` and `↓` to preview interface colors and syntax highlighting. The mouse wheel scrolls the list and keeps the current preview. Press `Enter` or click a theme to save it. Press `Esc` to restore the previous colors.
 
-There are 20 built-in themes. ForkRock, Gruvbox, Solarized and GitHub each have Dark and Light variants. Catppuccin includes Mocha, Macchiato, Frappé and Latte. The other dark themes are Tokyo Night, Nord, Dracula, Monokai Extended, Dark Neon and Zenburn. The other light themes are Coldark Cold and OneHalf Light.
+The 26 themes include 10 light and 16 dark palettes. Click **All**, **Light** or **Dark** or use `←` and `→` to filter while searching. Try Deep Tide, Amber Graphite or Plum Rose for a dark background, or Warm Paper, Glacier or Sage for a light one.
 
 ![Theme picker in ForkRock 1.3.0-beta.1](../screenshots/beta-themes.png)
 
@@ -162,7 +168,9 @@ Some file conversions, renames and binary changes require a whole-file operation
 
 Press `Ctrl+↓` to jump to a change and `x` to select it. Use `v`, movement keys and `x` for a range. The first hunk or range selected with `x` narrows a whole-file selection. If the file or index changes after selecting lines, refresh with `Ctrl+R` and review the selection again.
 
-ForkRock detects each file’s language from its name and extension. Syntax highlighting works offline in all themes, in diffs, file views, Blame, Resolve and commit previews.
+ForkRock detects each file’s language from its name and extension. Syntax highlighting works offline in all themes, in diffs, file views, Blame, Resolve and commit previews. Expanded context keeps its syntax colours in unified and split diffs.
+
+Drag across code to select a fragment or double-click a word. A split diff keeps the selection on one side. Press `y` or right-click and choose **Copy selected text**. Review and confirm the copy. ForkRock preserves tabs and omits line numbers. Press `Esc` to clear the selection. Commit checkboxes and line selection with `v` work independently.
 
 A faint green background marks added lines and a faint red background marks removed lines. A brighter background highlights changed words and punctuation. Rewrapping and indentation receive less emphasis. Copying and selecting lines still use the original text.
 
