@@ -262,6 +262,22 @@ def clipboard_smoke(t, profile, head):
     t.wait("Copied to clipboard", "alpha.txt", "disk-change")
     require(output.read_bytes() == head.encode(), "Clipboard tool received the wrong text")
 
+    # Select only "disk" and copy it through the real mouse/key decoder.
+    # Esc clears the fragment, so y should then copy the original patch line.
+    rows = t.wait("disk-change")
+    y, line = next((i + 1, line) for i, line in enumerate(rows) if "disk-change" in line)
+    x = line.index("disk-change") + 1
+    t.send(f"\x1b[<0;{x};{y}M\x1b[<32;{x + 3};{y}M\x1b[<0;{x + 3};{y}m")
+    esc = key(27, 1, 27)
+    for keys, expected in (("y", b"disk"), (esc + "y", b"+disk-change")):
+        t.send(keys)
+        rows = t.wait("Copy to clipboard", "Clipboard tool", "Y Copy")
+        require("system default" not in "\n".join(rows), "Clipboard mock is missing")
+        t.send(key(89, 21, 89, 16))
+        t.wait("Copied to clipboard", check=lambda r: "Copy to clipboard" not in "\n".join(r))
+        require(output.read_bytes() == expected, f"Expected clipboard bytes {expected!r}")
+    t.send(esc)
+
 
 def ai_smoke(t, profile, esc):
     t.send(":settings\r")
