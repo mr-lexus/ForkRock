@@ -285,9 +285,31 @@ fn repository_shortcut_shadows_application_binding() -> Result<()> {
     assert_eq!(app.effective_bindings()["J"], "j");
     assert!(app.command("map q k").is_err());
     app.command("map J k")?;
+    // Saving a binding returns to the searchable settings menu.
+    app.menu = None;
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    assert_eq!(app.shortcut(key('О')), KeyCode::Char('k'));
+    app.command("map О h")?;
+    assert_eq!(app.shortcut(key('О')), KeyCode::Char('h'));
+    app.command("unmap О")?;
+    app.prefix = Some(' ');
+    assert_eq!(app.shortcut(key('ф')), KeyCode::Char('a'));
+    assert_eq!(app.shortcut(key('О')), KeyCode::Char('J'));
+    app.prefix = None;
+    assert_eq!(app.shortcut(key('с')), KeyCode::Char('c'));
+    app.open_editor(Mode::Draft, String::new());
+    assert_eq!(app.shortcut(key('с')), KeyCode::Char('с'));
+    assert_eq!(
+        app.shortcut(KeyEvent::new(KeyCode::Char('ы'), KeyModifiers::CONTROL)),
+        KeyCode::Char('s')
+    );
+    app.editor = None;
+    app.confirm = Some(Confirmation::new(vec!["discard".into()], String::new()));
+    assert_eq!(app.shortcut(key('Н')), KeyCode::Char('Н'));
     let mut reopened = open(&repo)?;
     assert_eq!(reopened.effective_bindings()["J"], "k");
     reopened.command("settings")?;
+    assert_eq!(reopened.shortcut(key('о')), KeyCode::Char('о'));
     press(&mut reopened, Tab)?;
     search(&mut reopened, "keyboard")?;
     reopened.choose_menu(0)?;

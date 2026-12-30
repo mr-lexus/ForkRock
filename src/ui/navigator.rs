@@ -373,7 +373,8 @@ impl Picker {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 let page = self.areas.list.height as isize;
-                match k.code {
+                let code = super::keyboard::control_key(k);
+                match code {
                     Esc => return self.action(Action::Cancel),
                     Char('c') if ctrl => return true,
                     _ if self.checking.is_some() => {}
@@ -392,7 +393,7 @@ impl Picker {
                         return self.action(Action::Enter);
                     }
                     _ => {
-                        self.edit.edit(k.code, ctrl);
+                        self.edit.edit(code, ctrl);
                         self.edited();
                     }
                 }

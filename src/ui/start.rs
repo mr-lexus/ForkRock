@@ -159,7 +159,7 @@ pub(super) fn choose(screen: &mut Screen) -> Result<Option<Repo>> {
         };
         let mut submit = false;
         match event {
-            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match keyboard::control_key(k) {
                 KeyCode::Esc if creating => {
                     creating = false;
                     confirm = false;
@@ -176,7 +176,10 @@ pub(super) fn choose(screen: &mut Screen) -> Result<Option<Repo>> {
                 KeyCode::Up => index = index.saturating_sub(1),
                 KeyCode::Down => index += 1,
                 _ if !confirm => {
-                    field.edit(k.code, k.modifiers.contains(KeyModifiers::CONTROL));
+                    field.edit(
+                        keyboard::control_key(k),
+                        k.modifiers.contains(KeyModifiers::CONTROL),
+                    );
                     index = 0;
                 }
                 _ => {}

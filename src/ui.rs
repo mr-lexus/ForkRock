@@ -10,6 +10,7 @@ mod files;
 mod help;
 mod ignore;
 mod images;
+mod keyboard;
 mod pick;
 use explorer::Panel;
 mod fetch;
@@ -2555,6 +2556,7 @@ impl App {
         if k.kind == KeyEventKind::Release {
             return Ok(());
         }
+        k.code = self.shortcut(k);
         if self.busy.as_ref().is_some_and(|job| job.write) {
             if k.code == Esc || ctrl && k.code == Char('c') {
                 self.cancel()
@@ -2683,20 +2685,6 @@ impl App {
                 self.quit = true
             }
             return Ok(());
-        }
-        if !ctrl
-            && self.prefix.is_none()
-            && let Char(c) = k.code
-            && let Some(mapped) = {
-                let key = c.to_string();
-                self.profile
-                    .keys
-                    .get(&key)
-                    .or_else(|| self.preferences.global.keys.get(&key))
-            }
-            .and_then(|s| s.chars().next())
-        {
-            k.code = Char(mapped);
         }
         self.notice.clear();
         if self.place.help.is_some() && self.prefix.is_none() && !ctrl && self.help_key(k.code)? {
@@ -2829,8 +2817,8 @@ impl App {
             return Ok(());
         }
         let count = std::mem::take(&mut self.count).max(1) as isize;
-        if matches!(k.code, Char('L' | 'Д'))
-            || (matches!(k.code, Char('l' | 'д')) && k.modifiers.contains(KeyModifiers::SHIFT))
+        if matches!(k.code, Char('L'))
+            || (matches!(k.code, Char('l')) && k.modifiers.contains(KeyModifiers::SHIFT))
         {
             return self.set_numbers("");
         }
@@ -2927,9 +2915,9 @@ impl App {
             }
             Char('G') => self.step(isize::MAX),
             Char(c @ ('0' | '$' | 'w' | 'b')) if self.place.focus => self.text_motion(c),
-            Char('i' | 'ш') if self.selected_path().is_some() => self.file("image")?,
-            Char('Y' | 'Н') => self.copy_path()?,
-            Char('y' | 'н') if k.modifiers.contains(KeyModifiers::SHIFT) => self.copy_path()?,
+            Char('i') if self.selected_path().is_some() => self.file("image")?,
+            Char('Y') => self.copy_path()?,
+            Char('y') if k.modifiers.contains(KeyModifiers::SHIFT) => self.copy_path()?,
             Char('y') if self.place.focus => self.copy_lines()?,
             Char(c @ ('g' | '[' | ']')) => self.prefix = Some(c),
             Char('c') => self.begin_commit(),
