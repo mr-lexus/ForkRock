@@ -4,7 +4,13 @@
 
 ForkRock is a terminal Git client written in Rust. Review one file in a commit, compare two branches, or prepare a partial commit across staged and unstaged changes. ForkRock runs the Git executable in your `PATH`.
 
-This guide covers **[1.3.0-beta.2](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2)**. The beta adds a repository browser, remembers trusted checkouts and offers clickable shortcuts and 20 themes. For the stable release, see the [1.2.0 manual](https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/README.md).
+**[ForkRock 1.3.0](https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0)** is the stable release. Browse repositories, switch between trusted checkouts and review expanded diff lines with syntax highlighting.
+
+- Use the same letter keys for shortcuts on English and Russian keyboard layouts. Search and text fields keep the characters you type.
+- Press `F3` to search branches. Press `Tab` to reach **New branch** and **Actions** separately from the results.
+- In a diff, drag across text or double-click a word. Press `y`, review the selection and confirm to copy it without line numbers.
+- Open `:themes` and use `←` / `→` to filter 26 themes by **All**, **Light** or **Dark**.
+- Press `F8` to [connect an AI provider](docs/en/ai.md) and request a commit message. ForkRock asks before sending the staged patch.
 
 ![History in ForkRock 1.3.0-beta.1 with the branch graph, changed files and selected patch](docs/screenshots/beta-history.png)
 
@@ -12,30 +18,26 @@ This guide covers **[1.3.0-beta.2](https://github.com/mr-lexus/ForkRock/releases
 
 ## Install
 
-Both releases require **Git 2.45 or newer**.
-
-**1.3.0-beta.2 for Apple Silicon on macOS 15+** installs alongside stable. If you already use `mr-lexus/tap`, run `brew update` first.
-
-```sh
-brew install --formula mr-lexus/tap/forkrock-beta
-forkrock-beta --diagnose
-```
-
-Run `forkrock-beta` in your project. Homebrew gives the beta a [separate profile](docs/en/install.md#apple-silicon-beta). You can also [verify and extract the archive](docs/en/install.md#manual-beta-download) or [build from source](docs/en/install.md#build-from-source).
-
-**Stable 1.2.0** offers [six archives](https://github.com/mr-lexus/ForkRock/releases/tag/v1.2.0). On macOS, Linux and WSL2, [Homebrew](https://github.com/mr-lexus/homebrew-tap/blob/main/Formula/forkrock.rb) installs the stable version.
+**Stable 1.3.0** requires **Git 2.45 or newer**. Choose one of [six release archives](docs/en/install.md#choose-a-release-archive), [build from source](docs/en/install.md#build-from-source) or use Homebrew on macOS, Linux and WSL2. If you already use `mr-lexus/tap`, run `brew update` first.
 
 ```sh
 brew install --formula mr-lexus/tap/forkrock
 forkrock --diagnose
 ```
 
-On Windows, download the stable x64 or ARM64 ZIP, [check its SHA-256](docs/en/install.md#windows-powershell), extract it and add the folder containing `forkrock.exe` to `PATH`. Inside WSL2 install the Linux build.
+On Windows, download the x64 or ARM64 ZIP, [check its SHA-256](docs/en/install.md#windows-powershell), extract it and add the folder containing `forkrock.exe` to `PATH`. Inside WSL2 install the Linux build.
+
+On **Apple Silicon with macOS 15+**, you can install the beta alongside stable. The Homebrew commands `forkrock` and `forkrock-beta` use the same 1.3.0 archive and SHA-256 checksum. They keep [separate profiles](docs/en/install.md#apple-silicon-beta) by default and share ChatGPT sign-in.
+
+```sh
+brew install --formula mr-lexus/tap/forkrock-beta
+forkrock-beta --diagnose
+```
 
 ## Open a project
 
-1. Run `forkrock-beta` in a checkout or any subdirectory, or pass a path such as `forkrock-beta ~/src/atlas`. For a source or archive install, use `forkrock`. Outside Git, ForkRock shows **Repositories**.
-2. To find a project on disk, select **Open local repository…** in **Repositories**. Type a few letters and use `Tab` to complete a path. Press `F6` to search subfolders for repositories or `Esc` to stop the search.
+1. Run `forkrock` in a checkout or any subdirectory, or pass a path such as `forkrock ~/src/atlas`. Outside Git, ForkRock shows **Repositories**.
+2. To find a project on disk, select **Open local repository** in **Repositories**. Type a few letters and use `Tab` to complete a path. Press `F6` to search subfolders for repositories or `Esc` to stop the search.
 3. Check the directory before pressing `Y` to trust it. Git filters and hooks can run programs as your user. ForkRock remembers this choice for the checkout. Use `:revoke-trust` to remove it.
 4. To switch projects, press `F2` or click **F2 repos** in the bottom bar. Click a project or select it and press `Enter`. In the commit editor, `F2` saves your draft before opening the list.
 
@@ -91,6 +93,7 @@ One side filters closed trails. The other sorts by distance. To keep both behavi
 | `F2` / `F3` | Projects / quick branch switch |
 | `F4` / `F5` | Sync or Resolve / Fetch. In Resolve, `F5` reloads and discards unapplied choices. |
 | `F6` / `F7` | Branches / Compare. In the directory browser, `F6` searches subfolders. |
+| `F8` / `Space a` | AI connections and commit suggestions |
 | `Ctrl+W`, then `<` or `>` | Resize the list. You can also drag its divider. |
 | `j` `k` / `Tab` / `Ctrl+O` | Move / switch pane / go back |
 | `;` or `F10` / `?` / `q` | Actions / help / quit |
@@ -125,6 +128,6 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-Start feature branches from `develop`. Use a release tag to build a specific version. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) packages Apple Silicon for this beta. The full release matrix covers x86_64 and ARM64 on Windows, macOS and Linux. Engineering notes in Russian cover [test fixtures](docs/testing.md), [terminal checks](docs/terminal.md) and [benchmarks](docs/performance.md).
+Start feature branches from `develop`. Use a release tag to build a specific version. [CI](https://github.com/mr-lexus/ForkRock/actions/workflows/ci.yml) packages x86_64 and ARM64 builds for Windows, macOS and Linux. Engineering notes in Russian cover [test fixtures](docs/testing.md), [terminal checks](docs/terminal.md) and [benchmarks](docs/performance.md).
 
 [Apache License 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
