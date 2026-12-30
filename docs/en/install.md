@@ -84,7 +84,7 @@ The six archives below are for [stable 1.3.0](https://github.com/mr-lexus/ForkRo
 
 Each filename begins with `forkrock-v1.3.0-` followed by the suffix in the table. Check your architecture with `uname -m` on Linux or macOS and `[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture` in PowerShell. For WSL2 check inside Linux.
 
-CI checks both Linux builds on glibc 2.39. Check your version with `getconf GNU_LIBC_VERSION`. For older systems, check the minimum version for your architecture in the release notes or [build from source](#build-from-source).
+Both Linux archives for 1.3.0 require glibc 2.39 or newer. Check your version with `getconf GNU_LIBC_VERSION`. On older systems, [build from source](#build-from-source).
 
 1. Download one archive and `SHA256SUMS` from the same release. Check the SHA-256 entry for that exact filename.
 2. Extract into a fresh directory. Keep `LICENSE`, `THIRD_PARTY_NOTICES.md` and `BUILD.txt` alongside the program.

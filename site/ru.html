@@ -45,14 +45,14 @@
         </div>
         <div class="quick-links">
           <a href="#install">Стабильные сборки ↓</a>
-          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">v1.2.0 ↗</a>
-          <a class="beta-link" href="#beta">Бета 1.3 · Apple Silicon ↓</a>
+          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">v1.3.0 ↗</a>
+          <a class="beta-link" href="#beta">Профиль beta · Apple Silicon ↓</a>
           <span id="quick-copied" role="status"></span>
         </div>
       </div>
     </div>
 
-    <section id="demo" aria-label="Интерактивный пример беты" tabindex="0">
+    <section id="demo" aria-label="Интерактивный пример ForkRock" tabindex="0">
       <a href="./screenshots/beta-history.png"><img src="./screenshots/beta-history.png" alt="История коммитов, изменённые файлы и патч"></a>
     </section>
     <div class="caption">
@@ -64,16 +64,16 @@
       <h2><span>01</span> Установка</h2>
       <div class="setup">
         <div>
-          <h3 id="release-state" role="status">Стабильная версия v1.2.0</h3>
+          <h3 id="release-state" role="status">Стабильная версия v1.3.0</h3>
           <p>Для macOS, Windows, Linux и WSL2. В Homebrew стабильная версия называется <code>forkrock</code>.</p>
           <div id="assets">
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-pc-windows-msvc.zip">Windows ARM64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-pc-windows-msvc.zip">Windows x64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-unknown-linux-gnu.tar.gz">Linux / WSL2 ARM64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-unknown-linux-gnu.tar.gz">Linux / WSL2 x64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/SHA256SUMS">Контрольные суммы</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-pc-windows-msvc.zip">Windows ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-x86_64-pc-windows-msvc.zip">Windows x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-unknown-linux-gnu.tar.gz">Linux / WSL2 ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-x86_64-unknown-linux-gnu.tar.gz">Linux / WSL2 x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/SHA256SUMS">Контрольные суммы</a>
           </div>
           <p>Перед распаковкой сверьте архив с SHA256SUMS. В WSL2 используйте сборку для Linux.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md">Инструкция по установке ↗</a>
@@ -81,15 +81,15 @@
             <summary>Собрать стабильную версию из исходников</summary>
             <p>Rust ≥ 1.88 · Cargo · CMake · компилятор C/C++</p>
             <div class="command">
-              <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
+              <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.3.0 forkrock</code>
               <button type="button" id="copy" hidden>Копировать</button>
             </div>
             <span id="copied" role="status"></span>
           </details>
         </div>
         <div id="beta">
-          <h3>Предрелиз <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2">v1.3.0-beta.2 ↗</a></h3>
-          <p>Смотрите изображения в Kitty, Ghostty, iTerm2 и WezTerm без дополнительных программ. Нажмите i, чтобы открыть картинку на весь экран.</p>
+          <h3>Профиль beta · <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0">v1.3.0 ↗</a></h3>
+          <p>Используйте <code>forkrock-beta</code> для второго профиля. Обе команды Homebrew устанавливают одну сборку для Apple Silicon. Настройки, проекты и черновики по умолчанию хранятся отдельно.</p>
           <p>Только Apple Silicon · macOS 15 и новее · Git от 2.45.</p>
           <h3>Бета через Homebrew</h3>
           <div class="command">
@@ -99,11 +99,11 @@
           <span id="beta-copied" role="status"></span>
           <pre class="run"><code>forkrock-beta --diagnose
 forkrock-beta</code></pre>
-          <p>Если этот tap уже подключён, сначала выполните <code>brew update</code>. У беты своя команда и отдельный профиль по умолчанию. Стабильную версию можно оставить.</p>
+          <p>Если этот tap уже подключён, сначала выполните <code>brew update</code>. Если установлены обе команды, обновите каждую формулу. Вход в ChatGPT остаётся общим.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md#бета-для-apple-silicon">Установка и обновление ↗</a>
           <div class="beta-links">
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz">Скачать для Apple Silicon ↓</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/SHA256SUMS">SHA256SUMS ↓</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-apple-darwin.tar.gz">Скачать для Apple Silicon ↓</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/SHA256SUMS">SHA256SUMS ↓</a>
           </div>
           <p>У сборки нет подписи Developer ID и нотариального заверения Apple. Перед подтверждением доверия проверьте путь к проекту. Хуки и фильтры Git могут выполнять код.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/projects.md">Смена проектов и управление доверием ↗</a>
@@ -122,7 +122,7 @@ forkrock-beta</code></pre>
           <a href="./screenshots/beta-changes.png" data-description="Отметьте файлы для коммита. Перетащите границу списка, чтобы дать патчу больше места.">Изменения</a>
           <a href="./screenshots/beta-commit.png" data-description="Введите заголовок над чертой, а описание под ней. Esc сохранит черновик.">Редактор коммита</a>
           <a href="./screenshots/beta-stashes.png" data-description="Нажмите 5, чтобы просмотреть отложенные изменения перед восстановлением.">Stashes</a>
-          <a href="./screenshots/beta-themes.png" data-description="Введите :themes и попробуйте 20 тем. Enter применит выбранную тему, Esc отменит выбор.">Темы</a>
+          <a href="./screenshots/beta-themes.png" data-description="В версии 1.3.0 команда :themes показывает 26 тем с фильтрами Light и Dark.">Темы</a>
           <b>v1.2.0</b>
           <a href="./screenshots/branches.png" data-description="Ветка с пометкой open занята в другой рабочей копии. Нажмите H, чтобы увидеть её историю.">Ветки</a>
           <a href="./screenshots/compare.png" data-description="Только в feat/routes есть два коммита, один уже отправлен. В develop три собственных коммита.">Сравнение</a>
@@ -143,7 +143,7 @@ forkrock-beta</code></pre>
 
     <section class="chapter" id="guide">
       <h2><span>03</span> Руководство</h2>
-      <p class="guide-note">Руководство для бета-версии 1.3. <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/release-notes.md#русский">Что нового ↗</a> · <a href="https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/docs/user/README.md">Инструкция для стабильной версии 1.2.0 ↗</a></p>
+      <p class="guide-note">Руководство для стабильной версии 1.3.0. <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/release-notes.md#русский">Что нового ↗</a> · <a href="https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/docs/user/README.md">Инструкция для предыдущей версии 1.2.0 ↗</a></p>
       <nav id="manuals" aria-label="Руководство на GitHub">
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/install.md"><span>01</span>Установка и обновление</a>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/user/interface.md"><span>02</span>Клавиши и частичные коммиты</a>

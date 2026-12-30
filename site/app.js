@@ -571,7 +571,7 @@ function themeMenu() {
     modal.close();
   });
   showExample(t("Try a theme", "Выберите тему"), list,
-    element("p", t("In ForkRock, use :themes to preview all 20 themes.", "В ForkRock команда :themes показывает все 20 тем.")));
+    element("p", t("In ForkRock, use :themes to preview 26 themes and filter by Light or Dark.", "В ForkRock команда :themes показывает 26 тем с фильтрами Light и Dark.")));
 }
 
 function updateSelection() {

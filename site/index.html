@@ -45,14 +45,14 @@
         </div>
         <div class="quick-links">
           <a href="#install">Stable builds ↓</a>
-          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">v1.2.0 ↗</a>
-          <a class="beta-link" href="#beta">Beta 1.3 · Apple Silicon ↓</a>
+          <a id="release-link" href="https://github.com/mr-lexus/ForkRock/releases/latest">v1.3.0 ↗</a>
+          <a class="beta-link" href="#beta">Beta profile · Apple Silicon ↓</a>
           <span id="quick-copied" role="status"></span>
         </div>
       </div>
     </div>
 
-    <section id="demo" aria-label="Interactive beta demo" tabindex="0">
+    <section id="demo" aria-label="Interactive ForkRock demo" tabindex="0">
       <a href="./screenshots/beta-history.png"><img src="./screenshots/beta-history.png" alt="Commit history, changed files and a patch"></a>
     </section>
     <div class="caption">
@@ -64,16 +64,16 @@
       <h2><span>01</span> Install</h2>
       <div class="setup">
         <div>
-          <h3 id="release-state" role="status">Stable release v1.2.0</h3>
+          <h3 id="release-state" role="status">Stable release v1.3.0</h3>
           <p>For macOS, Windows, Linux and WSL2. The stable Homebrew formula is <code>forkrock</code>.</p>
           <div id="assets">
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-pc-windows-msvc.zip">Windows ARM64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-pc-windows-msvc.zip">Windows x64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-aarch64-unknown-linux-gnu.tar.gz">Linux / WSL2 ARM64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/forkrock-v1.2.0-x86_64-unknown-linux-gnu.tar.gz">Linux / WSL2 x64</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.2.0/SHA256SUMS">Checksums</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-apple-darwin.tar.gz">macOS ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-x86_64-apple-darwin.tar.gz">macOS x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-pc-windows-msvc.zip">Windows ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-x86_64-pc-windows-msvc.zip">Windows x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-unknown-linux-gnu.tar.gz">Linux / WSL2 ARM64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-x86_64-unknown-linux-gnu.tar.gz">Linux / WSL2 x64</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/SHA256SUMS">Checksums</a>
           </div>
           <p>Verify the archive against SHA256SUMS before extracting it. In WSL2 use the Linux build.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md">Installation guide ↗</a>
@@ -81,15 +81,15 @@
             <summary>Build stable from source</summary>
             <p>Rust ≥ 1.88 · Cargo · CMake · C/C++ toolchain</p>
             <div class="command">
-              <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.2.0 forkrock</code>
+              <code id="install-command">cargo install --locked --git https://github.com/mr-lexus/ForkRock.git --tag v1.3.0 forkrock</code>
               <button type="button" id="copy" hidden>Copy</button>
             </div>
             <span id="copied" role="status"></span>
           </details>
         </div>
         <div id="beta">
-          <h3>Preview <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0-beta.2">v1.3.0-beta.2 ↗</a></h3>
-          <p>Preview images in Kitty, Ghostty, iTerm2 and WezTerm without installing extra tools. Press i to open an image full screen.</p>
+          <h3>Beta profile · <a href="https://github.com/mr-lexus/ForkRock/releases/tag/v1.3.0">v1.3.0 ↗</a></h3>
+          <p>Use <code>forkrock-beta</code> for a second profile. Both Homebrew commands install the same Apple Silicon build. Each keeps its own settings, projects and drafts by default.</p>
           <p>Apple Silicon only · macOS 15 or later · Git 2.45 or later.</p>
           <h3>Homebrew · Beta</h3>
           <div class="command">
@@ -99,11 +99,11 @@
           <span id="beta-copied" role="status"></span>
           <pre class="run"><code>forkrock-beta --diagnose
 forkrock-beta</code></pre>
-          <p>Run <code>brew update</code> first if you already use this tap. The beta has its own command and a separate profile by default. You can keep stable installed.</p>
+          <p>Run <code>brew update</code> first if you already use this tap. If both commands are installed, upgrade each formula. ChatGPT sign-in is shared.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md#apple-silicon-beta">Installation and upgrades ↗</a>
           <div class="beta-links">
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/forkrock-v1.3.0-beta.2-aarch64-apple-darwin.tar.gz">Download for Apple Silicon ↓</a>
-            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0-beta.2/SHA256SUMS">SHA256SUMS ↓</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/forkrock-v1.3.0-aarch64-apple-darwin.tar.gz">Download for Apple Silicon ↓</a>
+            <a href="https://github.com/mr-lexus/ForkRock/releases/download/v1.3.0/SHA256SUMS">SHA256SUMS ↓</a>
           </div>
           <p>This build has no Developer ID signature or Apple notarization. Check the project path before granting trust. Git hooks and filters may execute code.</p>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/projects.md">Switch projects and manage trust ↗</a>
@@ -122,7 +122,7 @@ forkrock-beta</code></pre>
           <a href="./screenshots/beta-changes.png" data-description="Pick files for the next commit. Drag the divider to give the patch more space.">Changes</a>
           <a href="./screenshots/beta-commit.png" data-description="Write the summary above the divider and the description below. Esc saves the draft.">Commit editor</a>
           <a href="./screenshots/beta-stashes.png" data-description="Press 5 to browse stashes and inspect the saved changes before restoring them.">Stashes</a>
-          <a href="./screenshots/beta-themes.png" data-description="Type :themes to preview 20 colour schemes. Enter applies the selection. Esc cancels it.">Themes</a>
+          <a href="./screenshots/beta-themes.png" data-description="In 1.3.0, use :themes to preview 26 themes and filter by Light or Dark.">Themes</a>
           <b>v1.2.0</b>
           <a href="./screenshots/branches.png" data-description="The branch marked open already has a worktree. Press H to read its history.">Branches</a>
           <a href="./screenshots/compare.png" data-description="Two commits belong only to feat/routes. One has been pushed. The other branch has three of its own.">Compare</a>
@@ -143,7 +143,7 @@ forkrock-beta</code></pre>
 
     <section class="chapter" id="guide">
       <h2><span>03</span> Manual</h2>
-      <p class="guide-note">This manual covers 1.3 beta. <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/release-notes.md#english">What’s new ↗</a> · <a href="https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/README.md#manual">Stable v1.2.0 manual ↗</a></p>
+      <p class="guide-note">This manual covers stable 1.3.0. <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/release-notes.md#english">What’s new ↗</a> · <a href="https://github.com/mr-lexus/ForkRock/blob/2ca79fd23580524a23bd4ccebcaae32b7154e78a/README.md#manual">Previous v1.2.0 manual ↗</a></p>
       <nav id="manuals" aria-label="GitHub manual">
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/install.md"><span>01</span>Install &amp; update</a>
           <a href="https://github.com/mr-lexus/ForkRock/blob/main/docs/en/interface.md"><span>02</span>Keys &amp; partial commits</a>
