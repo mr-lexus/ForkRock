@@ -263,12 +263,47 @@ def clipboard_smoke(t, profile, head):
     require(output.read_bytes() == head.encode(), "Clipboard tool received the wrong text")
 
 
+def ai_smoke(t, profile, esc):
+    t.send(":settings\r")
+    t.wait("Settings · Application", "Connections & models")
+    t.send("connections\r")
+    t.wait("AI connections", "Claude Code CLI", "Codex CLI", "Local model")
+    t.send("openai\r")
+    t.wait("API key (BYOK)", "separate API billing")
+    t.send("byok\r")
+    t.wait("API key · hidden")
+    secret = "sample-session-key"
+    t.send(paste(secret))
+    t.wait("••••", check=lambda rows: secret not in "\n".join(rows))
+    t.send("\r")
+    t.wait("This session")
+    t.send(esc)
+    t.wait("alpha.txt", check=lambda rows: "This session" not in "\n".join(rows))
+    t.send(" a")
+    t.wait("AI connections")
+    t.send("local model\r")
+    t.wait("Local server", "Test model")
+    t.send("model\r")
+    t.wait("Model ID")
+    t.send("synthetic\r")
+    t.wait("Model · synthetic")
+    t.send("save & use\r")
+    t.wait("Generate from Git index", "synthetic")
+    t.send("\r")
+    t.wait("Review action", "Git index only", "127.0.0.1", "synthetic")
+    t.send(esc)
+    t.wait("alpha.txt", check=lambda rows: "Review action" not in "\n".join(rows))
+    require(all(secret.encode() not in path.read_bytes() for path in profile.glob("*.json")),
+            "Session API key appeared in saved state")
+    print("OK AI settings, masked session key, local model, cancelled index review")
+
+
 def exercise(t, profile, head, unchanged):
     t.wait("Trust and open")
     yes = key(89, 21, 89, 16)
     esc = key(27, 1, 27)
     t.send(yes)
-    t.wait("FORKROCK", "alpha.txt", "disk-change")
+    t.wait("FORKROCK", "alpha.txt", "disk-change", "[x] ")
     clipboard_smoke(t, profile, head)
     unchanged()
     print("OK clipboard cancel, Tab and Enter, exact text and preserved view")
@@ -332,6 +367,7 @@ def exercise(t, profile, head, unchanged):
     t.wait("Review action", "stage")
     t.send(yes)
     t.wait("Index updated")
+    ai_smoke(t, profile, esc)
     t.send("q")
     t.exited()
 

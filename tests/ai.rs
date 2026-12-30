@@ -190,7 +190,7 @@ fn reject_workflow_symlink() {
     assert!(workflow(t.path()).is_err());
 }
 
-fn serve(listener: TcpListener, response: &str, stop: Option<&AtomicBool>) {
+fn serve(listener: TcpListener, response: &str, stop: Option<&AtomicBool>, probe: bool) {
     listener.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut socket = loop {
@@ -228,7 +228,13 @@ fn serve(listener: TcpListener, response: &str, stop: Option<&AtomicBool>) {
     assert_eq!(obj["model"], "synthetic");
     assert!(obj.get("tools").is_none());
     let prompt = obj["messages"][1]["content"].as_str().unwrap();
-    assert!(prompt.contains("return body") && !prompt.contains("setPanelColor"));
+    if probe {
+        assert_eq!(obj["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(obj["messages"][0]["content"], "Reply only with OK.");
+        assert_eq!(prompt, r#"{"test":"OK"}"#);
+    } else {
+        assert!(prompt.contains("return body") && !prompt.contains("setPanelColor"));
+    }
     if let Some(flag) = stop {
         flag.store(true, Ordering::Release);
         let mut buf = [0];
@@ -284,7 +290,7 @@ fn loopback_only_one_post_cancel_and_never_redirect() {
         let flag = AtomicBool::new(false);
         let approved = preview(dir, &args).unwrap();
         thread::scope(|s| {
-            s.spawn(|| serve(listener, &response, stop.then_some(&flag)));
+            s.spawn(|| serve(listener, &response, stop.then_some(&flag), false));
             let result = generate(dir, &args, &approved, &flag);
             if expected {
                 assert_eq!(result.unwrap(), "fix: search body");
@@ -297,5 +303,106 @@ fn loopback_only_one_post_cancel_and_never_redirect() {
         second
             .accept()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn configured_model_test_is_separate_from_index_approval() {
+    use forkrock::ai::{Connection, Profile, generate_with, preview_with};
+    let t = setup();
+    let repo = forkrock::repository::Repo::discover(t.path()).unwrap();
+    let flag = AtomicBool::new(false);
+    let mut c = Connection::new(Profile::Local, &repo);
+    c.model = "synthetic".into();
+    for success in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        c.endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let response = if success {
+            reply("OK")
+        } else {
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+        };
+        thread::scope(|s| {
+            s.spawn(|| serve(listener, &response, None, true));
+            assert_eq!(c.test_model(t.path(), None, &flag).is_ok(), success);
+        });
+    }
+    let args = c.args();
+    let preview = preview_with(t.path(), &args, Some(&c)).unwrap();
+    assert!(preview.contains("return body") && !preview.contains("setPanelColor"));
+    git(t.path(), &["add", "search.rs"]);
+    assert_ne!(preview, preview_with(t.path(), &args, Some(&c)).unwrap());
+    assert!(generate_with(t.path(), &args, &preview, &flag, Some(&c), None).is_err());
+    c.model = "different".into();
+    assert!(preview_with(t.path(), &args, Some(&c)).is_err());
+}
+
+#[test]
+fn configured_cli_requires_trust_and_rejects_billing_overrides() {
+    use forkrock::ai::{Connection, Profile};
+    use std::{env, process::Command};
+    const CASE: &str = "FORKROCK_TEST_AI_CONFIG";
+    if env::var_os(CASE).is_none() {
+        for case in ["billing", "local"] {
+            let mut child = Command::new(env::current_exe().unwrap());
+            child.args([
+                "--exact",
+                "configured_cli_requires_trust_and_rejects_billing_overrides",
+            ]);
+            for (key, _) in env::vars_os() {
+                if key
+                    .to_string_lossy()
+                    .to_uppercase()
+                    .starts_with("FORKROCK_")
+                {
+                    child.env_remove(key);
+                }
+            }
+            child.env(CASE, case).env("OPENAI_API_KEY", "synthetic");
+            if case == "local" {
+                child.env("FORKROCK_AI_LOCAL_ONLY", "1");
+            }
+            assert!(child.status().unwrap().success());
+        }
+        return;
+    }
+    let dir = setup();
+    let repo = forkrock::repository::Repo::discover(dir.path()).unwrap();
+    let mut c = Connection::new(Profile::Codex, &repo);
+    c.model = "example".into();
+    if env::var(CASE).unwrap() == "local" {
+        assert_eq!(
+            Profile::ALL
+                .into_iter()
+                .filter(|p| p.allowed())
+                .collect::<Vec<_>>(),
+            [Profile::Local]
+        );
+        assert!(
+            Connection::new(Profile::OpenAi, &repo)
+                .validate(dir.path())
+                .is_err()
+        );
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("codex.exe");
+    c.installation.as_mut().unwrap().path = file.clone();
+    assert!(
+        c.validate(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("абсолютный путь")
+    );
+    fs::write(&file, b"mock").unwrap();
+    c.installation.as_mut().unwrap().verified_sha256 = forkrock::profile::hash(b"mock");
+    let conflict = c.validate(dir.path()).unwrap_err().to_string();
+    assert!(conflict.contains("Конфликт") && !conflict.contains("synthetic"));
+    fs::write(file, b"updated").unwrap();
+    assert!(
+        c.validate(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("Версия CLI изменилась")
     );
 }

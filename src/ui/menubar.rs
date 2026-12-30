@@ -162,6 +162,10 @@ impl App {
                 Edit => vec![
                     ("Edit commit message\tc".into(), Action::Draft),
                     (
+                        "AI commit message…\tF8".into(),
+                        Action::Ai(ai_setup::Command::Menu),
+                    ),
+                    (
                         "Copy relative path\tY".into(),
                         if self.selected_path().is_some() {
                             Action::CopyPath
@@ -428,6 +432,10 @@ impl App {
             Diagnostics => self.diagnostics()?,
             Copy => {
                 if let Some(e) = &self.editor {
+                    ensure!(
+                        e.mode != Mode::Ai(ai_setup::Field::Key),
+                        "Copy disabled for API keys"
+                    );
                     ensure!(!e.text.is_empty(), "Nothing to copy");
                     self.request(vec!["project".into(), "copy".into(), e.text.clone()])?;
                 } else {

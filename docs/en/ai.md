@@ -4,11 +4,25 @@
 
 ForkRock can draft a message from staged changes. Generation is off by default. You can write a message offline without an account. ForkRock treats the model's response as text. Creating a commit takes a separate action.
 
+## Connect through Settings
+
+Open **Settings → AI** or choose **AI · F8** in the commit editor. On first use, select a connection.
+
+- **Claude Code CLI** and **Codex CLI**. Check the detected executable or use **Browse for executable**. Enter the trusted SHA-256 for a build verified to isolate tools. Confirm the applicable terms for Claude Code. Sign in through the CLI, then choose **Check CLI sign-in** to verify the account without calling a model. Administrator overrides still apply.
+- **ChatGPT**. Sign in through your browser, check the session or sign out. This session is independent of Codex CLI.
+- **OpenAI API** and **Anthropic API**. Select the environment key or enter a key in the masked **API key (BYOK)** field. API usage has separate billing.
+- **Compatible API**. Enter an HTTPS address and an optional key. Changing the address requires selecting a key source again.
+- **Local model**. Use an address on `127.0.0.1` or `[::1]`. Check that the server handles requests locally. Setting `FORKROCK_AI_LOCAL_ONLY` restricts the menu to this profile.
+
+Entered keys last until you exit. To keep a key, enable **Save next key in system store** before entering it. If the store is unavailable, enter the key again for the current session. To delete a saved key, select **Use saved key**, then **Forget saved key**.
+
+Enter your model ID. **Test model** asks for approval to send a small test without project data. The provider may charge for it. **Save & use this connection** remembers the selected profile and model across projects. Generation requires a separate approval.
+
 ## Review a suggestion in ForkRock
 
 1. Open **Changes** and check the selection mode. If it says **For commit**, press `m` to switch to **Git index**. Stage the files, hunks, or lines you want described. **The default request covers the entire index**, including changes staged by another Git client. The private checkboxes in **For commit** do not affect the request.
 2. Run `:workflow`. Read the rules and check their source. A project rule file can change when you switch branches.
-3. Enter `:ai local --model NAME --local-only`. Replace `NAME` with the ID of an installed model. The shortcut `Space a` opens the command line with `ai` already entered.
+3. Press `F8` or `Space a` and choose **Generate from Git index**. You can also use `:ai local --model NAME --local-only` with the ID of an installed local model.
 4. Review the destination, model, billing source, rules, patch, and exclusions. Press `Esc` to cancel or `Y` to approve one request. Another request may incur another charge.
 5. You can browse history and switch files or worktrees while generation runs. Use `:stop-ai` to stop waiting. In normal mode, `Esc` also works if no other task is active. The provider may still charge for a request it received.
 6. When the status bar shows **AI ready**, return to the original worktree and branch. Use `Space c` or `:proposal` to compare the suggestion with your saved draft. Pressing `c` alone opens your regular draft.
@@ -69,7 +83,7 @@ The `local` profile defaults to `http://127.0.0.1:11434/v1`. For `local` or `com
 | `codex` | A verified external Codex CLI installation signed in with ChatGPT. |
 | `claude` | A verified, unmodified Claude Code CLI installation signed in with Claude.ai, with the applicable commercial terms accepted. |
 
-**Keep keys out of arguments, rule files, repositories, and logs.** Provide them in a protected process environment. Each API profile uses its own credentials. Never borrow another user's tokens or copy CLI sign-in files.
+**Keep keys out of arguments, rule files, repositories, and logs.** For shell commands, provide them in a protected process environment. Each API profile uses its own credentials. Never borrow another user's tokens or copy CLI sign-in files.
 
 ### Direct ChatGPT sign-in
 

@@ -1,11 +1,13 @@
 //! Explicit, single-request commit suggestions. Models have no Git write path.
 mod account;
 mod cli;
+mod connection;
 mod context;
 mod transport;
+pub use connection::{Connection, Installation, KeySource};
 
 use crate::{profile::hash, repository::clean};
-pub use account::account;
+pub use account::{account, login_in_browser};
 use anyhow::{Context, Result, bail, ensure};
 pub use context::workflow;
 use reqwest::Url;
@@ -24,8 +26,9 @@ pub fn help() -> &'static str {
      API profiles use their own key and billing. No automatic fallback. See docs/user/ai.md."
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Profile {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
     Local,
     Compatible,
     OpenAi,
@@ -37,6 +40,7 @@ enum Profile {
 
 struct Options {
     profile: Profile,
+    connection: Option<Connection>,
     model: String,
     address: String,
     intent: Option<String>,
@@ -53,7 +57,10 @@ fn visible(text: &str) -> bool {
 }
 
 impl Options {
-    fn parse(args: &[String]) -> Result<Self> {
+    fn parse(args: &[String], connection: Option<&Connection>) -> Result<Self> {
+        if let Some(c) = connection {
+            ensure!(args == c.args(), "Connection changed. Review AI settings");
+        }
         let (name, args) = args
             .split_first()
             .context("Выберите AI-профиль. Ручной ввод доступен без подключения")?;
@@ -72,6 +79,7 @@ impl Options {
         let mut endpoint = None;
         let mut options = Self {
             profile,
+            connection: connection.cloned(),
             model: env::var("FORKROCK_AI_MODEL").unwrap_or_default(),
             address: String::new(),
             intent: None,
@@ -138,9 +146,14 @@ impl Options {
         options.address = match profile {
             Profile::OpenAi | Profile::ChatGpt => "https://api.openai.com/v1/responses".into(),
             Profile::Anthropic => "https://api.anthropic.com/v1/messages".into(),
-            Profile::Claude | Profile::Codex => cli::verified_path(profile)?.display().to_string(),
+            Profile::Claude | Profile::Codex => cli::verified_path(profile, connection)?
+                .display()
+                .to_string(),
             Profile::Local | Profile::Compatible => {
-                if profile == Profile::Compatible && env::var_os("FORKROCK_AI_KEY").is_some() {
+                if profile == Profile::Compatible
+                    && connection.is_none_or(|c| c.source == KeySource::Environment)
+                    && env::var_os("FORKROCK_AI_KEY").is_some()
+                {
                     let trusted = env::var("FORKROCK_AI_ENDPOINT")
                         .context("Для FORKROCK_AI_KEY задайте доверенный FORKROCK_AI_ENDPOINT")?;
                     ensure!(
@@ -187,6 +200,9 @@ impl Options {
     }
 
     fn billing(&self) -> &'static str {
+        if let Some(c) = &self.connection {
+            return c.billing();
+        }
         match self.profile {
             Profile::Local => {
                 "local · подтвердите локальную модель и отсутствие пересылки сервером"
@@ -230,8 +246,12 @@ struct Request {
     account: Option<String>,
 }
 
-fn prepare(root: &Path, args: &[String]) -> Result<Request> {
-    let options = Options::parse(args)?;
+fn validated_options(
+    root: &Path,
+    args: &[String],
+    connection: Option<&Connection>,
+) -> Result<Options> {
+    let options = Options::parse(args, connection)?;
     if matches!(options.profile, Profile::Codex | Profile::Claude) {
         let project = root.canonicalize()?;
         ensure!(
@@ -242,6 +262,11 @@ fn prepare(root: &Path, args: &[String]) -> Result<Request> {
             "CLI и временный каталог должны находиться вне репозитория"
         );
     }
+    Ok(options)
+}
+
+fn prepare(root: &Path, args: &[String], connection: Option<&Connection>) -> Result<Request> {
+    let options = validated_options(root, args, connection)?;
     let (source, rules) = context::rules(root, options.file.as_deref())?;
     let (version, data, exclusions) = context::selection(root, &options)?;
     let body = options.request(&rules, &data);
@@ -276,7 +301,15 @@ fn prepare(root: &Path, args: &[String]) -> Result<Request> {
 }
 
 pub fn preview(root: &Path, args: &[String]) -> Result<String> {
-    Ok(prepare(root, args)?.preview)
+    preview_with(root, args, None)
+}
+
+pub fn preview_with(
+    root: &Path,
+    args: &[String],
+    connection: Option<&Connection>,
+) -> Result<String> {
+    Ok(prepare(root, args, connection)?.preview)
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -293,8 +326,19 @@ pub fn generate(
     approved_preview: &str,
     cancel: &AtomicBool,
 ) -> Result<String> {
+    generate_with(root, args, approved_preview, cancel, None, None)
+}
+
+pub fn generate_with(
+    root: &Path,
+    args: &[String],
+    approved_preview: &str,
+    cancel: &AtomicBool,
+    connection: Option<&Connection>,
+    key: Option<String>,
+) -> Result<String> {
     check_cancel(cancel)?;
-    let req = prepare(root, args)?;
+    let req = prepare(root, args, connection)?;
     ensure!(
         req.preview == approved_preview,
         "Изменились состав, профиль или правила. Проверьте новый запрос"
@@ -302,11 +346,11 @@ pub fn generate(
     check_cancel(cancel)?;
     let text = match req.options.profile {
         Profile::Codex | Profile::Claude => cli::generate(&req, cancel)?,
-        _ => transport::generate(&req, cancel)?,
+        _ => transport::generate(&req, cancel, key)?,
     };
     check_cancel(cancel)?;
     ensure!(
-        preview(root, args)? == approved_preview,
+        preview_with(root, args, connection)? == approved_preview,
         "Предложение устарело. Снимок, профиль или правила изменились во время генерации"
     );
     let message = text.trim();

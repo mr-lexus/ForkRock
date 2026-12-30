@@ -1,3 +1,4 @@
+mod ai_setup;
 mod branches;
 mod commit_files;
 mod compare;
@@ -213,6 +214,7 @@ impl Preview {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    Ai(ai_setup::Field),
     Binding(Scope),
     BranchName,
     StashAll,
@@ -233,6 +235,7 @@ enum Mode {
 impl Mode {
     fn title(self) -> &'static str {
         match self {
+            Mode::Ai(field) => field.title(),
             Mode::Binding(_) => "Shortcut · KEY ACTION-KEY · e.g. J j",
             Mode::BranchName => "Local branch name",
             Mode::StashAll => "Stash all changes including untracked files · Description",
@@ -350,6 +353,7 @@ fn animation_frame(elapsed: Duration) -> Option<usize> {
         .map(|t| ((t / 100) % 8) as usize)
 }
 struct Suggestion {
+    connection: Option<ai::Connection>,
     origin: Repo,
     args: Vec<String>,
     approved: String,
@@ -452,6 +456,7 @@ struct App {
     prefix: Option<char>,
     busy: Option<Task>,
     ai_task: Option<Task<Suggestion>>,
+    setup: ai_setup::Setup,
     deferred: Option<Instant>,
     good: String,
     bad: String,
@@ -587,6 +592,7 @@ impl App {
             prefix: None,
             busy: None,
             ai_task: None,
+            setup: Default::default(),
             deferred: None,
             good: String::new(),
             bad: String::new(),
@@ -1223,6 +1229,7 @@ impl App {
             self.activate_tab();
         }
         self.poll_ai()?;
+        self.poll_setup();
         self.poll_fetch()?;
         self.poll_composer()?;
         if let Some(job) = &self.busy {
@@ -1396,7 +1403,17 @@ impl App {
             text,
         });
     }
-    fn start_ai(&mut self, args: Vec<String>, approved: String) -> Result<()> {
+    fn start_ai(
+        &mut self,
+        args: Vec<String>,
+        approved: String,
+        connection: Option<ai::Connection>,
+    ) -> Result<()> {
+        let api_key = connection
+            .as_ref()
+            .map(|c| self.setup.key(c))
+            .transpose()?
+            .flatten();
         ensure!(self.ai_task.is_none(), "AI already running · :stop-ai");
         let origin = self.ws.repo.clone();
         let key = draft_key(&self.ws);
@@ -1411,9 +1428,17 @@ impl App {
                 Ok(())
             };
             check_draft()?;
-            let text = ai::generate(&origin.root, &args, &approved, cancel)?;
+            let text = ai::generate_with(
+                &origin.root,
+                &args,
+                &approved,
+                cancel,
+                connection.as_ref(),
+                api_key,
+            )?;
             check_draft()?;
             Ok(Suggestion {
+                connection,
                 origin,
                 args,
                 approved,
@@ -1461,7 +1486,7 @@ impl App {
         );
         self.ws.validate()?;
         ensure!(
-            ai::preview(&self.ws.repo.root, &s.args)? == s.approved,
+            ai::preview_with(&self.ws.repo.root, &s.args, s.connection.as_ref())? == s.approved,
             "Outdated proposal. Review changes and regenerate."
         );
         let profile = Profile::load(&self.ws.repo)?;
@@ -1475,7 +1500,7 @@ impl App {
     fn show_suggestion(&mut self) -> Result<()> {
         let (s, _) = self.current_suggestion()?;
         let text = format!(
-            "Current draft\n{}\n\nProposed message\n{}\n\n:apply-ai  Edit proposal   :append-ai  Add to draft   :drop-ai  Dismiss\nYour saved draft stays unchanged until you save the editor.",
+            "Current draft\n{}\n\nProposed message\n{}\n\nF8  Review actions    :apply-ai  Edit    :append-ai  Append    :drop-ai  Dismiss\nYour saved draft stays unchanged until you save the editor.",
             s.draft.as_deref().unwrap_or("(empty)"),
             s.text
         );
@@ -1540,6 +1565,9 @@ impl App {
             return Ok(());
         }
         let Editor { mode, text, .. } = self.editor.take().context("No active editor")?;
+        if let Mode::Ai(field) = mode {
+            return self.ai_input(field, submit.then_some(text));
+        }
         if !submit {
             self.rule_input = None;
             return Ok(());
@@ -1608,7 +1636,7 @@ impl App {
                 ensure!(args.len() > 2, "Choose a test program first");
                 self.request(args)?
             }
-            Mode::Binding(_) | Mode::Draft => unreachable!(),
+            Mode::Ai(_) | Mode::Binding(_) | Mode::Draft => unreachable!(),
         }
         Ok(())
     }
@@ -1917,7 +1945,15 @@ impl App {
         Ok(())
     }
 
-    fn request(&mut self, mut args: Vec<String>) -> Result<()> {
+    fn request(&mut self, args: Vec<String>) -> Result<()> {
+        self.request_with(args, None)
+    }
+
+    fn request_with(
+        &mut self,
+        mut args: Vec<String>,
+        connection: Option<ai::Connection>,
+    ) -> Result<()> {
         self.navigation = Default::default();
         if args[0] == "open" {
             return self.open_project(
@@ -1929,6 +1965,10 @@ impl App {
             return self.open_image(args.split_off(1));
         }
         if args[0] == "ai" {
+            ensure!(
+                !self.setup.checking(),
+                "Finish or cancel the AI connection check first"
+            );
             ensure!(self.ai_task.is_none(), "AI already running · :stop-ai");
             ensure!(
                 self.suggestion.is_none(),
@@ -1941,7 +1981,13 @@ impl App {
             args[2] = good;
             args[3] = bad;
         }
-        let preview = crate::preview(&self.ws.repo, &args)?;
+        let preview = if let Some(c) = connection {
+            let text = ai::preview_with(&self.ws.repo.root, &args[1..], Some(&c))?;
+            self.navigation = navigation::Pending::Ai(c);
+            text
+        } else {
+            crate::preview(&self.ws.repo, &args)?
+        };
         self.confirm = Some(Confirmation::new(args, preview));
         Ok(())
     }
@@ -1966,6 +2012,18 @@ impl App {
         {
             self.check_remote_branch(&c.reference)?;
             c.validate(&self.ws.repo.root, &AtomicBool::new(false))?;
+        }
+        if args[0] == "ai" {
+            let connection = match std::mem::take(&mut self.navigation) {
+                navigation::Pending::Ai(c) => Some(c),
+                _ => None,
+            };
+            ensure!(
+                ai::preview_with(&self.ws.repo.root, &args[1..], connection.as_ref())?
+                    == confirmation.preview,
+                "State changed. Review again."
+            );
+            return self.start_ai(args[1..].to_vec(), confirmation.preview, connection);
         }
         ensure!(
             crate::preview(&self.ws.repo, &args)? == confirmation.preview,
@@ -1994,8 +2052,6 @@ impl App {
                 self.page("Project", &report);
             }
             self.after_navigation(&args, true)?;
-        } else if args[0] == "ai" {
-            self.start_ai(args[1..].to_vec(), confirmation.preview)?;
         } else if args[0] == "bisect" {
             if args.get(1).is_some_and(|s| s == "cleanup") {
                 self.monitor.pause();
@@ -2541,6 +2597,12 @@ impl App {
             }
             return Ok(());
         }
+        if k.code == F(8)
+            && k.kind == KeyEventKind::Press
+            && self.editor.as_ref().is_none_or(|e| e.mode == Mode::Draft)
+        {
+            return self.ai_menu();
+        }
         if k.code == F(9) && k.kind == KeyEventKind::Press {
             self.activate_tab();
             return self.open_bar(if self.editor.is_some() {
@@ -2710,7 +2772,7 @@ impl App {
                     self.show_suggestion()?
                 }
                 (' ', Char('c')) => self.begin_commit(),
-                (' ', Char('a' | 'A')) => self.open_editor(Mode::Command, "ai ".into()),
+                (' ', Char('a' | 'A')) => self.ai_menu()?,
                 (' ', Right) => self.restore(false)?,
                 ('w', Char('h' | 'j' | 'k' | 'l')) => {
                     self.place.focus =
@@ -2963,6 +3025,14 @@ impl App {
                 .find(|(rect, _)| rect.contains(pos))
         {
             return self.open_bar(*section);
+        }
+        if matches!(m.kind, Down(MouseButton::Left))
+            && self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft)
+            && self.areas.buttons.iter().any(|(rect, action)| {
+                rect.contains(pos) && matches!(action, Action::Ai(ai_setup::Command::Menu))
+            })
+        {
+            return self.ai_menu();
         }
         if matches!(m.kind, Down(MouseButton::Left))
             && self.editor.as_ref().is_some_and(|e| e.mode == Mode::Draft)

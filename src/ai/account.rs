@@ -211,7 +211,11 @@ impl Registration {
         Ok(())
     }
 
-    fn login(&mut self, client: &Client) -> Result<()> {
+    fn login(
+        &mut self,
+        client: &Client,
+        browser: Option<(&crate::repository::Repo, &std::sync::atomic::AtomicBool)>,
+    ) -> Result<()> {
         use sha2::{Digest, Sha256};
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
@@ -242,12 +246,22 @@ impl Registration {
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
         ]);
-        eprintln!(
-            "Continue with ChatGPT · Откройте в браузере на этом компьютере в течение 3 минут\n{url}"
-        );
+        if let Some((repo, _)) = browser {
+            crate::links::open_browser(repo, url.as_str())?;
+        } else {
+            eprintln!(
+                "Continue with ChatGPT · Откройте в браузере на этом компьютере в течение 3 минут\n{url}"
+            );
+        }
         listener.set_nonblocking(true)?;
         let deadline = Instant::now() + Duration::from_secs(180);
         let (code, issued) = loop {
+            if let Some((_, cancel)) = browser {
+                ensure!(
+                    !cancel.load(std::sync::atomic::Ordering::Acquire),
+                    "Вход отменён"
+                );
+            }
             ensure!(Instant::now() < deadline, "Время входа истекло");
             let mut socket = match listener.accept() {
                 Ok((s, _)) => s,
@@ -349,6 +363,20 @@ fn callback(request: &str, state: &str, client: &str) -> Result<(String, String)
 }
 
 pub fn account(action: &str) -> Result<String> {
+    manage(action, None)
+}
+
+pub fn login_in_browser(
+    repo: &crate::repository::Repo,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
+    manage("login", Some((repo, cancel)))
+}
+
+fn manage(
+    action: &str,
+    browser: Option<(&crate::repository::Repo, &std::sync::atomic::AtomicBool)>,
+) -> Result<String> {
     let local_only = std::env::var_os("FORKROCK_AI_LOCAL_ONLY").is_some();
     let dir = dir()?;
     let _guard = lock(&dir)?;
@@ -366,14 +394,14 @@ pub fn account(action: &str) -> Result<String> {
             use std::io::IsTerminal;
             ensure!(!local_only, "Разрешён только локальный профиль");
             ensure!(
-                std::io::stderr().is_terminal(),
+                browser.is_some() || std::io::stderr().is_terminal(),
                 "Откройте обычный интерактивный терминал для входа ChatGPT"
             );
             if user.host.is_empty() {
                 user.host = host_id()?;
                 user.save(&dir)?;
             }
-            user.login(&client()?)?;
+            user.login(&client()?, browser)?;
             user.save(&dir)?;
             Ok(format!(
                 "Используется план ChatGPT или доступные кредиты. Управление расходами {USAGE}"

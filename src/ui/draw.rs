@@ -704,8 +704,15 @@ impl App {
                 .border_style(bold(p.accent))
                 .style(style(p.fg).bg(p.panel));
             let body = block.inner(popup);
-            let before = clean(&editor.text[..editor.cursor]);
-            let after = clean(&editor.text[editor.cursor..]);
+            let display = |s: &str| {
+                if editor.mode == Mode::Ai(ai_setup::Field::Key) {
+                    "•".repeat(s.chars().count())
+                } else {
+                    clean(s)
+                }
+            };
+            let before = display(&editor.text[..editor.cursor]);
+            let after = display(&editor.text[editor.cursor..]);
             let mut lines: Vec<String> = before.split('\n').map(str::to_owned).collect();
             let cursor = lines.len() - 1;
             let last = &mut lines[cursor];

@@ -3,6 +3,8 @@ use settings::{Kind, Setting};
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Ai(ai_setup::Command),
+    AiPath(std::path::PathBuf),
     Browse { add_only: bool },
     OpenSettings,
     Ignore(ignore::Command),
@@ -61,11 +63,16 @@ impl Menu {
     }
     pub(super) fn filter(&mut self) {
         let q = self.query.to_lowercase();
+        // A provider's status describes its settings. Searching should select the field.
+        let filter_ai = !q.is_empty() && matches!(self.items.first(), Some((_, Action::Ai(_))));
         self.visible = self
             .items
             .iter()
             .enumerate()
-            .filter(|(_, (s, _))| {
+            .filter(|(_, (s, action))| {
+                if filter_ai && matches!(action, Action::Unavailable(_)) {
+                    return false;
+                }
                 let label = s.to_lowercase();
                 if self.kind == Kind::Plain {
                     label.contains(&q)
@@ -276,6 +283,8 @@ impl App {
         self.notice.clear();
         match action {
             Action::OpenSettings => self.open_settings(),
+            Action::Ai(cmd) => self.ai_action(cmd)?,
+            Action::AiPath(path) => self.choose_cli_path(path)?,
             Action::Browse { add_only } => self.browse = Some(add_only),
             Action::Ignore(cmd) => self.ignore_action(cmd)?,
             Action::ChooseTheme => self.choose_theme(),

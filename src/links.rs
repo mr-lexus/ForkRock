@@ -232,6 +232,11 @@ pub fn execute(repo: &Repo, args: &[String], approved: &str) -> Result<String> {
         url == approved,
         "Destination changed. Preview the link again."
     );
+    open_browser(repo, &url)?;
+    Ok(format!("Requested browser navigation to {url}"))
+}
+
+pub(crate) fn open_browser(repo: &Repo, url: &str) -> Result<()> {
     let launcher = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -245,7 +250,7 @@ pub fn execute(repo: &Repo, args: &[String], approved: &str) -> Result<String> {
         projects::command(repo, launcher)?
     };
     let mut child = cmd
-        .arg(&url)
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -255,7 +260,7 @@ pub fn execute(repo: &Repo, args: &[String], approved: &str) -> Result<String> {
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(format!("Requested browser navigation to {url}"))
+    Ok(())
 }
 
 #[cfg(test)]

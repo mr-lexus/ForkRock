@@ -159,6 +159,10 @@ impl App {
         };
         let items = vec![
             entry(format!("Scope\t{} · Tab", scope.label()), Setting::Scope),
+            (
+                "AI · Connections & models\tApplication ›".into(),
+                Action::Ai(ai_setup::Command::Profiles),
+            ),
             row(
                 "Appearance · Theme",
                 self.stored_theme(scope).name(),

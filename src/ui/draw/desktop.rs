@@ -195,17 +195,18 @@ impl App {
             Paragraph::new(plain(summary)).style(style(p.muted)),
             row(inner, inner.height - 2),
         );
+        let submit_area = self.commit_actions(frame, row(inner, inner.height - 1), p);
         let button = format!(
             "{}Commit to {}",
             self.icon(" "),
             clipped(
                 &self.ws.status.branch,
-                (inner.width as usize).saturating_sub(14)
+                (submit_area.width as usize).saturating_sub(14)
             )
         );
         self.button(
             frame,
-            row(inner, inner.height - 1),
+            submit_area,
             &button,
             if enabled {
                 bold(p.bg).bg(p.accent)
@@ -548,6 +549,9 @@ impl App {
             actions[3] = ("Back", Action::Back);
             actions[1..4].rotate_right(1);
         }
+        if self.place.cmd == ["proposal"] && self.suggestion.is_some() {
+            actions[0] = ("AI · F8", Action::Ai(ai_setup::Command::Menu));
+        }
         for (label, action) in actions {
             let glyph = match label {
                 "Actions" => " ",
@@ -717,6 +721,30 @@ impl App {
             rect,
         );
     }
+    fn commit_actions(&mut self, frame: &mut Frame, mut area: Rect, p: &Palette) -> Rect {
+        if area.width >= 16 {
+            let text = if area.width < 23 {
+                " AI "
+            } else if self.ai_task.is_some() {
+                " Stop AI "
+            } else if self.suggestion.is_some() {
+                " Review AI "
+            } else {
+                " AI · F8 "
+            };
+            let width = text.width() as u16;
+            area.width -= width;
+            self.button(
+                frame,
+                Rect::new(area.right(), area.y, width, 1),
+                text,
+                bold(p.accent).bg(p.select),
+                Action::Ai(ai_setup::Command::Menu),
+            );
+        }
+        area
+    }
+
     pub(super) fn commit_box(&mut self, frame: &mut Frame, rect: Rect, p: &Palette) {
         if self.show_resolution() {
             self.button(
@@ -746,7 +774,8 @@ impl App {
         };
         self.areas.draft = message::Draft::draw(frame, field, p, msg, None);
         self.areas.buttons.push((field, Action::Draft));
-        let label = if inner.width < 16 {
+        let button = self.commit_actions(frame, row(inner, inner.height - 1), p);
+        let label = if button.width < 16 {
             "Commit".to_owned()
         } else {
             format!(
@@ -754,11 +783,10 @@ impl App {
                 self.icon(" "),
                 clipped(
                     &self.ws.status.branch,
-                    (inner.width as usize).saturating_sub(13)
+                    (button.width as usize).saturating_sub(13)
                 )
             )
         };
-        let button = row(inner, inner.height - 1);
         if self.picked_count() > 0 {
             self.button(
                 frame,

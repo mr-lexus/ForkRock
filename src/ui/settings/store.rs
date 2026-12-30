@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(in crate::ui) struct Options {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<forkrock::ai::Connection>,
     pub theme: Option<Theme>,
     pub icons: Option<bool>,
     pub numbers: Option<LineNumbers>,

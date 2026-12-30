@@ -17,6 +17,7 @@ dirs = "6"
 fs2 = "0.4"
 getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 notify = "8"
 percent-encoding = "2"

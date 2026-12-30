@@ -456,6 +456,7 @@ fn ai_background_result_is_bound_to_the_source_checkout() -> Result<()> {
     app.open_editor(Mode::Draft, "manual\n\nkeep body".into());
     app.save_editor(false)?;
     let suggestion = Suggestion {
+        connection: None,
         origin: origin.clone(),
         args,
         approved,

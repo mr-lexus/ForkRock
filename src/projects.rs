@@ -396,7 +396,7 @@ pub fn resolve(key: &str) -> Result<Repo> {
 
 // Resolve bare names from absolute PATH entries only. Never let a checkout
 // provide a replacement executable via the launcher's current directory.
-fn program(repo: &Repo, name: &str) -> Result<PathBuf> {
+pub(crate) fn program(repo: &Repo, name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
     let absolute = path.is_absolute();
     ensure!(

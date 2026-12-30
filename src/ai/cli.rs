@@ -12,19 +12,39 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-pub(super) fn verified_path(profile: Profile) -> Result<PathBuf> {
+pub(super) fn verified_path(
+    profile: Profile,
+    connection: Option<&super::Connection>,
+) -> Result<PathBuf> {
     let name = match profile {
         Profile::Codex => "CODEX",
         Profile::Claude => "CLAUDE",
         _ => bail!("Ожидается профиль CLI"),
     };
-    let path=PathBuf::from(env::var_os(format!("FORKROCK_{name}_BIN")).context("Внешний CLI не подключён. Нужна проверенная установка с изоляцией инструментов, см. docs/user/ai.md")?);
+    let selected = connection.and_then(|c| c.installation.as_ref());
+    let configured = env::var_os(format!("FORKROCK_{name}_BIN")).map(PathBuf::from);
+    let path = match selected {
+        Some(install) => {
+            ensure!(configured.as_ref().is_none_or(|p| p == &install.path), "Путь не совпадает с заданной установкой CLI");
+            install.path.clone()
+        }
+        None => configured.context("Внешний CLI не подключён. Нужна проверенная установка с изоляцией инструментов, см. docs/user/ai.md")?,
+    };
     ensure!(
         path.is_absolute() && path.is_file() && !path.is_symlink(),
         "Нужен абсолютный путь к проверенной программе"
     );
-    let expected = env::var(format!("FORKROCK_{name}_VERIFIED_SHA256"))
-        .context("Изоляция CLI не проверена. Запрос не отправлен")?;
+    let expected = match env::var(format!("FORKROCK_{name}_VERIFIED_SHA256")) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => selected
+            .map(|i| i.verified_sha256.clone())
+            .context("Изоляция CLI не проверена. Запрос не отправлен")?,
+        Err(_) => bail!("Проверьте SHA-256 заданной установки CLI"),
+    };
+    ensure!(
+        !expected.is_empty(),
+        "Введите проверенный SHA-256 установки CLI"
+    );
     let mut digest = Sha256::new();
     std::io::copy(&mut fs::File::open(&path)?, &mut digest)?;
     ensure!(
@@ -33,7 +53,10 @@ pub(super) fn verified_path(profile: Profile) -> Result<PathBuf> {
     );
     if profile == Profile::Claude {
         ensure!(
-            env::var("FORKROCK_CLAUDE_COMMERCIAL_TERMS").as_deref() == Ok("accepted"),
+            env::var("FORKROCK_CLAUDE_COMMERCIAL_TERMS").map_or_else(
+                |e| e == env::VarError::NotPresent && selected.is_some_and(|i| i.terms),
+                |s| s == "accepted"
+            ),
             "Не подтверждены условия запуска Claude Code в продукте"
         );
     }
@@ -178,13 +201,13 @@ fn parse_claude(output: &str) -> Result<String> {
         .to_owned())
 }
 
-pub(super) fn generate(request: &Request, cancel: &AtomicBool) -> Result<String> {
-    let profile = request.options.profile;
-    let path = verified_path(profile)?;
-    let dir = tempfile::tempdir()?;
-    let model = &request.options.model;
-    let input = request.body["stdin"].as_str().context("Нет запроса")?;
-    let call = |args: &[&str], input: &[u8]| run(&path, dir.path(), args, input, cancel);
+pub(super) fn check_login(
+    profile: Profile,
+    path: &Path,
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let call = |args: &[&str], input: &[u8]| run(path, dir, args, input, cancel);
     match profile {
         Profile::Codex => {
             let (out, err) = call(&["login", "status"], &[])?;
@@ -192,6 +215,32 @@ pub(super) fn generate(request: &Request, cancel: &AtomicBool) -> Result<String>
                 [out.trim(), err.trim()].contains(&"Logged in using ChatGPT"),
                 "CLI не подтвердил подписку ChatGPT"
             );
+        }
+        Profile::Claude => {
+            let (out, _) = call(&["auth", "status"], &[])?;
+            let auth: Value = serde_json::from_str(&out)
+                .map_err(|_| anyhow::anyhow!("Не подтверждён источник оплаты Claude Code"))?;
+            ensure!(
+                auth["authMethod"] == "claude.ai" && auth["loggedIn"] == true,
+                "CLI не подтвердил подписку Claude"
+            );
+        }
+        _ => bail!("Неверный профиль CLI"),
+    }
+    Ok(())
+}
+
+pub(super) fn generate(request: &Request, cancel: &AtomicBool) -> Result<String> {
+    let profile = request.options.profile;
+    let verified = || verified_path(profile, request.options.connection.as_ref());
+    let path = verified()?;
+    let dir = tempfile::tempdir()?;
+    check_login(profile, &path, dir.path(), cancel)?;
+    let model = &request.options.model;
+    let input = request.body["stdin"].as_str().context("Нет запроса")?;
+    let call = |args: &[&str], input: &[u8]| run(&path, dir.path(), args, input, cancel);
+    match profile {
+        Profile::Codex => {
             let args = [
                 "exec",
                 "--ephemeral",
@@ -224,20 +273,13 @@ pub(super) fn generate(request: &Request, cancel: &AtomicBool) -> Result<String>
                 "Параметры изоляции Codex недоступны"
             );
             ensure!(
-                verified_path(profile)? == path,
+                verified()? == path,
                 "Программа CLI изменилась во время проверки"
             );
             let (out, _) = call(&args, input.as_bytes())?;
             parse_codex(&out)
         }
         Profile::Claude => {
-            let (out, _) = call(&["auth", "status"], &[])?;
-            let auth: Value = serde_json::from_str(&out)
-                .map_err(|_| anyhow::anyhow!("Не подтверждён источник оплаты Claude Code"))?;
-            ensure!(
-                auth["authMethod"] == "claude.ai" && auth["loggedIn"] == true,
-                "CLI не подтвердил подписку Claude"
-            );
             let args = [
                 "-p",
                 "--safe-mode",
@@ -262,7 +304,7 @@ pub(super) fn generate(request: &Request, cancel: &AtomicBool) -> Result<String>
                 "Параметры изоляции Claude Code недоступны"
             );
             ensure!(
-                verified_path(profile)? == path,
+                verified()? == path,
                 "Программа CLI изменилась во время проверки"
             );
             let (out, _) = call(&args, input.as_bytes())?;

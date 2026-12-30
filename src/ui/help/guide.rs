@@ -406,7 +406,19 @@ impl Topic {
                 (
                     "Prepare a suggestion",
                     &[
-                        ("Space a", "Choose an AI profile and options"),
+                        (
+                            "Settings → AI",
+                            "Connect an account, API key, CLI or local model",
+                        ),
+                        (
+                            "F8 / Space a",
+                            "Generate from the Git index or review a suggestion",
+                        ),
+                        ("Test model", "Send a separate test without project data"),
+                        (
+                            "API key",
+                            "Hidden input, session only unless you select Save next key",
+                        ),
                         (":workflow", "Inspect commit message rules"),
                         (":stop-ai", "Stop the current request"),
                         ("Space c", "Compare a ready suggestion"),
@@ -421,6 +433,25 @@ impl Topic {
                         (":ai-body", "Use only the proposed body"),
                         (":append-ai", "Append to the draft"),
                         (":drop-ai", "Dismiss the suggestion"),
+                    ],
+                ),
+                (
+                    "Connect a CLI",
+                    &[
+                        ("Program", "Choose a trusted executable outside the project"),
+                        (
+                            "SHA-256",
+                            "Ask your administrator for the digest of a build verified to isolate tools",
+                        ),
+                        (
+                            "Claude Code",
+                            "Confirm the terms and sign in to Claude.ai in the CLI",
+                        ),
+                        ("Codex", "Sign in to ChatGPT in the Codex CLI"),
+                        (
+                            "Check CLI sign-in",
+                            "Check the account separately from model access",
+                        ),
                     ],
                 ),
                 (

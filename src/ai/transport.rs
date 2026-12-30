@@ -214,18 +214,28 @@ async fn send(req: &Request, auth: Option<String>, cancel: &AtomicBool) -> Resul
     }
 }
 
-pub(super) fn generate(req: &Request, cancel: &AtomicBool) -> Result<String> {
-    let auth = match req.options.profile {
-        Profile::OpenAi => Some(key("OPENAI_API_KEY")?),
-        Profile::Anthropic => Some(key("ANTHROPIC_API_KEY")?),
-        Profile::ChatGpt => Some(account::token(
-            req.account
-                .as_deref()
-                .context("Нет подтверждённого подключения ChatGPT")?,
-        )?),
-        Profile::Local => None,
-        Profile::Compatible => env::var("FORKROCK_AI_KEY").ok(),
-        _ => bail!("Профиль не поддерживает HTTP"),
+pub(super) fn generate(
+    req: &Request,
+    cancel: &AtomicBool,
+    supplied: Option<String>,
+) -> Result<String> {
+    let auth = if let Some(c) = &req.options.connection
+        && c.profile.uses_api()
+    {
+        c.authorize(supplied)?
+    } else {
+        match req.options.profile {
+            Profile::OpenAi => Some(key("OPENAI_API_KEY")?),
+            Profile::Anthropic => Some(key("ANTHROPIC_API_KEY")?),
+            Profile::ChatGpt => Some(account::token(
+                req.account
+                    .as_deref()
+                    .context("Нет подтверждённого подключения ChatGPT")?,
+            )?),
+            Profile::Local => None,
+            Profile::Compatible => env::var("FORKROCK_AI_KEY").ok(),
+            _ => bail!("Профиль не поддерживает HTTP"),
+        }
     };
     check_cancel(cancel)?;
     let runtime = tokio::runtime::Builder::new_current_thread()

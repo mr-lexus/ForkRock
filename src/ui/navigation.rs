@@ -37,6 +37,7 @@ pub(super) enum Pending {
     Branch(branches::FollowUp),
     Pull(Arc<Upstream>, Option<SyncPreference>),
     EnableFetch(ops::FetchSource),
+    Ai(ai::Connection),
     Publish {
         branch: String,
         remote: String,
@@ -626,6 +627,7 @@ impl App {
         }
         match pending {
             Pending::Branch(next) => self.follow_branch(next, args)?,
+            Pending::Ai(_) => bail!("Review AI settings again"),
             Pending::EnableFetch(_) => bail!("Review automatic Fetch again"),
             Pending::Pull(target, method) => {
                 self.reload_navigation()?;
