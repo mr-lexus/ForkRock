@@ -736,9 +736,10 @@ impl Topic {
                 (
                     "Choose a theme",
                     &[
-                        (":themes", "Search 20 built-in themes"),
+                        (":themes", "Search built-in themes"),
+                        ("← / →", "Filter All, Light or Dark themes"),
                         ("Tab", "Change where the theme is saved"),
-                        ("↑ / ↓ / Wheel", "Preview colors"),
+                        ("↑ / ↓", "Preview colors"),
                         ("Enter / Click", "Save the selected theme"),
                         ("Esc", "Restore previous colors"),
                     ],

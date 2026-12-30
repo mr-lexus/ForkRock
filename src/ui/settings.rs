@@ -31,12 +31,38 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ThemeFilter {
+    #[default]
+    All,
+    Light,
+    Dark,
+}
+
+impl ThemeFilter {
+    pub fn includes(self, theme: Theme) -> bool {
+        match self {
+            Self::All => true,
+            Self::Light => theme.is_light(),
+            Self::Dark => !theme.is_light(),
+        }
+    }
+
+    pub fn adjacent(self, right: bool) -> Self {
+        match (self, right) {
+            (Self::All, true) | (Self::Dark, false) => Self::Light,
+            (Self::Light, true) | (Self::All, false) => Self::Dark,
+            (Self::Dark, true) | (Self::Light, false) => Self::All,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Plain,
     Palette,
     Settings(Scope),
-    Themes(Scope),
+    Themes(Scope, ThemeFilter),
     Bindings(Scope),
     Privacy,
 }
@@ -44,7 +70,7 @@ pub(super) enum Kind {
 impl Kind {
     pub fn scope(self) -> Option<Scope> {
         match self {
-            Self::Settings(s) | Self::Themes(s) | Self::Bindings(s) => Some(s),
+            Self::Settings(s) | Self::Themes(s, _) | Self::Bindings(s) => Some(s),
             _ => None,
         }
     }
@@ -273,11 +299,14 @@ impl App {
 
     fn open_themes(&mut self, scope: Scope) {
         let current = self.stored_theme(scope);
-        let query = self
+        let (filter, query) = self
             .menu
             .as_ref()
-            .filter(|m| matches!(m.kind, Kind::Themes(_)))
-            .map(|m| m.query.clone());
+            .and_then(|m| match m.kind {
+                Kind::Themes(_, filter) => Some((filter, m.query.clone())),
+                _ => None,
+            })
+            .unwrap_or_default();
         let items = Theme::ALL
             .into_iter()
             .map(|theme| {
@@ -290,15 +319,13 @@ impl App {
             })
             .collect();
         self.submenu(
-            Kind::Themes(scope),
+            Kind::Themes(scope, filter),
             format!("Theme · {}", scope.label()),
             items,
         );
         let m = self.menu.as_mut().unwrap();
-        if let Some(query) = query {
-            m.query = query;
-            m.filter();
-        }
+        m.query = query;
+        m.filter();
         m.selected = m
             .visible
             .iter()
@@ -396,7 +423,7 @@ impl App {
         match option {
             Setting::Scope => match kind {
                 Kind::Settings(s) => self.show_settings(s.other()),
-                Kind::Themes(s) => self.open_themes(s.other()),
+                Kind::Themes(s, _) => self.open_themes(s.other()),
                 Kind::Bindings(s) => self.open_bindings(s.other()),
                 _ => {}
             },

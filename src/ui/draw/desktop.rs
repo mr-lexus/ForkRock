@@ -807,7 +807,7 @@ impl App {
 
     pub(super) fn draw_menu(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
         let m = self.menu.as_mut().unwrap();
-        let themes = matches!(m.kind, Kind::Themes(_));
+        let themes = matches!(m.kind, Kind::Themes(..));
         let w = if themes {
             (area.width - 2).min(42)
         } else if m.kind != Kind::Plain {
@@ -823,12 +823,12 @@ impl App {
             (area.width - 4).min(86)
         };
         let max_rows = match m.kind {
-            Kind::Themes(_) => 10,
+            Kind::Themes(..) => 10,
             Kind::Palette => 13,
             _ => 18,
         };
         let sample = themes && (self.areas.detail.width == 0 || area.width < w + 27);
-        let header = 1 + u16::from(sample) + u16::from(!m.tools.is_empty());
+        let header = 1 + u16::from(sample) + u16::from(themes || !m.tools.is_empty());
         let h = (area.height - 2).min(m.items.len().clamp(3, max_rows) as u16 + header + 3);
         let rect = if themes && area.width >= w + 27 {
             // Keep the patch visible while previewing colours.
@@ -862,7 +862,7 @@ impl App {
             match m.kind {
                 Kind::Palette => "Search commands…",
                 Kind::Settings(_) => "Search settings…",
-                Kind::Themes(_) => "Search themes…",
+                Kind::Themes(..) => "Search themes…",
                 Kind::Privacy => "Named searches will be kept.",
                 _ => m.placeholder,
             }
@@ -883,6 +883,9 @@ impl App {
             .style(style(if m.query.is_empty() { p.muted } else { p.fg }).bg(p.bg)),
             row(inner, 0),
         );
+        if let Kind::Themes(_, filter) = m.kind {
+            dialog::theme_filters(frame, row(inner, 1), p, filter, &mut self.areas);
+        }
         if sample {
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
@@ -891,7 +894,7 @@ impl App {
                     Span::styled(" › Selected ", bold(p.accent).bg(p.select)),
                 ]))
                 .centered(),
-                row(inner, 1),
+                row(inner, header - 1),
             );
         }
         if !m.tools.is_empty() {

@@ -46,6 +46,7 @@ pub(super) struct Areas {
     pub(super) shortcuts: Vec<(Rect, shortcuts::Shortcut)>,
     pub line_checks: Vec<(Rect, usize, bool)>,
     pub menu: Rect,
+    pub theme_filters: Vec<(Rect, settings::ThemeFilter)>,
     pub menu_popup: Rect,
     pub menu_tools: Vec<Rect>,
     pub menu_first: usize,

@@ -1,5 +1,5 @@
 use super::*;
-use settings::{Kind, Setting};
+use settings::{Kind, Setting, ThemeFilter};
 
 #[derive(Clone)]
 pub(super) enum Action {
@@ -101,6 +101,12 @@ impl Menu {
                     }
                     _ => {}
                 }
+                if let (Kind::Themes(_, filter), Action::Setting(Setting::Apply(theme))) =
+                    (self.kind, action)
+                    && !filter.includes(*theme)
+                {
+                    return false;
+                }
                 if filter_ai && matches!(action, Action::Unavailable(_)) {
                     return false;
                 }
@@ -116,6 +122,20 @@ impl Menu {
         self.focused_tool = None;
         self.selected = usize::from(self.heading(0));
         self.scroll.follow_selection();
+    }
+    fn filter_themes(&mut self, next: ThemeFilter) {
+        let Kind::Themes(scope, _) = self.kind else {
+            return;
+        };
+        let preview = self.visible.get(self.selected).copied();
+        self.kind = Kind::Themes(scope, next);
+        self.filter();
+        // Keep the preview in place when widening the filter.
+        self.selected = self
+            .visible
+            .iter()
+            .position(|&i| Some(i) == preview)
+            .unwrap_or(0);
     }
     fn move_by(&mut self, n: isize) {
         self.focused_tool = None;
@@ -467,6 +487,11 @@ impl App {
                 let section = m.section.unwrap().adjacent(k.code == Right);
                 self.open_bar(section)?;
             }
+            Left | Right => {
+                if let Kind::Themes(_, filter) = m.kind {
+                    m.filter_themes(filter.adjacent(k.code == Right));
+                }
+            }
             Up | BackTab => m.move_by(-1),
             Down | Tab => m.move_by(1),
             Home => m.move_by(-isize::MAX),
@@ -516,6 +541,16 @@ impl App {
                 .position(|rect| rect.contains(Position::new(m.column, m.row)))
         {
             return self.choose_tool(i);
+        }
+        if m.kind == Down(MouseButton::Left)
+            && let Some(&(_, filter)) = self
+                .areas
+                .theme_filters
+                .iter()
+                .find(|(rect, _)| rect.contains(Position::new(m.column, m.row)))
+        {
+            menu.filter_themes(filter);
+            return Ok(());
         }
         match m.kind {
             Down(MouseButton::Left) | Moved if menu.section.is_some() && m.row == 0 => {

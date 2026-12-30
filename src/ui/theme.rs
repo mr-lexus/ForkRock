@@ -11,6 +11,12 @@ pub(super) enum Theme {
     ForkRockDark,
     #[serde(rename = "forkrock-light")]
     ForkRockLight,
+    DeepTide,
+    AmberGraphite,
+    PlumRose,
+    WarmPaper,
+    Glacier,
+    Sage,
     CatppuccinMocha,
     CatppuccinMacchiato,
     CatppuccinFrappe,
@@ -32,9 +38,15 @@ pub(super) enum Theme {
 }
 
 impl Theme {
-    pub(super) const ALL: [Self; 20] = [
+    pub(super) const ALL: [Self; 26] = [
         Self::ForkRockDark,
         Self::ForkRockLight,
+        Self::DeepTide,
+        Self::AmberGraphite,
+        Self::PlumRose,
+        Self::WarmPaper,
+        Self::Glacier,
+        Self::Sage,
         Self::CatppuccinMocha,
         Self::CatppuccinMacchiato,
         Self::CatppuccinFrappe,
@@ -67,6 +79,9 @@ impl Theme {
         matches!(
             self,
             Self::ForkRockLight
+                | Self::WarmPaper
+                | Self::Glacier
+                | Self::Sage
                 | Self::CatppuccinLatte
                 | Self::GruvboxLight
                 | Self::SolarizedLight
@@ -80,6 +95,12 @@ impl Theme {
         match self {
             Self::ForkRockDark => "ForkRock Dark",
             Self::ForkRockLight => "ForkRock Light",
+            Self::DeepTide => "Deep Tide",
+            Self::AmberGraphite => "Amber Graphite",
+            Self::PlumRose => "Plum Rose",
+            Self::WarmPaper => "Warm Paper",
+            Self::Glacier => "Glacier",
+            Self::Sage => "Sage",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinMacchiato => "Catppuccin Macchiato",
             Self::CatppuccinFrappe => "Catppuccin Frappé",
@@ -106,6 +127,12 @@ impl Theme {
         match self {
             Self::ForkRockDark | Self::CatppuccinMocha => Syntax::CatppuccinMocha,
             Self::ForkRockLight | Self::CatppuccinLatte => Syntax::CatppuccinLatte,
+            Self::DeepTide => Syntax::ColdarkDark,
+            Self::AmberGraphite => Syntax::Base16MochaDark,
+            Self::PlumRose => Syntax::SublimeSnazzy,
+            Self::WarmPaper => Syntax::MonokaiExtendedLight,
+            Self::Glacier => Syntax::Base16OceanLight,
+            Self::Sage => Syntax::InspiredGithub,
             Self::CatppuccinMacchiato => Syntax::CatppuccinMacchiato,
             Self::CatppuccinFrappe => Syntax::CatppuccinFrappe,
             Self::Nord => Syntax::Nord,
@@ -189,6 +216,60 @@ impl Palette {
                 ],
                 [
                     0x006f80, 0x8246be, 0xb54b18, 0x087552, 0x285bc8, 0xb72d66, 0x926500, 0x5c52ae,
+                ],
+            ),
+            Theme::DeepTide => (
+                [
+                    0x061633, 0x0c2347, 0xe6f6ff, 0x9bbde2, 0x35eeea, 0x124064, 0x72efbd, 0xff929e,
+                    0x0b3e40, 0x432440,
+                ],
+                [
+                    0x39ebe9, 0xff95ce, 0xffb976, 0x73e6b2, 0x82b6ff, 0xff858e, 0xf5dd71, 0xbf9cff,
+                ],
+            ),
+            Theme::AmberGraphite => (
+                [
+                    0x18191c, 0x22242a, 0xf6eee1, 0xbbb5a7, 0xffb63d, 0x4d3822, 0xa5e69c, 0xff8d75,
+                    0x253d2e, 0x48272d,
+                ],
+                [
+                    0xfbb448, 0x88c7fa, 0xe99eff, 0x83d7bc, 0xff8b7b, 0xc3dc73, 0xf590b6, 0xb0a5fc,
+                ],
+            ),
+            Theme::PlumRose => (
+                [
+                    0x261328, 0x361d3b, 0xffeafa, 0xd1acca, 0xff97c9, 0x57284d, 0x8de4c8, 0xffa29b,
+                    0x203b3d, 0x522239,
+                ],
+                [
+                    0xff93c4, 0x93d3ff, 0xffd185, 0x7ee3bf, 0xc4a0ff, 0xff9b87, 0xc7e58d, 0x90afed,
+                ],
+            ),
+            Theme::WarmPaper => (
+                [
+                    0xfbf2df, 0xfffaf1, 0x392b20, 0x675745, 0x8b3c18, 0xeed9b7, 0x245c39, 0xa32735,
+                    0xe0edcc, 0xf9d6c6,
+                ],
+                [
+                    0x95430f, 0x17636d, 0x843967, 0x2f6434, 0x805711, 0x9f363e, 0x375493, 0x6a4c8f,
+                ],
+            ),
+            Theme::Glacier => (
+                [
+                    0xeaf2ff, 0xf7faff, 0x112744, 0x3e526d, 0x2149a1, 0xc7dbf7, 0x075836, 0x9f2148,
+                    0xc9ebe2, 0xf5d6e5,
+                ],
+                [
+                    0x174da9, 0x6750a3, 0x994124, 0x136249, 0x006578, 0x9b376c, 0x855700, 0x574eb0,
+                ],
+            ),
+            Theme::Sage => (
+                [
+                    0xedf3e6, 0xf9fbf3, 0x203328, 0x485b4d, 0x095445, 0xcddfca, 0x255919, 0x9a293b,
+                    0xd7ebce, 0xf5dcce,
+                ],
+                [
+                    0x0b6350, 0x914f16, 0x7b396d, 0x416022, 0x34578d, 0xa33838, 0x55459a, 0x805c0a,
                 ],
             ),
             Theme::CatppuccinMocha => (

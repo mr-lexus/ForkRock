@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::tests::{isolated_ui_test, screen};
-use KeyCode::{Delete, Down, End, Enter, Esc, Tab};
+use KeyCode::{Delete, Down, End, Enter, Esc, Left, Right, Tab};
 
 fn repo() -> Result<(tempfile::TempDir, Repo)> {
     let dir = tempfile::tempdir()?;
@@ -56,7 +56,7 @@ fn preview_preserves_selection_and_writes_only_on_accept() -> Result<()> {
         app.command("palette")?;
         search(&mut app, "change theme")?;
         app.choose_menu(0)?;
-        assert_eq!(app.menu.as_ref().unwrap().visible.len(), 20);
+        assert_eq!(app.menu.as_ref().unwrap().visible.len(), 26);
         assert_eq!(app.theme(), Theme::ForkRockLight);
         press(&mut app, End)?;
         assert!(screen(&mut app, width, height)?.contains("Monokai"));
@@ -84,6 +84,69 @@ fn preview_preserves_selection_and_writes_only_on_accept() -> Result<()> {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left))?;
     assert!(app.menu.is_none());
     assert_eq!(open(&repo)?.theme(), Theme::Nord);
+    Ok(())
+}
+
+#[test]
+fn theme_filters_keep_search_preview_and_scope_independent() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::settings::tests::theme_filters_keep_search_preview_and_scope_independent",
+    )? {
+        return Ok(());
+    }
+    let (_dir, repo) = repo()?;
+    let mut app = open(&repo)?;
+    for (width, height) in [(40, 10), (100, 26)] {
+        app.command("themes")?;
+        let all = screen(&mut app, width, height)?;
+        assert!(all.contains("[All]") && all.contains("←→ filter"));
+        assert!(app.areas.menu.height >= 2);
+        press(&mut app, Right)?;
+        let light = app.menu.as_ref().unwrap();
+        assert_eq!(light.visible.len(), 10);
+        assert!(light.visible.iter().all(|&i| Theme::ALL[i].is_light()));
+        press(&mut app, Down)?;
+        assert_eq!(app.theme(), Theme::WarmPaper);
+        press(&mut app, Left)?;
+        assert_eq!(app.theme(), Theme::WarmPaper);
+        press(&mut app, Left)?;
+        let dark = app.menu.as_ref().unwrap();
+        assert_eq!(dark.visible.len(), 16);
+        assert!(dark.visible.iter().all(|&i| !Theme::ALL[i].is_light()));
+        assert!(screen(&mut app, width, height)?.contains("[Dark]"));
+        search(&mut app, "plum")?;
+        assert_eq!(app.theme(), Theme::PlumRose);
+        press(&mut app, Left)?;
+        assert!(screen(&mut app, width, height)?.contains("No matches"));
+        press(&mut app, Enter)?;
+        press(&mut app, Tab)?;
+        let empty = screen(&mut app, width, height)?;
+        assert!(empty.contains("Theme · Repository") && empty.contains("[Light]"));
+        assert!(empty.contains("plum") && empty.contains("No matches"));
+        let (button, _) = app
+            .areas
+            .theme_filters
+            .iter()
+            .find(|(_, filter)| *filter == ThemeFilter::Dark)
+            .unwrap();
+        app.mouse(event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: button.x + 1,
+            row: button.y,
+            modifiers: KeyModifiers::NONE,
+        })?;
+        assert_eq!(app.theme(), Theme::PlumRose);
+        assert!(screen(&mut app, width, height)?.contains("[Dark]"));
+        press(&mut app, Esc)?;
+        assert_eq!(open(&repo)?.theme(), Theme::ForkRockDark);
+    }
+
+    app.command("themes")?;
+    press(&mut app, Right)?;
+    search(&mut app, "sage")?;
+    screen(&mut app, 40, 10)?;
+    press(&mut app, Enter)?;
+    assert_eq!(open(&repo)?.theme(), Theme::Sage);
     Ok(())
 }
 
@@ -121,7 +184,7 @@ fn overrides_are_per_repository_and_reset_individually() -> Result<()> {
     app.switch(first.clone())?;
     assert_eq!(app.theme(), Theme::Dracula);
     app.command("themes")?;
-    assert!(app.menu.as_ref().unwrap().kind == Kind::Themes(Scope::Repository));
+    assert!(app.menu.as_ref().unwrap().kind == Kind::Themes(Scope::Repository, ThemeFilter::All));
     press(&mut app, Tab)?;
     assert_eq!(app.theme(), Theme::TokyoNight);
     press(&mut app, Esc)?;

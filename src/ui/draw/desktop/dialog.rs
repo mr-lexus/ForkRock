@@ -1,9 +1,9 @@
 use super::*;
-use settings::Setting;
+use settings::{Setting, ThemeFilter};
 
 pub(super) fn hint(m: &Menu, width: u16, env_icons: bool) -> &'static str {
     match (m.kind, m.current()) {
-        (Kind::Themes(_), _) => " ↑↓ preview  Tab scope  Enter  Esc",
+        (Kind::Themes(..), _) => " ↑↓ preview  Tab scope  Enter  Esc",
         (Kind::Settings(_), Some(Action::Setting(Setting::Icons))) if env_icons => {
             " FORKROCK_ICONS overrides icons"
         }
@@ -16,6 +16,36 @@ pub(super) fn hint(m: &Menu, width: u16, env_icons: bool) -> &'static str {
         (Kind::Privacy, _) => " Enter select   Esc cancel",
         _ => " ↑↓ select   Enter run   Esc back",
     }
+}
+
+pub(super) fn theme_filters(
+    frame: &mut Frame,
+    area: Rect,
+    p: &Palette,
+    selected: ThemeFilter,
+    areas: &mut Areas,
+) {
+    let mut x = area.x + 1;
+    for (filter, label) in [
+        (ThemeFilter::All, "All"),
+        (ThemeFilter::Light, "Light"),
+        (ThemeFilter::Dark, "Dark"),
+    ] {
+        let rect = Rect::new(x, area.y, label.width() as u16 + 2, 1);
+        areas.theme_filters.push((rect, filter));
+        let tab = if selected == filter {
+            Paragraph::new(format!("[{label}]")).style(bold(p.bg).bg(p.accent))
+        } else {
+            Paragraph::new(label).centered().style(style(p.fg).bg(p.bg))
+        };
+        frame.render_widget(tab, rect);
+        x = rect.right() + 1;
+    }
+    let hint = "←→ filter";
+    let width = hint.width() as u16;
+    let rect = Rect::new(area.right() - width - 1, area.y, width, 1);
+    frame.render_widget(Paragraph::new(hint).style(style(p.muted)), rect);
+    areas.shortcuts(rect, hint);
 }
 
 pub(super) fn render_item(frame: &mut Frame, area: Rect, p: &Palette, m: &Menu, n: usize) {
@@ -58,7 +88,7 @@ pub(super) fn render_item(frame: &mut Frame, area: Rect, p: &Palette, m: &Menu, 
     if name.width() + value.width() + 2 > remaining {
         if m.kind == Kind::Palette {
             value = value.split_once(" · ").map_or("", |(_, key)| key);
-        } else if matches!(m.kind, Kind::Themes(_)) {
+        } else if matches!(m.kind, Kind::Themes(..)) {
             value = if value.starts_with('✓') { "✓" } else { "" };
         }
     }
