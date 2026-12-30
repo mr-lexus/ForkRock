@@ -87,6 +87,11 @@ fn preview(repo: &Repo, args: &[String]) -> Result<String> {
         return links::preview(repo, &args[1..]);
     }
     if args[0] == "project" {
+        if let [verb, text] = &args[1..]
+            && verb == "copy"
+        {
+            return projects::clipboard_preview(text);
+        }
         if args.get(1).is_some_and(|s| s == "clone") {
             projects::validate_clone(&args[2..])?;
             return Ok(format!(

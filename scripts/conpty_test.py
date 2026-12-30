@@ -248,12 +248,30 @@ def settings_smoke(t, profile, esc):
     require(not any(profile.glob("*.preferences.json")), "Viewing settings wrote an override")
 
 
+def clipboard_smoke(t, profile, head):
+    output = profile / "clipboard.bin"
+    for keys in ("\r", "\t\r"):
+        t.send(f":project copy {head}\r")
+        # Never approve a copy if the disposable profile lost its test tool.
+        rows = t.wait("Copy to clipboard", "Clipboard tool", head, "Y Copy", "Esc Cancel")
+        require("system default" not in "\n".join(rows), "Clipboard mock is missing")
+        t.send(keys)
+        t.wait("alpha.txt", "disk-change", check=lambda r: "Copy to clipboard" not in "\n".join(r))
+        if keys == "\r":
+            require(not output.exists(), "Enter did not default to Cancel")
+    t.wait("Copied to clipboard", "alpha.txt", "disk-change")
+    require(output.read_bytes() == head.encode(), "Clipboard tool received the wrong text")
+
+
 def exercise(t, profile, head, unchanged):
     t.wait("Trust and open")
     yes = key(89, 21, 89, 16)
     esc = key(27, 1, 27)
     t.send(yes)
     t.wait("FORKROCK", "alpha.txt", "disk-change")
+    clipboard_smoke(t, profile, head)
+    unchanged()
+    print("OK clipboard cancel, Tab and Enter, exact text and preserved view")
     settings_smoke(t, profile, esc)
     unchanged()
     print("OK Ctrl+P, theme cancel and save, settings scope and inheritance")
@@ -357,6 +375,8 @@ def verify(program):
         finally:
             t.close()
 
+        helper["run"](program, "--trust", "project", "tool", "clipboard", sys.executable,
+                      "-I", here, "--clipboard", base / "profile/clipboard.bin", cwd=repo, env=env)
         t = Terminal(base / "app", repo, env, program)
         try:
             exercise(t, base / "profile", head.decode(), unchanged)
@@ -370,5 +390,12 @@ def verify(program):
 if __name__ == "__main__":
     if sys.argv[1] == "--shell":
         shell(Path(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1] == "--clipboard":
+        mode = native("GetConsoleMode", BOOL, HANDLE, PTR)
+        for stream in (sys.stdout, sys.stderr):
+            require(not mode(msvcrt.get_osfhandle(stream.fileno()), c.byref(DWORD())),
+                    "Clipboard output can reach the console")
+        require("FORKROCK" in "\n".join(screen()), "Copy suspended the application screen")
+        Path(sys.argv[2]).write_bytes(sys.stdin.buffer.read())
     else:
         verify(sys.argv[1])

@@ -122,17 +122,16 @@ impl App {
             return;
         };
         self.confirm = Some(Confirmation {
-            project: None,
-            syntax: Default::default(),
-            message: format!(
-                "{}\n\nApply to {}?  Y confirm · Esc back to branches\n\n{}",
+            message: clean(&format!(
+                "{}\n\nApply to {}?\n\n{}",
                 p.summary,
                 p.branch(),
                 p.patch
-            ),
-            scroll: 0,
-            args: vec!["cherry-pick".into(), p.branch().to_owned()],
-            preview: p.summary.clone(),
+            )),
+            ..Confirmation::new(
+                vec!["cherry-pick".into(), p.branch().to_owned()],
+                p.summary.clone(),
+            )
         });
     }
 

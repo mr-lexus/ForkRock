@@ -263,7 +263,9 @@ struct Confirmation {
     project: Option<Box<Repo>>,
     syntax: syntax::Cache,
     message: String,
-    scroll: u16,
+    scroll: usize,
+    confirm_selected: bool,
+    pulse: Option<(Instant, u8)>,
     args: Vec<String>,
     preview: String,
 }
@@ -277,18 +279,68 @@ fn confirms_trust(key: KeyEvent) -> bool {
 }
 
 impl Confirmation {
+    fn new(args: Vec<String>, preview: String) -> Self {
+        Self {
+            project: None,
+            syntax: Default::default(),
+            message: clean(&preview),
+            scroll: 0,
+            confirm_selected: args[0] == "open",
+            pulse: Some((Instant::now(), 3)),
+            args,
+            preview,
+        }
+    }
+
     fn opens_project(&self) -> bool {
         self.args.first().is_some_and(|s| s == "open")
     }
 
+    fn copies_text(&self) -> bool {
+        matches!(&self.args[..], [cmd, verb, _] if cmd == "project" && verb == "copy")
+    }
+
     fn accepts(&self, key: KeyEvent) -> bool {
-        if self.opens_project() {
-            return confirms_trust(key) || key.code == KeyCode::Enter && confirmation_press(key);
+        confirmation_press(key)
+            && (key.code == KeyCode::Char('Y')
+                || self.opens_project() && confirms_trust(key)
+                || self.confirm_selected && key.code == KeyCode::Enter)
+    }
+
+    fn key(&mut self, key: KeyEvent, height: u16) -> Option<Action> {
+        use KeyCode::*;
+        let page = usize::from(height.saturating_sub(1).max(1));
+        match key.code {
+            Esc | Char('n') => return Some(Action::Cancel),
+            _ if height == 0 => {}
+            _ if self.accepts(key) => return Some(Action::Confirm),
+            Enter if confirmation_press(key) => return Some(Action::Cancel),
+            Left if confirmation_press(key) => self.confirm_selected = false,
+            Right if confirmation_press(key) => self.confirm_selected = true,
+            Tab | BackTab if confirmation_press(key) => {
+                self.confirm_selected = !self.confirm_selected
+            }
+            Up | Char('k') => self.scroll = self.scroll.saturating_sub(1),
+            Down | Char('j') => self.scroll = self.scroll.saturating_add(1),
+            PageUp => self.scroll = self.scroll.saturating_sub(page),
+            PageDown => self.scroll = self.scroll.saturating_add(page),
+            Home => self.scroll = 0,
+            End => self.scroll = usize::MAX,
+            _ => {}
         }
-        confirmation_press(key) && key.code == KeyCode::Char('Y')
+        None
     }
 }
 type JobResult = Result<Response>;
+
+fn tick_pulse(pulse: &mut Option<(Instant, u8)>) -> bool {
+    let Some((started, last)) = *pulse else {
+        return false;
+    };
+    let level = 3 - (started.elapsed().as_millis() / 45).min(3) as u8;
+    *pulse = (level > 0).then_some((started, level));
+    level != last
+}
 
 // Keep fast reads quiet. Long jobs animate at most ten times per second.
 fn animation_frame(elapsed: Duration) -> Option<usize> {
@@ -1142,14 +1194,7 @@ impl App {
         self.deferred = Some(Instant::now() + Duration::from_millis(75));
     }
     fn tick(&mut self) -> Result<()> {
-        if let Some((started, last)) = self.tab_pulse {
-            let step = (started.elapsed().as_millis() / 45).min(3) as u8;
-            let level = 3 - step;
-            if last != level {
-                self.tab_pulse = (level > 0).then_some((started, level));
-                self.dirty = true;
-            }
-        }
+        self.dirty |= tick_pulse(&mut self.tab_pulse);
         let activity = self
             .busy
             .as_ref()
@@ -1165,6 +1210,7 @@ impl App {
         self.dirty |= self.preview.syntax.poll();
         self.dirty |= self.composer.syntax.poll();
         if let Some(review) = &mut self.confirm {
+            self.dirty |= tick_pulse(&mut review.pulse);
             self.dirty |= review.syntax.poll();
         }
         if let Some(resolver) = &mut self.resolver {
@@ -1866,13 +1912,7 @@ impl App {
         let preview = crate::open_preview(&target);
         self.confirm = Some(Confirmation {
             project: Some(Box::new(target)),
-            syntax: Default::default(),
-            message: clean(&format!(
-                "{preview}\n\nEnter/Y to remember and open · Esc cancel"
-            )),
-            args,
-            preview,
-            scroll: 0,
+            ..Confirmation::new(args, preview)
         });
         Ok(())
     }
@@ -1902,17 +1942,7 @@ impl App {
             args[3] = bad;
         }
         let preview = crate::preview(&self.ws.repo, &args)?;
-        self.confirm = Some(Confirmation {
-            project: None,
-            syntax: Default::default(),
-            message: clean(&format!(
-                "{}\n\n{preview}\n\nConfirm with Y. Esc returns without writing.",
-                args[0]
-            )),
-            args,
-            preview,
-            scroll: 0,
-        });
+        self.confirm = Some(Confirmation::new(args, preview));
         Ok(())
     }
     fn confirmed(&mut self, screen: &mut Screen) -> Result<()> {
@@ -1928,6 +1958,7 @@ impl App {
             return self.confirmed_resolution(screen, confirmation);
         }
         self.ws.validate()?;
+        let copies_text = confirmation.copies_text();
         let args = confirmation.args;
         if matches!(args[0].as_str(), "ff" | "merge" | "rebase" | "squash")
             && let Some(c) = &self.place.comparison
@@ -1950,6 +1981,9 @@ impl App {
         } else if args[0] == "link" {
             let report = forkrock::links::execute(&repo, &args[1..], &confirmation.preview)?;
             self.page("Browser", &report);
+        } else if copies_text {
+            projects::execute(&repo, &args[1..])?;
+            self.notice = "Copied to clipboard".into();
         } else if args[0] == "project" {
             let result = screen.suspend(|| projects::execute(&repo, &args[1..]));
             self.monitor.refresh();
@@ -1984,7 +2018,21 @@ impl App {
             if matches!(args[0].as_str(), "wt-remove" | "wt-move" | "wt-repair") {
                 self.monitor.pause();
             }
-            let report = screen.suspend(|| ops::execute(&repo.root, &args));
+            let index_edit = matches!(
+                args[0].as_str(),
+                "stage"
+                    | "unstage"
+                    | "stage-hunk"
+                    | "unstage-hunk"
+                    | "stage-lines"
+                    | "unstage-lines"
+            );
+            let execute = || ops::execute(&repo.root, &args);
+            let report = if index_edit {
+                execute()
+            } else {
+                screen.suspend(execute)
+            };
             if self.monitor.paused() {
                 self.monitor = Monitor::start(&self.ws);
             }
@@ -2002,17 +2050,7 @@ impl App {
                 self.after_navigation(&args, false)?;
             }
             let report = report?;
-            if self.place.tab == Tab::Changes
-                && matches!(
-                    args[0].as_str(),
-                    "stage"
-                        | "unstage"
-                        | "stage-hunk"
-                        | "unstage-hunk"
-                        | "stage-lines"
-                        | "unstage-lines"
-                )
-            {
+            if self.place.tab == Tab::Changes && index_edit {
                 self.notice = report;
                 self.place.highlight = Default::default();
                 self.reload_navigation()?;
@@ -2474,14 +2512,11 @@ impl App {
             }
         }
         if let Some(prompt) = &mut self.confirm {
-            match k.code {
-                _ if prompt.accepts(k) && self.areas.prompt.width > 0 => self.confirmed(screen)?,
-                Esc | Char('n') => return self.action(Action::Cancel),
-                Up | Char('k') => prompt.scroll = prompt.scroll.saturating_sub(1),
-                Down | Char('j') => prompt.scroll = prompt.scroll.saturating_add(1),
-                _ => {}
+            match prompt.key(k, self.areas.prompt.height) {
+                Some(Action::Confirm) => return self.confirmed(screen),
+                Some(action) => return self.action(action),
+                None => return Ok(()),
             }
-            return Ok(());
         }
         if self.picker.is_some() {
             return self.pick_key(k);
@@ -2902,12 +2937,6 @@ impl App {
         if self.diff_wheel(m, pos) || self.scroll_mouse(m, pos) {
             return Ok(());
         }
-        if self.resolver.is_some() && self.confirm.is_none() {
-            return self.resolution_mouse(m);
-        }
-        if self.menu.is_some() {
-            return self.menu_mouse(m);
-        }
         if let Some(prompt) = &mut self.confirm {
             match m.kind {
                 ScrollDown => prompt.scroll = prompt.scroll.saturating_add(3),
@@ -2915,6 +2944,12 @@ impl App {
                 _ => {}
             }
             return Ok(());
+        }
+        if self.resolver.is_some() {
+            return self.resolution_mouse(m);
+        }
+        if self.menu.is_some() {
+            return self.menu_mouse(m);
         }
         if self.picker.is_some() {
             return self.pick_mouse(m);
@@ -3097,14 +3132,15 @@ impl App {
         match ev {
             Event::Key(k) => self.key(screen, k)?,
             Event::Paste(text) => {
+                if self.confirm.is_some() {
+                    return Ok(());
+                }
                 if let Some(menu) = &mut self.menu {
                     if menu.kind != settings::Kind::Plain && menu.kind != settings::Kind::Privacy {
                         menu.query.push_str(&plain_text(&text));
                         menu.filter();
                     }
-                } else if self.confirm.is_none()
-                    && let Some(e) = &mut self.editor
-                {
+                } else if let Some(e) = &mut self.editor {
                     if matches!(e.mode, Mode::Binding(_)) {
                         self.notice.clear();
                     }
@@ -3132,7 +3168,7 @@ impl App {
                 }
                 if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
                     && self.drag.is_none()
-                    && self.menu.is_none()
+                    && (self.menu.is_none() || self.confirm.is_some())
                     && let Some((_, action)) = self
                         .areas
                         .buttons

@@ -104,6 +104,86 @@ fn count_or_tab_and_text_selection() -> Result<()> {
 }
 
 #[test]
+fn confirmation_requires_a_visible_deliberate_choice() {
+    use KeyCode::*;
+    let mut prompt = Confirmation::new(vec!["discard".into()], "Discard changes?".into());
+    assert!(matches!(prompt.key(Enter.into(), 5), Some(Action::Cancel)));
+    prompt.key(Right.into(), 5);
+    assert!(matches!(prompt.key(Enter.into(), 5), Some(Action::Confirm)));
+    for code in [Enter, Char('Y')] {
+        assert!(prompt.key(code.into(), 0).is_none());
+        assert!(
+            prompt
+                .key(KeyEvent::new(code, KeyModifiers::CONTROL), 5)
+                .is_none()
+        );
+        let repeat = KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..code.into()
+        };
+        assert!(prompt.key(repeat, 5).is_none());
+    }
+    prompt.key(Left.into(), 5);
+    assert!(matches!(prompt.key(Enter.into(), 5), Some(Action::Cancel)));
+    assert!(matches!(
+        prompt.key(Char('Y').into(), 5),
+        Some(Action::Confirm)
+    ));
+    assert!(matches!(prompt.key(Esc.into(), 0), Some(Action::Cancel)));
+}
+
+#[test]
+fn confirmation_keeps_the_view_and_scrolls_only_its_preview() -> Result<()> {
+    if !isolated_ui_test("confirmation_keeps_the_view_and_scrolls_only_its_preview")? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    forkrock::repository::output(temp.path(), &["init", "--template=", "-b", "local"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(temp.path())?)?)?;
+    app.page("Source", "alpha\nbeta\ngamma");
+    app.place.cursor = 1;
+    let before = screen(&mut app, 120, 32)?;
+    let sha = "0123456789abcdef0123456789abcdefcafebabe";
+    app.request(vec!["project".into(), "copy".into(), sha.into()])?;
+    for (w, h) in [(120, 32), (68, 17), (40, 10)] {
+        let view = screen(&mut app, w, h)?;
+        assert!(view.contains("Copy to clipboard") && view.contains("› Esc Cancel"));
+        assert!(view.contains("Y Copy") && view.contains("Clipboard tool · system default"));
+        assert!(!view.contains("editor:") && !view.contains("project copy"));
+        let body = app.areas.prompt;
+        assert_eq!(body.x * 2 + body.width, w);
+        assert!(body.height <= 4 && view.contains(&sha[32..]));
+        assert!(app.areas.shortcuts.is_empty());
+        assert!(matches!(
+            &app.areas.buttons[..],
+            [(_, Action::Cancel), (_, Action::Confirm)]
+        ));
+    }
+    app.action(Action::Cancel)?;
+    assert_eq!(screen(&mut app, 120, 32)?, before);
+
+    let text = format!("{}bottom", "строка\t一\n".repeat(12));
+    app.request(vec!["project".into(), "copy".into(), text])?;
+    screen(&mut app, 40, 10)?;
+    let body = app.areas.prompt;
+    app.mouse(event::MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: body.x,
+        row: body.y,
+        modifiers: KeyModifiers::NONE,
+    })?;
+    let prompt = app.confirm.as_mut().unwrap();
+    assert_eq!(prompt.scroll, 3);
+    prompt.key(KeyCode::End.into(), body.height);
+    assert!(screen(&mut app, 40, 10)?.contains("bottom"));
+    assert_eq!(app.place.cursor, 1);
+    let view = screen(&mut app, 120, 32)?;
+    assert!(view.contains("Clipboard tool") && view.contains("bottom"));
+    assert_eq!(app.confirm.as_ref().unwrap().scroll, 0);
+    Ok(())
+}
+
+#[test]
 fn edit_unicode_message_in_place() {
     use KeyCode::*;
     let mut e = Editor {
@@ -268,6 +348,13 @@ fn project_consent_is_bound_to_the_checkout() -> Result<()> {
     assert_eq!(app.place.tab, Tab::Changes);
     projects::revoke(&first)?;
     app.restore(true)?;
+    assert!(screen(&mut app, 80, 24)?.contains("› Enter/Y Open"));
+    app.confirm
+        .as_mut()
+        .unwrap()
+        .key(KeyCode::Left.into(), app.areas.prompt.height);
+    let view = screen(&mut app, 80, 24)?;
+    assert!(view.contains("› Esc Cancel") && !view.contains("Enter/Y Open"));
     assert!(app.confirm.take().unwrap().opens_project());
     assert_eq!(app.ws.repo, second);
     projects::trust(&first)?;

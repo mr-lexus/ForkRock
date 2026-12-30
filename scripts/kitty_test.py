@@ -65,7 +65,7 @@ def exercise(home, repo, env, multiplex):
                     screen.save("target/kitty-failure.png")
             return sum(count for count, rgb in colors if rgb[:3] == (255, 0, 255))
 
-    def wait(*markers):
+    def wait(*markers, absent=None):
         deadline = time.monotonic() + 18
         screen = ""
         while time.monotonic() < deadline:
@@ -73,7 +73,8 @@ def exercise(home, repo, env, multiplex):
             if socket.exists():
                 result = run("kitten", "@", "--to", address, "get-text", check=False)
                 screen = (result.stdout or result.stderr).decode(errors="replace")
-                if result.returncode == 0 and all(m in screen for m in markers):
+                if (result.returncode == 0 and all(m in screen for m in markers)
+                        and (absent is None or absent not in screen)):
                     print("OK", mode, *markers, flush=True)
                     return
             time.sleep(0.1)
@@ -113,9 +114,9 @@ def exercise(home, repo, env, multiplex):
         color(False)
         message = "готово ForkRock " + mode
         send(f':project copy "{message}"\r')
-        wait("Review action", "project copy")
+        wait("Copy to clipboard", "Clipboard tool · system default", message, "Y Copy", "Esc Cancel")
         send("Y")
-        wait("Completed clipboard")
+        wait("Copied to clipboard", "alpha.txt", "disk-change", absent="Copy to clipboard")
         require(run("xclip", "-selection", "clipboard", "-o").stdout == message.encode(),
                 "Clipboard mismatch")
         send("2")

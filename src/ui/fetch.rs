@@ -234,7 +234,8 @@ impl App {
                 let prompt = self.confirm.as_mut().context("Review Fetch access")?;
                 prompt.message = format!(
                     "Allow automatic Fetch for {} in this project and its worktrees?\nOn open and every 5 minutes. No automatic pull or push.\n\n{}",
-                    source.name, prompt.message,
+                    plain_text(&source.name),
+                    prompt.message,
                 );
                 self.navigation = Pending::EnableFetch(source);
             }

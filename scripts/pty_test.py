@@ -32,6 +32,7 @@ class Pane:
         self.decoder = codecs.getincrementaldecoder("utf-8")()
         self.pending = ""
         self.modes = {}
+        self.screen_exits = 0
         self.resize(132, 35)
 
     def resize(self, cols, rows):
@@ -60,6 +61,8 @@ class Pane:
                     self.grid = [[" "] * self.cols for _ in range(self.rows)]
                 elif parameter.startswith("?") and action in ("h", "l"):
                     self.modes[parameter[1:]] = action == "h"
+                    if parameter == "?1049" and action == "l":
+                        self.screen_exits += 1
                 i = match.end()
             else:
                 if self.row < self.rows and self.col < self.cols:
@@ -96,8 +99,12 @@ class Pane:
                 break
         raise RuntimeError(f"{label}: modes={self.modes}, rows={[''.join(row).strip() for row in self.grid]!r}")
 
-    def contains(self, *words):
-        self.wait(" / ".join(words), lambda rows: all(word in "\n".join(rows) for word in words))
+    def contains(self, *words, absent=None):
+        def check(rows):
+            text = "\n".join(rows)
+            return all(word in text for word in words) and (absent is None or absent not in text)
+
+        self.wait(" / ".join(words), check)
 
     def split(self, percent):
         col = self.cols * percent // 100
@@ -707,10 +714,21 @@ def copy_path_smoke(home, env, pane_type):
         pane.contains("Copy Y")
         pane.click("Copy Y")
         copied(path)
+        exits = pane.screen_exits
         pane.send("y")
-        pane.contains("project copy", "Confirm with Y")
+        pane.contains("Copy to clipboard", "Clipboard tool · system default", "Y Copy", "Esc Cancel")
         pane.send("\x1b")
-        pane.contains("Unified D")
+        pane.contains("Unified D", absent="Copy to clipboard")
+        output = home / "path.bin"
+        require(not output.exists(), "Cancelling wrote to the clipboard")
+        sample = "ForkRock проверка"
+        pane.send(f':project copy "{sample}"\r')
+        pane.contains("Copy to clipboard", sample, "Y Copy", "Esc Cancel")
+        pane.click("Y Copy")
+        pane.contains("Copied to clipboard", "Unified D", "Before │ After", absent="Copy to clipboard")
+        require(pane.screen_exits == exits, "Copy left the alternate screen")
+        require(output.read_bytes() == sample.encode("utf-16-le"), "Wrong clipboard text")
+        output.unlink()
         pane.send("Н")  # Shift+Y with a Russian keyboard layout
         copied(path)
         clip.write_text("#!/bin/sh\ncat > /dev/null\nexit 1\n")
@@ -868,7 +886,7 @@ def cherry_pick_smoke(home, env, pane_type):
         pane.click("Enter  OK")
         pane.contains("Apply to release?", "Y Confirm")
         pane.send("\x1b")
-        pane.contains("Target branch")
+        pane.contains("Target branch", absent="Y Confirm")
         require(git("rev-parse", "release") == base, "Cancelling changed the target")
         pane.send("\r")
         pane.contains("Apply to release?", "Y Confirm")
@@ -1117,7 +1135,7 @@ def resolve_smoke(home, env, pane_type):
         pane.click("Review & apply")
         pane.contains("Apply selected blocks", "Y Confirm")
         pane.send("\x1b")
-        pane.contains("Review & apply", "A Abort")
+        pane.contains("Review & apply", "A Abort", absent="Y Confirm")
         require(target.read_bytes() == original and git("ls-files", "-u"), "Preview wrote a file")
         pane.send("\r")
         pane.contains("Apply selected blocks", "Y Confirm")

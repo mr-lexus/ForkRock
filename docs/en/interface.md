@@ -14,6 +14,8 @@ Click the project name in the top bar or press `F2`. Click the branch name or pr
 
 A file with both staged and unstaged edits counts in both layers. The bottom lines show available actions and errors from the last command.
 
+In **Review action** and **Copy to clipboard**, **Cancel** is selected first. Click a button or choose it with `←`, `→` or `Tab` and press `Enter`. Press `Y` to confirm directly or `Esc` to cancel. Scroll long previews with `↑`, `↓`, `Page Up`, `Page Down` or the mouse wheel.
+
 ## Main menu
 
 Click a heading or use `F9` or `Space m`. All six headings fit at 72 columns and 18 rows. In smaller panes, click **Menu ▾**. Use `←` and `→` to change sections, `↑` and `↓` to choose an item and `Enter` to run it. Type to filter or press `Esc` to return. `F10` and `;` open contextual actions.

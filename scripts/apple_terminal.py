@@ -48,16 +48,12 @@ def clipboard(pane):
     pane.contains("FORKROCK", "alpha.txt", "disk-change")
     sample = "ForkRock проверка"
     pane.send(f':project copy "{sample}"\r')
-    pane.contains("Review action", "project copy")
+    pane.contains("Copy to clipboard", "Clipboard tool · system default", sample, "Y Copy", "Esc Cancel")
     pane.send("Y")
-    pane.contains("Completed clipboard")
+    pane.contains("Copied to clipboard", "alpha.txt", "disk-change", absent="Copy to clipboard")
     result = subprocess.check_output(["/usr/bin/pbpaste"], timeout=5)
     require(result == sample.encode(), "Clipboard mismatch")
     print("OK pbcopy and pbpaste in disposable macOS session")
-    # Completed commands open a result page. Return to Changes before the
-    # shared mouse and keyboard tests inspect the list of working files.
-    pane.send("1")
-    pane.contains("alpha.txt", "disk-change")
 
 
 def main():

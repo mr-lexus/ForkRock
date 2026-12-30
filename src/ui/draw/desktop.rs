@@ -501,6 +501,11 @@ impl App {
         }
         self.areas.tabs = row(area, y + 1);
         let mut x = 0;
+        let selected = blend(
+            p.select,
+            p.accent,
+            self.tab_pulse.map_or(0, |(_, level)| level),
+        );
         for (index, tab) in Tab::NUMBERED.into_iter().enumerate() {
             let (glyph, name, short) = match tab {
                 Tab::Changes => (" ", "Changes", "File"),
@@ -515,18 +520,6 @@ impl App {
             let label = format!("{icon}{} {name}", index + 1);
             let width = label.width() as u16 + if w < 46 { 1 } else { 2 };
             let active = self.place.tab == tab;
-            let mut selected = p.select;
-            if active
-                && let Some((_, level)) = self.tab_pulse
-                && let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (p.select, p.accent)
-            {
-                // Briefly tint the tab without changing its size or hit area.
-                let tint = |a: u8, b: u8| {
-                    let t = u16::from(level);
-                    ((u16::from(a) * (24 - t) + u16::from(b) * t) / 24) as u8
-                };
-                selected = Color::Rgb(tint(r, x), tint(g, y), tint(b, z));
-            }
             self.button(
                 frame,
                 Rect::new(x, y + 1, width, 1),

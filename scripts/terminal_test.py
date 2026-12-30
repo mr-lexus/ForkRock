@@ -169,7 +169,7 @@ def smoke(args, home, repo_dir):
         wait_for("alpha.txt", "s stage")
         tmux("send-keys", "-t", "test", "-l", "--", ":project edit alpha.txt")
         send("Enter")
-        wait_for("Y confirm", "project edit alpha.txt")
+        wait_for("Y Confirm", "Esc Cancel", "project edit alpha.txt")
         require(not (home / "editor.json").exists(), "Editor launched before confirmation")
         send("Y")
         wait_for("editor failed", "17", "alpha.txt")

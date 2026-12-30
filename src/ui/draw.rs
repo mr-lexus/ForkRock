@@ -1,4 +1,5 @@
 mod branches;
+mod confirmation;
 mod desktop;
 pub(super) mod diff;
 mod explorer;
@@ -100,6 +101,14 @@ fn style(c: Color) -> Style {
 }
 fn bold(c: Color) -> Style {
     style(c).add_modifier(Modifier::BOLD)
+}
+fn blend(base: Color, tint: Color, level: u8) -> Color {
+    let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (base, tint) else {
+        return base;
+    };
+    let t = u16::from(level);
+    let mix = |a: u8, b: u8| ((u16::from(a) * (24 - t) + u16::from(b) * t) / 24) as u8;
+    Color::Rgb(mix(r, x), mix(g, y), mix(b, z))
 }
 fn row(area: Rect, y: u16) -> Rect {
     Rect::new(area.x, area.y + y, area.width, 1)
@@ -273,11 +282,8 @@ impl App {
             return;
         }
         if self.picker.is_some() {
-            if self.confirm.is_some() {
-                self.draw_confirmation(frame, area, &p);
-            } else {
-                self.draw_pick(frame, area, &p);
-            }
+            self.draw_pick(frame, area, &p);
+            self.draw_confirmation(frame, area, &p);
             return;
         }
         if self.resolver.is_some() {
@@ -727,91 +733,5 @@ impl App {
             self.draw_menu(frame, area, p);
         }
         self.draw_confirmation(frame, area, p);
-    }
-    fn draw_confirmation(&mut self, frame: &mut Frame, area: Rect, p: &Palette) {
-        if let Some(confirm) = &mut self.confirm {
-            self.areas.scrollbars.clear();
-            let opens_project = confirm.opens_project();
-            self.areas.shortcuts.clear();
-            self.areas.buttons.clear();
-            let popup = Rect::new(2, 1, area.width - 4, area.height - 2);
-            frame.render_widget(Clear, popup);
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .title(if opens_project {
-                    " Open project · Enter/Y/Н · Esc "
-                } else {
-                    " Review action · Y confirm · Esc cancel · ↑↓ scroll "
-                })
-                .style(style(p.fg).bg(p.panel))
-                .border_style(bold(p.accent));
-            self.areas.prompt = block.inner(popup);
-            let message = clean(&confirm.message);
-            let resolve = confirm.args.first().is_some_and(|cmd| cmd == "resolve");
-            let patch = !resolve && message.contains("\n@@ -");
-            confirm.syntax.prepare(p.theme, || {
-                let source = if resolve {
-                    syntax::Source::File(confirm.args.get(1)?.clone(), 3)
-                } else {
-                    syntax::Source::Patch
-                };
-                syntax::Input::text(&self.ws.repo.root, &source, &message, patch)
-            });
-            let colors = &confirm.syntax.colors;
-            if patch {
-                frame.render_widget(block, popup);
-                let area = self.areas.prompt;
-                let rows = wrap_rows(&message, area.width as usize);
-                let start = usize::from(confirm.scroll).min(rows.len());
-                let end = (start + usize::from(area.height)).min(rows.len());
-                diff::Highlights::render_wrapped(
-                    frame,
-                    area,
-                    p,
-                    &message,
-                    &rows[start..end],
-                    colors,
-                    false,
-                );
-            } else {
-                let body = if colors.is_empty() {
-                    Paragraph::new(message)
-                } else {
-                    let marks = diff::Highlights::default();
-                    Paragraph::new(
-                        message
-                            .split('\n')
-                            .enumerate()
-                            .map(|(i, line)| marks.paint(i, line, 0, p, colors.runs(i, false)))
-                            .collect::<Vec<_>>(),
-                    )
-                };
-                frame.render_widget(
-                    body.wrap(Wrap { trim: false })
-                        .scroll((confirm.scroll, 0))
-                        .block(block),
-                    popup,
-                );
-            }
-            let y = popup.bottom() - 1;
-            self.button(
-                frame,
-                Rect::new(popup.x + 2, y, 13, 1),
-                if opens_project {
-                    "Enter/Y Open"
-                } else {
-                    " Y Confirm "
-                },
-                bold(p.bg).bg(p.accent),
-                Action::Confirm,
-            );
-            self.button(
-                frame,
-                Rect::new(popup.x + 16, y, 14, 1),
-                " Esc Cancel ",
-                bold(p.fg).bg(p.select),
-                Action::Cancel,
-            );
-        }
     }
 }

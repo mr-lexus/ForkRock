@@ -525,6 +525,16 @@ fn checked_path(repo: &Repo, name: &str, directory: bool) -> Result<PathBuf> {
 
 const TOOLS: [&str; 5] = ["editor", "files", "shell", "pager", "clipboard"];
 
+pub fn clipboard_preview(text: &str) -> Result<String> {
+    let registry = read()?;
+    let program = registry
+        .tools
+        .get("clipboard")
+        .and_then(|spec| spec.first());
+    let label = program.map_or("system default", String::as_str);
+    Ok(format!("Clipboard tool · {label}\n\n{text}"))
+}
+
 fn configure(repo: &Repo, name: &str, args: &[String]) -> Result<String> {
     ensure!(TOOLS.contains(&name), "Unknown tool kind");
     let mut spec = args.to_owned();
@@ -606,6 +616,8 @@ fn run_tool(
     let result = if let Some(text) = text {
         let mut child = cmd
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .context("Cannot start clipboard tool")?;
         let mut input = child.stdin.take().context("Clipboard stdin unavailable")?;

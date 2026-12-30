@@ -16,14 +16,7 @@ fn click(app: &mut App, column: u16, row: u16) -> Result<()> {
 
 #[test]
 fn opening_a_project_requires_a_deliberate_confirmation() {
-    let mut prompt = Confirmation {
-        project: None,
-        syntax: Default::default(),
-        args: vec!["open".into(), "123".into()],
-        message: String::new(),
-        scroll: 0,
-        preview: String::new(),
-    };
+    let prompt = Confirmation::new(vec!["open".into(), "123".into()], String::new());
     for code in [
         KeyCode::Char('Y'),
         KeyCode::Char('y'),
@@ -54,7 +47,7 @@ fn opening_a_project_requires_a_deliberate_confirmation() {
         KeyModifiers::SHIFT
     )));
     assert!(prompt.accepts(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::SHIFT)));
-    prompt.args[0] = "discard".into();
+    let prompt = Confirmation::new(vec!["discard".into()], String::new());
     assert!(prompt.accepts(key(KeyCode::Char('Y'))));
     for code in [KeyCode::Char('y'), KeyCode::Char('Н'), KeyCode::Enter] {
         assert!(!prompt.accepts(key(code)));

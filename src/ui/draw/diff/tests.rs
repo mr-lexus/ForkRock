@@ -204,14 +204,8 @@ fn identifiers_in_both_panes_and_action_review() -> Result<()> {
         let p = Palette::new(Theme::legacy(light));
         for mode in ["unified", "split", "confirmation"] {
             app.place.split = mode == "split";
-            app.confirm = (mode == "confirmation").then(|| Confirmation {
-                project: None,
-                syntax: Default::default(),
-                args: vec!["stage-hunk".into()],
-                message: format!("Review\n{patch}"),
-                preview: patch.into(),
-                scroll: 0,
-            });
+            app.confirm = (mode == "confirmation")
+                .then(|| Confirmation::new(vec!["stage-hunk".into()], format!("Review\n{patch}")));
             term.draw(|frame| app.draw(frame))?;
             let cache = if let Some(review) = &mut app.confirm {
                 &mut review.syntax

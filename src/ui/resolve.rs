@@ -304,12 +304,8 @@ impl Resolver {
             _ => bail!("Unknown conflict action"),
         };
         Ok(Confirmation {
-            project: None,
-            syntax: Default::default(),
             message: clean(&message),
-            preview,
-            args,
-            scroll: 0,
+            ..Confirmation::new(args, preview)
         })
     }
 
@@ -370,7 +366,12 @@ impl App {
     ) -> Result<()> {
         self.ws.validate()?;
         let state = self.resolver.as_ref().context("Open Resolve first")?;
-        let report = screen.suspend(|| state.execute(&self.ws.repo, &confirmation));
+        let execute = || state.execute(&self.ws.repo, &confirmation);
+        let report = if confirmation.args[0] == "resolve" {
+            execute()
+        } else {
+            screen.suspend(execute)
+        };
         self.after_resolution(&confirmation.args[0], report)
     }
 

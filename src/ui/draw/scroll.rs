@@ -48,6 +48,7 @@ pub(in crate::ui) enum ScrollPane {
     Conflicts,
     ConflictPreview,
     Review,
+    Confirmation,
     Topics,
 }
 
@@ -185,6 +186,11 @@ impl App {
                 }
             }
             ScrollPane::Review => self.composer.scroll = top,
+            ScrollPane::Confirmation => {
+                if let Some(prompt) = &mut self.confirm {
+                    prompt.scroll = top;
+                }
+            }
         }
     }
 
