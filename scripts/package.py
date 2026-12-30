@@ -1,4 +1,4 @@
-"""Package ForkRock, verify the release set and generate its Homebrew formula."""
+"""Package ForkRock, verify the release set and generate its Homebrew formulae."""
 import argparse
 import hashlib
 import io
@@ -188,14 +188,14 @@ def checksums(version, revision):
 
 
 def formula(version, revision, check):
-    """Validate all six files, then use the four native Unix archives unchanged."""
-    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version),
-            "Expected a release or prerelease version")
+    """Generate both Homebrew commands from the same verified stable release."""
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Expected a stable version")
     digests = verified_digests(version, revision, RUNNERS)
     sums = DIST / "SHA256SUMS"
     require(not sums.is_symlink() and sums.read_bytes() == manifest(version, digests),
             "SHA256SUMS does not match the six verified archives")
     homepage = "https://github.com/mr-lexus/ForkRock"
+    urls = {t: f"{homepage}/releases/download/v{version}/{filename(t, version)}" for t in digests}
     lines = [
         "class Forkrock < Formula",
         '  desc "Terminal Git client for reviewing changes across worktrees"',
@@ -208,13 +208,10 @@ def formula(version, revision, check):
         lines += ["", f"  on_{system} do"]
         for arch, cpu in (("arm", "aarch64"), ("intel", "x86_64")):
             target = f"{cpu}-{triple}"
-            url = f"{homepage}/releases/download/v{version}/{filename(target, version)}"
             if arch == "intel":
                 lines.append("")
-            lines += [f"    on_{arch} do", f'      url "{url}"']
-            if "-" in version:
-                lines.append(f'      version "{version}"')
-            lines += [f'      sha256 "{digests[target]}"', "    end"]
+            lines += [f"    on_{arch} do", f'      url "{urls[target]}"',
+                      f'      sha256 "{digests[target]}"', "    end"]
         lines.append("  end")
     lines += [
         "",
@@ -230,15 +227,46 @@ def formula(version, revision, check):
         "  end",
         "end",
     ]
-    contents = ("\n".join(lines) + "\n").encode("ascii")
+    apple = "aarch64-apple-darwin"
+    beta = [
+        "class ForkrockBeta < Formula",
+        '  desc "Terminal Git client with a separate beta profile on Apple Silicon"',
+        f'  homepage "{homepage}"',
+        f'  url "{urls[apple]}"',
+        f'  sha256 "{digests[apple]}"',
+        '  license "Apache-2.0"',
+        "",
+        "  depends_on arch: :arm64",
+        '  depends_on "git"',
+        "  depends_on macos: :sequoia",
+        "",
+        "  def install",
+        '    libexec.install "forkrock"',
+        '    state = "${FORKROCK_STATE_DIR:-$HOME/Library/Application Support/forkrock-beta}"',
+        '    (bin/"forkrock-beta").write_env_script libexec/"forkrock", FORKROCK_STATE_DIR: state',
+        '    doc.install "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "BUILD.txt"',
+        "  end",
+        "",
+        "  test do",
+        '    assert_equal "forkrock #{version}", shell_output("#{bin}/forkrock-beta --version").strip',
+        '    assert_match "bisect start", shell_output("#{bin}/forkrock-beta --help")',
+        '    assert_match "git version", shell_output("#{bin}/forkrock-beta --diagnose")',
+        "  end",
+        "end",
+    ]
+    contents = {name: ("\n".join(body) + "\n").encode("ascii")
+                for name, body in (("forkrock.rb", lines), ("forkrock-beta.rb", beta))}
     if check is not None:
-        require(not check.is_symlink() and check.read_bytes() == contents,
+        require(check.name in contents and not check.is_symlink() and check.is_file()
+                and check.read_bytes() == contents[check.name],
                 f"Formula does not match release files: {check}")
         print(f"Verified {check}")
-    else:
-        path = DIST.parent / "Formula/forkrock.rb"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(contents)
+        return
+    directory = DIST.parent / "Formula"
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, data in contents.items():
+        path = directory / name
+        path.write_bytes(data)
         print(path)
 
 
@@ -248,8 +276,8 @@ def main():
     commands.add_parser("ci", help="Print GitHub Actions outputs for this version")
     commands.add_parser("pack").add_argument("target", choices=sorted(RUNNERS))
     commands.add_parser("checksums")
-    brew = commands.add_parser("formula", help="Generate target/Formula/forkrock.rb")
-    brew.add_argument("--check", type=Path, help="Verify an existing formula instead of writing one")
+    brew = commands.add_parser("formula", help="Generate both stable and beta files in target/Formula")
+    brew.add_argument("--check", type=Path, help="Verify forkrock.rb or forkrock-beta.rb instead")
     args = parser.parse_args()
     if args.command == "ci":
         ci_outputs()
