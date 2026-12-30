@@ -59,6 +59,7 @@ pub(super) struct Areas {
     pub first_choice: usize,
     /// Hit targets are offsets in Preview.lines, even when two revisions share a screen row.
     detail_rows: Vec<[Option<usize>; 2]>,
+    text_hits: Vec<patch::TextHit>,
     gutter: Option<u16>,
 }
 
@@ -462,7 +463,7 @@ impl App {
                     syntax::Source::File(..) | syntax::Source::Blame(_)
                 );
             self.areas.show_numbers = match self.line_numbers() {
-                LineNumbers::Focus => self.place.focus,
+                LineNumbers::Focus => self.place.focus && !self.preview.view.defer_numbers(),
                 LineNumbers::Off => false,
                 LineNumbers::Always => code || self.place.focus,
             };

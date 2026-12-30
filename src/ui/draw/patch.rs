@@ -3,6 +3,7 @@
 use super::*;
 use split::{Layout, Pair};
 use std::ops::Range;
+pub(super) use text::TextHit;
 
 const STEP: usize = 20;
 
@@ -14,7 +15,7 @@ pub(super) enum Fold {
     Close,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Content {
     Patch(usize),
     Context(usize, usize),
@@ -296,6 +297,8 @@ pub(in crate::ui) struct PatchView {
     // wrap or a read-only gap. A search or a hunk jump changes the source.
     position: Option<(usize, usize)>,
     pending: Option<(usize, Fold, usize)>,
+    // Keep preview messages compact. A gesture exists only after a code click.
+    text: Option<Box<text::Selection>>,
 }
 
 impl PatchView {
@@ -405,6 +408,7 @@ impl PatchView {
 
     fn fold(&mut self, id: usize, action: Fold, offset: usize) {
         let Some(gap) = self.gaps.get(id) else { return };
+        self.text = None;
         let shown = self.shown.entry(id).or_default();
         let step = STEP.min(gap.len() - shown[0] - shown[1]);
         match action {
@@ -514,6 +518,13 @@ impl PatchView {
         height: usize,
     ) {
         if self.rows.as_ref().is_none_or(|r| r.format != format) {
+            if self
+                .rows
+                .as_ref()
+                .is_some_and(|r| r.format.columns != format.columns)
+            {
+                self.text = None;
+            }
             let previous = self.rows.as_ref().filter(|r| r.height > 0).map(|r| {
                 let y = self.cursor(place, r);
                 (r.get(y).content, y, y.saturating_sub(place.top))
@@ -562,3 +573,4 @@ impl PatchView {
 mod render;
 #[cfg(test)]
 mod tests;
+mod text;

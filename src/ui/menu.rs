@@ -212,6 +212,24 @@ impl App {
         )
     }
     pub(super) fn context_menu(&mut self) -> Result<()> {
+        self.context_actions()?;
+        if self.place.focus
+            && self.preview.view.has_text_selection()
+            && let Some(menu) = &mut self.menu
+        {
+            menu.items.insert(
+                0,
+                (
+                    "Copy selected text  y".into(),
+                    Action::Main(menubar::Main::Copy),
+                ),
+            );
+            menu.filter();
+        }
+        Ok(())
+    }
+
+    fn context_actions(&mut self) -> Result<()> {
         if let Some(topic) = self.place.help {
             self.topic_menu(topic);
             return Ok(());

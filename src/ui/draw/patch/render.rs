@@ -97,7 +97,7 @@ impl App {
         } else {
             diff::Highlights::default()
         };
-        let numbers = (format.numbers && patch && !columns).then(|| diff::numbers(lines, from..to));
+        let numbers = (patch && !columns).then(|| diff::numbers(lines, from..to));
         let skip = match preview.source {
             syntax::Source::File(_, offset) => offset,
             _ => 0,
@@ -281,6 +281,29 @@ impl App {
                         .scroll((0, place.horizontal)),
                     cell,
                 );
+                if patch && number.is_some() {
+                    // This is the final code rectangle, after checkboxes and numbers.
+                    // Only unified patch rows still have a marker in their text.
+                    let prefix = usize::from(!divided && source.is_some());
+                    let marker = u16::from(prefix == 1 && range.start == 0);
+                    let indent = marker.saturating_sub(place.horizontal);
+                    cell.x += indent;
+                    cell.width = cell.width.saturating_sub(indent);
+                    let hit = TextHit {
+                        area: cell,
+                        side,
+                        line: match source {
+                            Some(i) => Content::Patch(i),
+                            None => visual.content,
+                        },
+                        bytes: range.start.saturating_sub(prefix)..range.end.saturating_sub(prefix),
+                        scroll: place.horizontal.saturating_sub(marker),
+                    };
+                    if let Some(selected) = &view.text {
+                        hit.highlight(frame, p, selected, &text[prefix..]);
+                    }
+                    self.areas.text_hits.push(hit);
+                }
             }
             if !divided {
                 hits[1] = hits[0];

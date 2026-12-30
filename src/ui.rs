@@ -2691,6 +2691,10 @@ impl App {
             return Ok(());
         }
         if k.code == Esc {
+            if self.preview.view.clear_text() {
+                self.last_click = None;
+                return Ok(());
+            }
             if self.pending_tab.take().is_some() || self.count > 0 {
                 self.count = 0;
                 return Ok(());
@@ -2860,6 +2864,7 @@ impl App {
             Char('N' | 'n') => self.find_next(k.code == Char('N')),
             Tab | BackTab => {
                 if self.place.tab != self::Tab::Page {
+                    self.preview.view.clear_text();
                     self.place.focus = !self.place.focus;
                     self.place.anchor = None;
                 }
@@ -2929,6 +2934,7 @@ impl App {
             Char('u') => self.selected_action("unstage")?,
             Char('r') => self.review(String::new(), "reviewed")?,
             Char('v' | 'V') => {
+                self.preview.view.clear_text();
                 self.preview.view.require_source(&self.place)?;
                 self.place.focus = true;
                 if self.place.anchor.take().is_none() {
@@ -3054,8 +3060,27 @@ impl App {
         if self.editor.is_some() {
             return Ok(());
         }
+        // Focus may have put clickable line numbers under the second click.
+        // Finish a text double-click before testing the newly drawn gutter.
+        if m.kind == Down(MouseButton::Left)
+            && self.last_click.is_some_and(|(t, a, b)| {
+                a == x && b == y && t.elapsed() < Duration::from_millis(380)
+            })
+            && self.double_click_text()
+        {
+            self.last_click = None;
+            return Ok(());
+        }
         if m.kind == Down(MouseButton::Left) && self.fold_click(pos) {
             return Ok(());
+        }
+        if self.drag_text(m) {
+            return Ok(());
+        }
+        if matches!(m.kind, Down(_))
+            && (self.areas.list.contains(pos) || self.areas.files.contains(pos))
+        {
+            self.preview.view.clear_text();
         }
         if matches!(m.kind, Down(_) | Drag(MouseButton::Left)) && self.areas.detail.contains(pos) {
             self.preview.view.point(
@@ -3065,6 +3090,8 @@ impl App {
             );
         }
         if self.line_mouse(m)? {
+            self.preview.view.clear_text();
+            self.last_click = None;
             return Ok(());
         }
         if self.place.tab.browser() && self.history_mouse(m, pos)? {
@@ -3130,6 +3157,9 @@ impl App {
                     }
                 }
             } else if self.areas.detail.contains(pos) {
+                if self.begin_text(pos) {
+                    return Ok(());
+                }
                 let Some(line) = self.areas.detail_line(x, y) else {
                     return Ok(());
                 };
@@ -3178,6 +3208,7 @@ impl App {
 
     fn interrupt_gesture(&mut self) {
         self.end_brush();
+        self.preview.view.clear_text();
         // tmux can deliver a delayed resize after returning from an editor.
         // Keep a single tab digit queued for the normal tick.
         self.prefix = None;

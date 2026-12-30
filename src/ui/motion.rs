@@ -60,6 +60,9 @@ impl App {
     }
 
     pub(super) fn copy_lines(&mut self) -> Result<()> {
+        if let Some(text) = self.preview.selected_text() {
+            return self.request(vec!["project".into(), "copy".into(), text]);
+        }
         self.preview.view.require_source(&self.place)?;
         let (first, last) = self.selection();
         let text = self

@@ -94,6 +94,173 @@ fn click(app: &mut App, id: usize, action: Fold) -> Result<()> {
     )
 }
 
+fn drag_code(app: &mut App, start: Rect, end: Rect) -> Result<()> {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    mouse(app, Down(Left), start, KeyModifiers::NONE)?;
+    mouse(app, Drag(Left), end, KeyModifiers::NONE)?;
+    mouse(app, Up(Left), end, KeyModifiers::NONE)
+}
+
+#[test]
+fn drag_copies_code_bytes_and_only_the_selected_side() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::draw::patch::tests::drag_copies_code_bytes_and_only_the_selected_side",
+    )? {
+        return Ok(());
+    }
+    let repo = tempfile::tempdir()?;
+    output(repo.path(), &["init", "--template=", "-b", "local"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(repo.path())?)?)?;
+    let patch = "@@ -1,2 +1,2 @@\n-older\n-before\n+\t火я e\u{301} sample_id\n+second";
+    for split in [false, true] {
+        app.page("Patch", patch);
+        app.place.split = split;
+        screen(&mut app, 140, 24)?;
+        let code = |i| {
+            app.areas
+                .text_hits
+                .iter()
+                .find(|h| h.line == Content::Patch(i))
+                .unwrap()
+                .area
+        };
+        let first = code(3);
+        let mut last = code(4);
+        last.x += 2;
+        drag_code(&mut app, last, first)?;
+        assert_eq!(app.place.anchor, None);
+        let expected = "\t火я e\u{301} sample_id\nsec";
+        assert_eq!(app.preview.selected_text().as_deref(), Some(expected));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 24))?;
+        term.draw(|frame| app.draw(frame))?;
+        let palette = Palette::new(app.theme());
+        let cells = term.backend().buffer();
+        assert_eq!(cells[(last.x, last.y)].bg, palette.accent);
+        assert_ne!(cells[(last.x + 1, last.y)].bg, palette.accent);
+        app.copy_lines()?;
+        assert_eq!(
+            app.confirm.take().unwrap().args,
+            ["project", "copy", expected]
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Right),
+            first,
+            KeyModifiers::NONE,
+        )?;
+        assert!(
+            app.menu
+                .as_ref()
+                .unwrap()
+                .label(0)
+                .contains("Copy selected text")
+        );
+        app.choose_menu(0)?;
+        assert_eq!(
+            app.confirm.take().unwrap().args,
+            ["project", "copy", expected]
+        );
+        assert!(app.preview.view.clear_text());
+        assert!(app.preview.selected_text().is_none());
+        let mut start = first;
+        start.x += 5; // Second cell of 火.
+        let mut end = first;
+        end.x += 8; // Combined e and acute accent.
+        drag_code(&mut app, start, end)?;
+        assert_eq!(app.preview.selected_text().as_deref(), Some("火я e\u{301}"));
+        assert_eq!(app.preview.lines.join("\n"), patch);
+    }
+    Ok(())
+}
+
+#[test]
+fn code_selection_respects_wrapping_and_horizontal_scroll() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::draw::patch::tests::code_selection_respects_wrapping_and_horizontal_scroll",
+    )? {
+        return Ok(());
+    }
+    let repo = tempfile::tempdir()?;
+    output(repo.path(), &["init", "--template=", "-b", "local"])?;
+    let mut app = App::open(Workspace::open(Repo::discover(repo.path())?)?)?;
+    let code = format!("head{}TAIL", "abc".repeat(55));
+    for split in [false, true] {
+        app.page("Patch", &format!("@@ -1 +1 @@\n-old\n+{code}"));
+        app.place.split = split;
+        app.place.wrap = true;
+        screen(&mut app, 92, 28)?;
+        let mut rows = app
+            .areas
+            .text_hits
+            .iter()
+            .filter(|h| h.line == Content::Patch(2));
+        let mut start = rows.next().unwrap().area;
+        let last = rows.next_back().unwrap();
+        let mut end = last.area;
+        start.x += 2;
+        end.x += last.bytes.len() as u16 - 1;
+        drag_code(&mut app, start, end)?;
+        assert_eq!(app.preview.selected_text().as_deref(), Some(&code[2..]));
+        app.place.wrap = false;
+        app.place.horizontal = 5;
+        screen(&mut app, 92, 28)?;
+        let first = app
+            .areas
+            .text_hits
+            .iter()
+            .find(|h| h.line == Content::Patch(2))
+            .unwrap()
+            .area;
+        end = first;
+        end.x += 2;
+        drag_code(&mut app, first, end)?;
+        assert_eq!(
+            app.preview.selected_text().unwrap(),
+            if split { "bca" } else { "abc" }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn double_click_does_not_toggle_a_newly_visible_checkbox() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::draw::patch::tests::double_click_does_not_toggle_a_newly_visible_checkbox",
+    )? {
+        return Ok(());
+    }
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    output(root, &["init", "--template=", "-b", "local"])?;
+    fs::write(root.join("file.rs"), "первая_строка = 2;\n")?;
+    let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+    ready(&mut app)?;
+    app.place.focus = false;
+    screen(&mut app, 140, 32)?;
+    let before = app.picked_count();
+    let first = app.areas.text_hits.first().unwrap().area;
+    mouse(&mut app, Down(Left), first, KeyModifiers::NONE)?;
+    mouse(&mut app, Up(Left), first, KeyModifiers::NONE)?;
+    screen(&mut app, 140, 32)?;
+    assert!(
+        app.areas
+            .line_checks
+            .iter()
+            .any(|(r, ..)| r.contains(Position::new(first.x, first.y)))
+    );
+    mouse(&mut app, Down(Left), first, KeyModifiers::NONE)?;
+    mouse(&mut app, Up(Left), first, KeyModifiers::NONE)?;
+    assert_eq!(app.picked_count(), before);
+    assert_eq!(
+        app.preview.selected_text().as_deref(),
+        Some("первая_строка")
+    );
+    Ok(())
+}
+
 #[test]
 fn expand_both_ends_all_and_fold_preserves_patch_and_picks() -> Result<()> {
     if !isolated_ui_test(
@@ -127,6 +294,21 @@ fn expand_both_ends_all_and_fold_preserves_patch_and_picks() -> Result<()> {
     let view = screen(&mut app, 140, 165)?;
     assert!(view.contains("73 hidden") && view.contains("line-014") && view.contains("line-033"));
     assert!(!view.contains("line-034"));
+    assert!(app.toggle_line().is_err());
+    assert!(app.patch_range().is_err());
+    let mut start = app
+        .areas
+        .text_hits
+        .iter()
+        .find(|h| h.line == Content::Context(1, 0))
+        .unwrap()
+        .area;
+    start.x += 5;
+    let mut end = start;
+    end.x += 2;
+    drag_code(&mut app, start, end)?;
+    app.copy_lines()?;
+    assert_eq!(app.confirm.take().unwrap().args, ["project", "copy", "014"]);
     assert!(app.toggle_line().is_err());
     assert!(app.patch_range().is_err());
     click(&mut app, 1, Fold::Bottom)?;

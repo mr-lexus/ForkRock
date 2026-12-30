@@ -174,7 +174,11 @@ impl App {
                         },
                     ),
                     (
-                        "Copy selected lines\ty".into(),
+                        if self.preview.view.has_text_selection() {
+                            "Copy selected text\ty".into()
+                        } else {
+                            "Copy selected lines\ty".into()
+                        },
                         if self.preview.lines.is_empty() {
                             Unavailable("Open a diff or file first")
                         } else {
@@ -451,6 +455,7 @@ impl App {
                 if let Some(e) = &mut self.editor {
                     e.select_all = true;
                 } else {
+                    self.preview.view.clear_text();
                     self.place.focus = true;
                     self.place.anchor = Some(0);
                     self.place.cursor = self.preview.lines.len().saturating_sub(1);
