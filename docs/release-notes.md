@@ -1,5 +1,29 @@
 # ForkRock releases · Выпуски ForkRock
 
+## ForkRock 1.3.0
+
+### English
+
+- Use the same key positions in English and Russian. Typing in search fields and commit messages keeps the original text.
+- Drag to select a fragment in a diff or double-click a word, then press `y` to review and copy it. Expanded lines keep their syntax colours in unified and split views.
+- Open **Branches** with `F3`. Search current, recent and local branches. **+ New branch** and **Actions** sit above the results. Press `F6` for the full manager.
+- Open **Settings → AI** to connect Codex CLI, Claude Code, ChatGPT, OpenAI, Anthropic, a compatible API or a local model. Check the connection without sharing a patch. Review the staged data before sending a request.
+- Filter 26 themes by **Light** or **Dark** in `:themes`. Try Deep Tide, Amber Graphite, Plum Rose, Warm Paper, Glacier and Sage.
+- This stable release also includes the repository browser, remembered trust decisions, clickable shortcuts and inline terminal images from the beta series.
+
+Choose the archive for your operating system and CPU. Verify its entry in `SHA256SUMS`. Git 2.45 or newer is required. On Apple Silicon with macOS 15 or newer, the Homebrew commands `forkrock` and `forkrock-beta` use the same binary. Existing settings and projects stay in separate profiles by default. Run `brew update` and upgrade each installed formula.
+
+### Русский
+
+- Команды работают по расположению клавиш в русской и английской раскладках. В поиске и сообщениях коммита сохраняется исходный текст.
+- Протяните мышь по фрагменту diff или дважды щёлкните по слову. Нажмите `y`, проверьте текст и подтвердите копирование. Раскрытые строки сохраняют подсветку в едином и раздельном diff.
+- Откройте **Branches** через `F3`. Поиск охватывает текущую, недавние и остальные локальные ветки. Кнопки **+ New branch** и **Actions** находятся над списком. Клавиша `F6` открывает полное управление ветками.
+- В **Settings → AI** подключите Codex CLI, Claude Code, ChatGPT, OpenAI, Anthropic, совместимый API или локальную модель. Соединение можно проверить без отправки патча. Перед генерацией сообщения проверьте данные из индекса Git.
+- В `:themes` доступны 26 тем с фильтрами **Light** и **Dark**. Добавлены Deep Tide, Amber Graphite, Plum Rose, Warm Paper, Glacier и Sage.
+- Из бета-версий в стабильный выпуск вошли навигатор репозиториев, запоминание доверенных проектов, кнопки нижней панели и просмотр изображений в терминале.
+
+Выберите архив для своей системы и процессора. Проверьте его по `SHA256SUMS`. Нужен Git 2.45 или новее. На Apple Silicon с macOS 15 или новее обе команды Homebrew, `forkrock` и `forkrock-beta`, используют один бинарный файл. Настройки и проекты по умолчанию остаются в отдельных профилях. Выполните `brew update` и обновите каждую установленную формулу.
+
 ## ForkRock 1.3.0-beta.2
 
 ### English
