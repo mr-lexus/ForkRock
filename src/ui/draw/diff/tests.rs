@@ -266,3 +266,37 @@ fn inline_changes_override_syntax_across_wrapped_utf8_and_tabs() {
     assert_eq!(marks.tint(start, &p), Some(p.added));
     assert_eq!(marks.tint(0, &p), None);
 }
+
+#[test]
+fn continuous_word_highlights_only_bridge_horizontal_spacing() {
+    let palette = Palette::new(Theme::default());
+    for gap in [" ", "   ", "\t", " \t "] {
+        let lines = vec![
+            "@@ -1 +1 @@".to_owned(),
+            format!("-  You can use{gap}45 of 49 drills"),
+            format!("+  The source build supports{gap}46 of 51 drills"),
+        ];
+        let layout = split::Layout::new(&lines);
+        for marks in [
+            Highlights::lines(&lines, 0..3),
+            Highlights::viewport(&lines, 0..3, 3, (0..2).map(|i| layout.pair(i))),
+        ] {
+            for (id, first, last) in [
+                (1, "You can use", "49"),
+                (2, "The source build supports", "51"),
+            ] {
+                let text = &lines[id];
+                let end = text.find(" of ").unwrap();
+                let start = 3 + first.len();
+                assert_eq!(marks.0[&id].changes, [2..end - 1, end + 3..end + 5]);
+                let wrapped = marks.line(id, &text[start..end], start, &palette);
+                assert_eq!(bright(&wrapped), text[start..end].replace('\t', "    "));
+                assert!(bright(&marks.line(id, text, 0, &palette)).ends_with(last));
+            }
+        }
+    }
+    assert_eq!(
+        changed("@@ -1 +1 @@\n- old  , old\n+ новый  , новый"),
+        ["", "oldold", "новыйновый"]
+    );
+}

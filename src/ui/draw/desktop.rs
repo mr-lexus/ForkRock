@@ -649,11 +649,7 @@ impl App {
     ) {
         let file = c.path.to_string_lossy();
         let checked = self.checked(c);
-        let check = if self.icons {
-            ["   ", "   ", "   "][checked as usize]
-        } else {
-            ["[ ] ", "[-] ", "[x] "][checked as usize]
-        };
+        let check = ["[ ] ", "[-] ", "[x] "][checked as usize];
         let compact = rect.width < 18;
         let glyph = if self.icons && !compact {
             format!("{} ", file_icon(&file))

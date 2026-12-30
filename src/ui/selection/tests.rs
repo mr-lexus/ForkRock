@@ -145,7 +145,8 @@ fn click_and_drag_numbers_preserve_independent_patch_rows() -> Result<()> {
         selected(&app),
         ["-second", "-third", "+FIRST", "+SECOND", "+THIRD"]
     );
-    screen(&mut app, 140, 28)?;
+    let partial = screen(&mut app, 140, 28)?;
+    assert!(partial.contains("[-] "));
     mouse(&mut app, Drag(Left), first.x + 8, last.y)?;
     mouse(&mut app, Up(Left), first.x + 8, last.y)?;
     assert_eq!(app.picked_count(), 0);
@@ -278,5 +279,72 @@ fn external_changes_require_a_fresh_line_selection() -> Result<()> {
         forkrock::repository::output(root, &["show", ":other"])?,
         b"external stage\n"
     );
+    Ok(())
+}
+
+#[test]
+fn file_checkboxes_keep_four_columns_with_and_without_icons() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::selection::tests::file_checkboxes_keep_four_columns_with_and_without_icons",
+    )? {
+        return Ok(());
+    }
+    let (_temp, mut app) = fixture()?;
+    for icons in [true, false] {
+        app.icons = icons;
+        for offset in 0..=4 {
+            let frame = screen(&mut app, 120, 26)?;
+            let list = app.areas.list;
+            let start = usize::from(list.y) * 120 + usize::from(list.x);
+            let mark = frame.chars().skip(start).take(4).collect::<String>();
+            let before = app.picked_count();
+            assert_eq!(mark, if before == 1 { "[x] " } else { "[ ] " });
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + offset,
+                list.y,
+            )?;
+            assert_eq!(
+                app.picked_count(),
+                if offset == 4 { before } else { 1 - before }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn index_checkbox_matches_staged_and_unstaged_content() -> Result<()> {
+    if !isolated_ui_test(
+        "ui::selection::tests::index_checkbox_matches_staged_and_unstaged_content",
+    )? {
+        return Ok(());
+    }
+    let (temp, mut app) = fixture()?;
+    app.change_mode();
+    app.resize_pane(-100)?;
+    for (state, expected) in [("disk", "[ ] "), ("staged", "[x] "), ("mixed", "[-] ")] {
+        match state {
+            "staged" => {
+                forkrock::repository::output(temp.path(), &["add", "file"])?;
+            }
+            "mixed" => fs::write(temp.path().join("file"), "more changes\n")?,
+            _ => {}
+        }
+        app.reload_navigation()?;
+        app.rows();
+        ready(&mut app)?;
+        for icons in [true, false] {
+            app.icons = icons;
+            let frame = screen(&mut app, 80, 24)?;
+            let list = app.areas.list;
+            let start = usize::from(list.y) * 80 + usize::from(list.x);
+            assert_eq!(
+                frame.chars().skip(start).take(4).collect::<String>(),
+                expected
+            );
+        }
+    }
     Ok(())
 }

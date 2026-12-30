@@ -103,7 +103,7 @@ Wide panes show full status labels. When a long path needs more room, ForkRock u
 
 To give the diff more room, drag the **Changes** divider left or press `Ctrl+W`, then `<`. The list can shrink to 10% of the terminal width, with a minimum of 11 columns. At 120 columns, that leaves 12 columns for the list. ForkRock remembers this width for the tab. Press `Ctrl+W =` to reset it. In a narrow list, **Pick** means **For commit** and **Index** means **Git index**.
 
-Use `:icons plain` or `:icons nerd` to set the application default for text labels or icons. At startup, `FORKROCK_ICONS` takes priority over both scopes. For one run in WSL use `FORKROCK_ICONS=plain forkrock`. In plain mode `[x]` means fully selected, `[-]` partially selected and `[ ]` unchecked.
+Use `:icons plain` or `:icons nerd` to set the application default for text labels or icons. At startup, `FORKROCK_ICONS` takes priority over both scopes. For one run in WSL use `FORKROCK_ICONS=plain forkrock`. In both modes `[x]` means fully selected, `[-]` partially selected and `[ ]` unchecked.
 
 ## Create a commit
 

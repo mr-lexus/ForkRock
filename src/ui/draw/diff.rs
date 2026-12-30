@@ -338,6 +338,23 @@ impl Highlights {
                     .changes
                     .push(t.start..t.start + t.text.len());
             }
+            // Work in source offsets, before wrapping and tab expansion. Only
+            // bridge gaps bounded by two changes on the same side and row.
+            for &(row, line) in rows {
+                self.0
+                    .get_mut(&row)
+                    .unwrap()
+                    .changes
+                    .dedup_by(|next, prev| {
+                        let gap = &line[prev.end..next.start];
+                        if gap.bytes().all(|c| matches!(c, b' ' | b'\t')) {
+                            prev.end = next.end;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+            }
         }
     }
 

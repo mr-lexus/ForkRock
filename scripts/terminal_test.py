@@ -137,7 +137,7 @@ def smoke(args, home, repo_dir):
          "-c", str(first), sys.executable, "-I", "-c", PANE)
     try:
         wait_for("FORKROCK", "Проект A", "main", "alpha.txt", "I 1", "D 1")
-        wait_for("", " 1 Changes", " 5 Stashes", "")
+        wait_for("", " 1 Changes", " 5 Stashes", "[ ] ")
         send("C-l")
         wait_for("Prev change", "Next change")
         send("C-j", "C-k", "C-h")
