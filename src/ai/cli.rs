@@ -12,6 +12,27 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+fn check_program(path: &Path) -> Result<()> {
+    ensure!(
+        path.is_absolute() && path.is_file() && !path.is_symlink(),
+        "Нужен абсолютный путь к проверенной программе. Выберите Browse for executable"
+    );
+    #[cfg(windows)]
+    ensure!(
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+        "Choose the native .exe file. Windows command scripts are not supported"
+    );
+    Ok(())
+}
+
+pub(super) fn fingerprint(path: &Path) -> Result<String> {
+    check_program(path)?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 pub(super) fn verified_path(
     profile: Profile,
     connection: Option<&super::Connection>,
@@ -30,10 +51,7 @@ pub(super) fn verified_path(
         }
         None => configured.context("Внешний CLI не подключён. Нужна проверенная установка с изоляцией инструментов, см. docs/user/ai.md")?,
     };
-    ensure!(
-        path.is_absolute() && path.is_file() && !path.is_symlink(),
-        "Нужен абсолютный путь к проверенной программе"
-    );
+    check_program(&path)?;
     let expected = match env::var(format!("FORKROCK_{name}_VERIFIED_SHA256")) {
         Ok(value) => value,
         Err(env::VarError::NotPresent) => selected
@@ -43,12 +61,10 @@ pub(super) fn verified_path(
     };
     ensure!(
         !expected.is_empty(),
-        "Введите проверенный SHA-256 установки CLI"
+        "Сверьте SHA-256 с проверенной сборкой и введите его в Enter trusted SHA-256"
     );
-    let mut digest = Sha256::new();
-    std::io::copy(&mut fs::File::open(&path)?, &mut digest)?;
     ensure!(
-        expected.eq_ignore_ascii_case(&format!("{:x}", digest.finalize())),
+        expected.eq_ignore_ascii_case(&fingerprint(&path)?),
         "Версия CLI изменилась. Сначала проверьте изоляцию и полномочия"
     );
     if profile == Profile::Claude {
@@ -79,10 +95,9 @@ pub(super) fn verified_path(
             "CLAUDE_CONFIG_DIR",
         ][..]
     };
-    ensure!(
-        overrides.iter().all(|k| env::var_os(k).is_none()),
-        "Конфликт источников оплаты или адресов CLI. Проверьте авторизацию вне ForkRock"
-    );
+    if let Some(name) = overrides.iter().find(|k| env::var_os(k).is_some()) {
+        bail!("Конфликт авторизации CLI с {name}. Проверьте выбранный профиль и источник оплаты")
+    }
     Ok(path)
 }
 
@@ -213,7 +228,7 @@ pub(super) fn check_login(
             let (out, err) = call(&["login", "status"], &[])?;
             ensure!(
                 [out.trim(), err.trim()].contains(&"Logged in using ChatGPT"),
-                "CLI не подтвердил подписку ChatGPT"
+                "CLI не подтвердил подписку ChatGPT. Войдите через codex login и повторите проверку"
             );
         }
         Profile::Claude => {
@@ -222,7 +237,7 @@ pub(super) fn check_login(
                 .map_err(|_| anyhow::anyhow!("Не подтверждён источник оплаты Claude Code"))?;
             ensure!(
                 auth["authMethod"] == "claude.ai" && auth["loggedIn"] == true,
-                "CLI не подтвердил подписку Claude"
+                "CLI не подтвердил подписку Claude. Войдите в Claude Code и повторите проверку"
             );
         }
         _ => bail!("Неверный профиль CLI"),

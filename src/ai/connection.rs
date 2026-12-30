@@ -30,9 +30,9 @@ pub struct Connection {
 
 impl Profile {
     pub const ALL: [Self; 7] = [
-        Self::Claude,
-        Self::Codex,
         Self::ChatGpt,
+        Self::Codex,
+        Self::Claude,
         Self::OpenAi,
         Self::Anthropic,
         Self::Compatible,
@@ -112,7 +112,7 @@ impl Connection {
             profile,
             model: env::var("FORKROCK_AI_MODEL")
                 .ok()
-                .filter(|s| visible(s) && !context::sensitive(s))
+                .filter(|s| valid_model(s))
                 .unwrap_or_default(),
             endpoint,
             source: if profile == Profile::Compatible && !profile.has_environment_key() {
@@ -159,6 +159,18 @@ impl Connection {
         }
     }
 
+    /// Display the local file digest for comparison only. This does not grant trust.
+    pub fn cli_fingerprint(&self, root: &Path) -> Result<String> {
+        let path = &self.installation.as_ref().context("Select a CLI")?.path;
+        ensure!(
+            path.is_file()
+                && path.is_absolute()
+                && !path.canonicalize()?.starts_with(root.canonicalize()?),
+            "Choose a CLI executable outside the project"
+        );
+        cli::fingerprint(path)
+    }
+
     pub fn check_cli_login(&self, root: &Path, cancel: &AtomicBool) -> Result<()> {
         ensure!(
             matches!(self.profile, Profile::Codex | Profile::Claude),
@@ -177,12 +189,36 @@ impl Connection {
     }
 
     pub fn validate(&self, root: &Path) -> Result<()> {
-        ensure!(!self.model.trim().is_empty(), "Enter the model ID first");
+        ensure!(
+            valid_model(&self.model),
+            "Choose a model or enter a valid model ID"
+        );
         validated_options(root, &self.args(), Some(self))?;
         if self.profile == Profile::ChatGpt {
             account::registration_id().context("Sign in with ChatGPT first")?;
         }
         Ok(())
+    }
+
+    /// Fetch only when the user asks for the provider's catalog. The connection
+    /// must pass the same endpoint, key and local-only checks as generation.
+    pub fn list_models(&self, key: Option<String>, cancel: &AtomicBool) -> Result<Vec<String>> {
+        check_cancel(cancel)?;
+        ensure!(
+            !matches!(self.profile, Profile::Codex | Profile::Claude),
+            "Enter a model ID from your CLI"
+        );
+        let mut probe = self.clone();
+        probe.model = "check".into();
+        let options = Options::parse(&probe.args(), Some(&probe))?;
+        let auth = match self.profile {
+            Profile::ChatGpt => Some(account::token(
+                &account::registration_id().context("Sign in with ChatGPT first")?,
+            )?),
+            Profile::Local => None,
+            _ => self.authorize(key)?,
+        };
+        transport::list_models(&options, auth, cancel)
     }
 
     // A compatible server never inherits a key from a different destination.

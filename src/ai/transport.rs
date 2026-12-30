@@ -1,6 +1,6 @@
-use super::{Profile, Request, account, check_cancel};
+use super::{Options, Profile, Request, account, check_cancel, valid_model};
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Client, StatusCode, header::HeaderValue, redirect::Policy};
+use reqwest::{Client, RequestBuilder, StatusCode, header::HeaderValue, redirect::Policy};
 use serde_json::Value;
 use std::{env, sync::atomic::AtomicBool, time::Duration};
 
@@ -107,62 +107,39 @@ fn sse(data: &[u8]) -> Result<String> {
     result.context("Обрыв потока до response.completed")
 }
 
-async fn send(req: &Request, auth: Option<String>, cancel: &AtomicBool) -> Result<String> {
-    let client = Client::builder()
+fn client() -> Result<Client> {
+    Ok(Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(90))
         .no_proxy()
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
-        .build()?;
-    let profile = req.options.profile;
-    let mut request = client.post(&req.options.address).json(&req.body);
-    if let Some(key) = auth {
-        let header = if profile == Profile::Anthropic {
-            key
-        } else {
-            format!("Bearer {key}")
-        };
-        let mut secret = HeaderValue::from_str(&header).context("Некорректный ключ")?;
-        secret.set_sensitive(true);
-        if profile == Profile::ChatGpt {
-            // Confirm the current grant and model before any repository data is sent.
-            check_cancel(cancel)?;
-            let mut list = client
-                .get("https://api.openai.com/v1/models")
-                .header("authorization", secret.clone())
-                .send()
-                .await
-                .context("Не удалось проверить разрешённые модели ChatGPT")?;
-            ensure!(
-                list.status().is_success(),
-                "Нет доступа к моделям ChatGPT. Проверьте согласие и лимит"
-            );
-            let mut bytes = Vec::new();
-            while let Some(chunk) = list.chunk().await? {
-                ensure!(
-                    bytes.len() + chunk.len() <= 1024 * 1024,
-                    "Неожиданный размер списка моделей"
-                );
-                bytes.extend_from_slice(&chunk);
-            }
-            let models: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| anyhow::anyhow!("Ошибка списка моделей ChatGPT"))?;
-            ensure!(
-                models["data"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item["id"] == req.options.model)),
-                "Выбранная модель недоступна с этим подключением ChatGPT"
-            );
-        }
-        request = if profile == Profile::Anthropic {
-            request
-                .header("x-api-key", secret)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            request.header("authorization", secret)
-        };
+        .build()?)
+}
+
+fn authorized(
+    request: RequestBuilder,
+    profile: Profile,
+    auth: Option<&str>,
+) -> Result<RequestBuilder> {
+    let Some(key) = auth else { return Ok(request) };
+    let mut secret = if profile == Profile::Anthropic {
+        HeaderValue::from_str(key)
+    } else {
+        HeaderValue::from_str(&format!("Bearer {key}"))
     }
+    .context("Некорректный ключ")?;
+    secret.set_sensitive(true);
+    Ok(if profile == Profile::Anthropic {
+        request
+            .header("x-api-key", secret)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        request.header("authorization", secret)
+    })
+}
+
+async fn send(request: RequestBuilder, cancel: &AtomicBool) -> Result<Vec<u8>> {
     check_cancel(cancel)?;
     let mut response = request.send().await.map_err(|_| {
         anyhow::anyhow!("Нет соединения, ошибка TLS или тайм-аут. Повторный запрос не отправлен")
@@ -203,6 +180,85 @@ async fn send(req: &Request, auth: Option<String>, cancel: &AtomicBool) -> Resul
         );
         bytes.extend_from_slice(&chunk);
     }
+    Ok(bytes)
+}
+
+// Derive the catalog from the validated generation URL. Never follow URLs
+// returned by a provider or forward credentials to a second destination.
+fn catalog_request(
+    client: &Client,
+    options: &Options,
+    auth: Option<&str>,
+) -> Result<RequestBuilder> {
+    let suffix = match options.profile {
+        Profile::OpenAi | Profile::ChatGpt => "/responses",
+        Profile::Anthropic => "/messages",
+        Profile::Local | Profile::Compatible => "/chat/completions",
+        _ => bail!("Enter the model ID shown by your CLI"),
+    };
+    let base = options
+        .address
+        .trim_end_matches('/')
+        .strip_suffix(suffix)
+        .context("Check the server URL")?;
+    let request = client
+        .get(format!("{base}/models"))
+        .timeout(Duration::from_secs(15));
+    authorized(request, options.profile, auth)
+}
+
+async fn catalog(
+    client: &Client,
+    options: &Options,
+    auth: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    let bytes = send(catalog_request(client, options, auth)?, cancel).await?;
+    let catalog: Value =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Invalid model catalog"))?;
+    let mut ids = catalog["data"]
+        .as_array()
+        .context("Unsupported model catalog")?
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .filter(|id| {
+            valid_model(id)
+                && id.trim() == *id
+                && !auth.is_some_and(|key| !key.is_empty() && id.contains(key))
+        })
+        .map(String::from)
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    ensure!(!ids.is_empty(), "No usable models returned");
+    Ok(ids)
+}
+
+pub(super) fn list_models(
+    options: &Options,
+    auth: Option<String>,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    run(cancel, async {
+        catalog(&client()?, options, auth.as_deref(), cancel)
+            .await
+            .context("Cannot load models. Check access or enter a model ID manually")
+    })
+}
+
+async fn generate_text(req: &Request, auth: Option<String>, cancel: &AtomicBool) -> Result<String> {
+    let client = client()?;
+    let profile = req.options.profile;
+    if profile == Profile::ChatGpt {
+        // A previous listing is never approval for a later request.
+        let models = catalog(&client, &req.options, auth.as_deref(), cancel).await?;
+        ensure!(
+            models.contains(&req.options.model),
+            "Выбранная модель недоступна с этим подключением ChatGPT"
+        );
+    }
+    let request = client.post(&req.options.address).json(&req.body);
+    let bytes = send(authorized(request, profile, auth.as_deref())?, cancel).await?;
     if profile == Profile::ChatGpt {
         sse(&bytes)
     } else {
@@ -237,12 +293,16 @@ pub(super) fn generate(
             _ => bail!("Профиль не поддерживает HTTP"),
         }
     };
+    run(cancel, generate_text(req, auth, cancel))
+}
+
+fn run<T>(cancel: &AtomicBool, request: impl Future<Output = Result<T>>) -> Result<T> {
     check_cancel(cancel)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let mut request = std::pin::pin!(send(req, auth, cancel));
+        let mut request = std::pin::pin!(request);
         loop {
             check_cancel(cancel)?;
             if let Ok(result) =
@@ -258,6 +318,53 @@ pub(super) fn generate(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catalog_requests_keep_profile_hosts_and_auth_without_sending() -> Result<()> {
+        let client = client()?;
+        for (profile, expected) in [
+            (Profile::OpenAi, "https://api.openai.com/v1/models"),
+            (Profile::ChatGpt, "https://api.openai.com/v1/models"),
+            (Profile::Anthropic, "https://api.anthropic.com/v1/models"),
+            (
+                Profile::Compatible,
+                "https://example.invalid/team/v1/models",
+            ),
+        ] {
+            let connection = crate::ai::Connection {
+                profile,
+                model: "synthetic".into(),
+                endpoint: if profile == Profile::Compatible {
+                    "https://example.invalid/team/v1".into()
+                } else {
+                    String::new()
+                },
+                source: crate::ai::KeySource::Session,
+                installation: None,
+            };
+            if !profile.allowed() {
+                assert!(Options::parse(&connection.args(), Some(&connection)).is_err());
+                continue;
+            }
+            let options = Options::parse(&connection.args(), Some(&connection))?;
+            let request = catalog_request(&client, &options, Some("synthetic"))?.build()?;
+            assert_eq!(request.url().as_str(), expected);
+            assert_eq!(request.method(), reqwest::Method::GET);
+            assert!(request.body().is_none());
+            let headers = request.headers();
+            if profile == Profile::Anthropic {
+                assert!(headers["x-api-key"].is_sensitive());
+                assert!(
+                    headers.contains_key("anthropic-version")
+                        && !headers.contains_key("authorization")
+                );
+            } else {
+                assert!(headers["authorization"].is_sensitive());
+                assert!(!headers.contains_key("x-api-key"));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_a_completed_message_can_reach_the_editor() {

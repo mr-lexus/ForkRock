@@ -338,6 +338,88 @@ fn configured_model_test_is_separate_from_index_approval() {
 }
 
 #[test]
+fn list_models_is_explicit_local_and_never_uses_the_index_or_follows_redirects() {
+    use forkrock::ai::{Connection, Profile};
+    let project = setup();
+    let repo = forkrock::repository::Repo::discover(project.path()).unwrap();
+    let mut c = Connection::new(Profile::Local, &repo);
+    c.model.clear();
+    let trap = TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let body = r#"{"data":[{"id":"second"},{"id":"first"},{"id":"second"},{"id":"a\ntab"},{"id":"--arg"},{"id":"token=sample"},{"id":null}]}"#;
+    for (response, ok) in [
+        (
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            true,
+        ),
+        (
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{}/models\r\nContent-Length: 0\r\n\r\n",
+                trap.local_addr().unwrap()
+            ),
+            false,
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":[]}".into(),
+            false,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        c.endpoint = format!(
+            "http://{}/api/v1/chat/completions/",
+            listener.local_addr().unwrap()
+        );
+        assert!(c.list_models(None, &AtomicBool::new(true)).is_err());
+        assert!(listener.accept().is_err());
+        thread::scope(|s| {
+            s.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let mut socket = loop {
+                    if let Ok((socket, _)) = listener.accept() {
+                        break socket;
+                    }
+                    assert!(Instant::now() < deadline, "No model list request");
+                    thread::sleep(Duration::from_millis(10));
+                };
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let headers = BufReader::new(&socket)
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .to_lowercase();
+                assert!(headers.starts_with("get /api/v1/models http/"));
+                for forbidden in [
+                    "authorization",
+                    "x-api-key",
+                    "return body",
+                    "content-length",
+                    "synthetic",
+                ] {
+                    assert!(!headers.contains(forbidden));
+                }
+                socket.write_all(response.as_bytes()).unwrap();
+            });
+            let result = c.list_models(Some("synthetic".into()), &AtomicBool::new(false));
+            if ok {
+                assert_eq!(result.unwrap(), ["first", "second"]);
+            } else {
+                assert!(result.is_err());
+            }
+        });
+    }
+    assert!(trap.accept().is_err());
+    assert!(c.model.is_empty());
+}
+
+#[test]
 fn configured_cli_requires_trust_and_rejects_billing_overrides() {
     use forkrock::ai::{Connection, Profile};
     use std::{env, process::Command};
@@ -395,6 +477,33 @@ fn configured_cli_requires_trust_and_rejects_billing_overrides() {
             .contains("абсолютный путь")
     );
     fs::write(&file, b"mock").unwrap();
+    assert_eq!(
+        c.cli_fingerprint(dir.path()).unwrap(),
+        forkrock::profile::hash(b"mock")
+    );
+    assert!(c.installation.as_ref().unwrap().verified_sha256.is_empty());
+    assert!(
+        c.validate(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("SHA-256")
+    );
+    assert!(c.list_models(None, &AtomicBool::new(false)).is_err());
+    #[cfg(windows)]
+    {
+        let mut script = c.clone();
+        let path = tmp.path().join("codex.cmd");
+        fs::write(&path, b"mock").unwrap();
+        script.installation.as_mut().unwrap().path = path;
+        script.installation.as_mut().unwrap().verified_sha256 = forkrock::profile::hash(b"mock");
+        assert!(
+            script
+                .validate(dir.path())
+                .unwrap_err()
+                .to_string()
+                .contains(".exe")
+        );
+    }
     c.installation.as_mut().unwrap().verified_sha256 = forkrock::profile::hash(b"mock");
     let conflict = c.validate(dir.path()).unwrap_err().to_string();
     assert!(conflict.contains("Конфликт") && !conflict.contains("synthetic"));

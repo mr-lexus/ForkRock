@@ -247,6 +247,15 @@ fn exclusion(path: &str, options: &Options) -> Option<&'static str> {
     None
 }
 
+#[derive(Debug)]
+pub struct EmptyIndex;
+
+impl std::fmt::Display for EmptyIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Git index is empty. Stage changes before requesting a suggestion.")
+    }
+}
+
 pub(super) fn selection(root: &Path, options: &Options) -> Result<(String, Value, String)> {
     let initial = state(root)?;
     ensure!(
@@ -258,6 +267,9 @@ pub(super) fn selection(root: &Path, options: &Options) -> Result<(String, Value
     let mut names = diff.clone();
     names.extend(["--name-status", "-z", "--"]);
     let bytes = read(root, &names)?;
+    if bytes.is_empty() && options.connection.is_some() {
+        bail!(EmptyIndex);
+    }
     ensure!(
         !bytes.is_empty(),
         "Нет подготовленных изменений. Выберите строки в индексе"

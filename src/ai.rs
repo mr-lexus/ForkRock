@@ -9,7 +9,7 @@ pub use connection::{Connection, Installation, KeySource};
 use crate::{profile::hash, repository::clean};
 pub use account::{account, login_in_browser};
 use anyhow::{Context, Result, bail, ensure};
-pub use context::workflow;
+pub use context::{EmptyIndex, workflow};
 use reqwest::Url;
 use serde_json::{Value, json};
 use std::env;
@@ -54,6 +54,14 @@ struct Options {
 
 fn visible(text: &str) -> bool {
     !text.chars().any(|c| c.is_control()) && clean(text) == text
+}
+
+fn valid_model(model: &str) -> bool {
+    !model.trim().is_empty()
+        && model.len() <= 255
+        && !model.starts_with('-')
+        && visible(model)
+        && !context::sensitive(model)
 }
 
 impl Options {
@@ -127,11 +135,7 @@ impl Options {
             "Адрес встроенного поставщика нельзя менять"
         );
         ensure!(
-            !options.model.is_empty()
-                && options.model.len() <= 255
-                && !options.model.starts_with('-')
-                && visible(&options.model)
-                && !context::sensitive(&options.model),
+            valid_model(&options.model),
             "Укажите модель через --model или FORKROCK_AI_MODEL"
         );
         for text in [options.ticket.as_ref(), options.intent.as_ref()]

@@ -38,7 +38,11 @@ pub(super) enum Command {
     Login,
     AccountStatus,
     CheckLogin,
+    InspectCli,
     Logout,
+    Models,
+    LoadModels,
+    PickModel(usize),
     Test,
     RunTest,
     Stop,
@@ -48,12 +52,18 @@ pub(super) enum Command {
     Remove,
 }
 
+enum Check {
+    Status(String),
+    Models(Vec<String>),
+}
+
 #[derive(Default)]
 pub(super) struct Setup {
     editing: Option<Connection>,
     keys: BTreeMap<String, String>,
     remember: bool,
-    task: Option<Task<String>>,
+    task: Option<Task<Check>>,
+    models: Vec<String>,
     status: String,
 }
 
@@ -146,6 +156,55 @@ impl Setup {
         }
         Ok(())
     }
+
+    // Opening Settings must not touch the credential store or launch any CLI.
+    fn next_step(&self, c: &Connection) -> &'static str {
+        if let Some(i) = &c.installation {
+            if !i.path.is_file() {
+                return if cfg!(windows) {
+                    "Locate the native .exe outside the project. A .cmd launcher cannot be used."
+                } else {
+                    "Browse for the installed CLI outside the project."
+                };
+            }
+            let managed = match c.profile {
+                Provider::Codex => "FORKROCK_CODEX_VERIFIED_SHA256",
+                _ => "FORKROCK_CLAUDE_VERIFIED_SHA256",
+            };
+            if i.verified_sha256.is_empty() && std::env::var_os(managed).is_none() {
+                return "CLI found. Compare its SHA-256 with an independently verified build before entering the trusted value.";
+            }
+            if c.profile == Provider::Claude
+                && !i.terms
+                && std::env::var_os("FORKROCK_CLAUDE_COMMERCIAL_TERMS").is_none()
+            {
+                return "Review the Claude Code terms and confirm only if accepted.";
+            }
+            return "Check CLI sign-in, then enter the model ID shown by your CLI.";
+        }
+        if c.profile == Provider::Compatible && c.endpoint.is_empty() {
+            return "Enter your HTTPS server URL, then choose a key source if required.";
+        }
+        if c.profile == Provider::ChatGpt {
+            return "Check your ChatGPT session or sign in, then choose a model.";
+        }
+        if c.profile.uses_api() {
+            match c.source {
+                KeySource::Environment if !c.profile.has_environment_key() => {
+                    return "Enter an API key for this session or choose a saved key.";
+                }
+                KeySource::Session if !c.key_id().is_ok_and(|id| self.keys.contains_key(&id)) => {
+                    return "Session key missing. Enter your API key again or choose a saved key.";
+                }
+                _ => {}
+            }
+        }
+        if c.model.is_empty() {
+            "Choose a model from the server or enter its ID manually."
+        } else {
+            "Model access not checked. Test the model or save without sending a request."
+        }
+    }
 }
 
 fn item(label: impl Into<String>, action: Command) -> (String, Action) {
@@ -205,6 +264,7 @@ impl App {
             "Review commit rules".into(),
             Action::Command("workflow".into()),
         ));
+        actions.push(("AI guide".into(), Action::Help(help::Topic::Ai)));
         self.menu("AI · commit message", actions);
         Ok(())
     }
@@ -222,7 +282,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|c| c.profile == p);
             let state = if active {
-                "Selected"
+                "Saved profile"
             } else {
                 match p {
                     Provider::Claude | Provider::Codex => {
@@ -244,7 +304,6 @@ impl App {
                 Command::Select(p),
             ));
         }
-        items.push(("AI guide".into(), Action::Help(help::Topic::Ai)));
         self.menu(
             if Provider::OpenAi.allowed() {
                 "Settings · AI connections"
@@ -281,12 +340,15 @@ impl App {
             }
         }
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut items = vec![item("Back to connection", Command::Details)];
+        let mut items = Vec::new();
         if let Some(parent) = path.parent() {
             items.push(("../".into(), Action::AiPath(parent.to_owned())));
         }
         items.extend(files);
+        self.ai_details();
+        let parent = self.menu.take();
         self.menu(plain_text(&path.to_string_lossy()), items);
+        self.menu.as_mut().unwrap().parent = parent.map(Box::new);
         Ok(())
     }
 
@@ -314,6 +376,7 @@ impl App {
             if let Some(i) = &c.installation {
                 items.push(field("Program", &i.path.to_string_lossy(), Field::Program));
                 items.push(item("Browse for executable…", Command::Browse));
+                items.push(item("Show SHA-256 · read file only", Command::InspectCli));
                 items.push(item(
                     if i.verified_sha256.is_empty() {
                         "Enter trusted SHA-256…"
@@ -361,15 +424,15 @@ impl App {
                     _ => "Add key",
                 };
                 items.push(item(
+                    format!("API key (BYOK) · {key} ›"),
+                    Command::Edit(Field::Key),
+                ));
+                items.push(item(
                     format!(
                         "[{}] Save next key in system store",
                         if self.setup.remember { "x" } else { " " }
                     ),
                     Command::Remember,
-                ));
-                items.push(item(
-                    format!("API key (BYOK) · {key} ›"),
-                    Command::Edit(Field::Key),
                 ));
                 if c.profile.has_environment_key() {
                     items.push(item(
@@ -390,17 +453,31 @@ impl App {
                 }
             }
             items.push(field("Model", &c.model, Field::Model));
+            if c.installation.is_none() {
+                items.push(item("Choose a model from server…", Command::Models));
+            }
             items.push(item("Test model · no project data…", Command::Test));
-            items.push(item("Save & use this connection", Command::Save));
+            items.push(item(
+                "Save & use this connection · all projects",
+                Command::Save,
+            ));
+            if c.installation.is_none() {
+                items.push(("AI guide".into(), Action::Help(help::Topic::Ai)));
+            }
             items.push(item("Back to providers", Command::Profiles));
         }
-        if !self.setup.status.is_empty() {
-            let width = usize::from(self.areas.tabs.width).clamp(40, 90) - 9;
-            for (_, range) in draw::wrap_rows(&self.setup.status, width).into_iter().rev() {
+        let status = if self.setup.status.is_empty() {
+            self.setup.next_step(c)
+        } else {
+            &self.setup.status
+        };
+        if !status.is_empty() {
+            let width = usize::from(self.areas.tabs.width).clamp(25, 90) - 12;
+            for (_, range) in draw::wrap_rows(status, width).into_iter().rev() {
                 items.insert(
                     1,
                     (
-                        plain_text(&self.setup.status[range]),
+                        plain_text(&status[range]),
                         Action::Unavailable("Review connection settings"),
                     ),
                 );
@@ -439,16 +516,14 @@ impl App {
                         i.path = value.into();
                         i.verified_sha256.clear();
                     }
-                    self.setup.status = program_status(c).into();
                 }
                 Field::Digest => {
+                    let install = c.installation.as_mut().context("Select a CLI")?;
                     if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        install.verified_sha256.clear();
                         self.setup.status = "Use the 64 hex digits of the verified version".into();
                     } else {
-                        c.installation
-                            .as_mut()
-                            .context("Select a CLI")?
-                            .verified_sha256 = value.into();
+                        install.verified_sha256 = value.into();
                     }
                 }
                 Field::Key => {
@@ -469,7 +544,16 @@ impl App {
         if let Err(e) = result {
             if matches!(
                 cmd,
-                Generate | Save | RunTest | Remove | Test | Browse | AccountStatus
+                Generate
+                    | Save
+                    | RunTest
+                    | Remove
+                    | Test
+                    | Browse
+                    | AccountStatus
+                    | Models
+                    | LoadModels
+                    | InspectCli
             ) && self.setup.editing.is_some()
             {
                 self.setup.status = format!("{e:#}");
@@ -503,11 +587,8 @@ impl App {
                     .filter(|c| c.profile == p)
                     .cloned()
                     .unwrap_or_else(|| Connection::new(p, &self.ws.repo));
-                self.setup.status = if c.installation.is_some() {
-                    program_status(&c).into()
-                } else {
-                    "Model access not checked".into()
-                };
+                self.setup.status.clear();
+                self.setup.models.clear();
                 self.setup.remember = false;
                 self.setup.editing = Some(c);
                 self.ai_details();
@@ -575,13 +656,24 @@ impl App {
                 install.terms = !install.terms;
             }
             AccountStatus => self.setup.status = ai::account("status")?,
+            InspectCli => {
+                let root = self.ws.repo.root.clone();
+                let c = c.clone();
+                self.setup.status = "Reading CLI file…".into();
+                self.setup.task = Some(Task::start(false, move |_| {
+                    let digest = c.cli_fingerprint(&root)?;
+                    Ok(Check::Status(format!(
+                        "SHA-256 · {digest}\nCompare with an independently verified build. No trust granted."
+                    )))
+                }));
+            }
             CheckLogin => {
                 let root = self.ws.repo.root.clone();
                 let c = c.clone();
                 self.setup.status = "Checking CLI sign-in…".into();
                 self.setup.task = Some(Task::start(false, move |cancel| {
                     c.check_cli_login(&root, cancel)?;
-                    Ok("Signed in · model access not checked".into())
+                    Ok(Check::Status("Signed in · model access not checked. Enter the model ID shown by your CLI, then test it.".into()))
                 }));
             }
             Login | Logout => {
@@ -593,11 +685,12 @@ impl App {
                 }
                 .into();
                 self.setup.task = Some(Task::start(false, move |cancel| {
-                    if matches!(cmd, Login) {
+                    let result = if matches!(cmd, Login) {
                         ai::login_in_browser(&repo, cancel)
                     } else {
                         ai::account("logout")
-                    }
+                    }?;
+                    Ok(Check::Status(result))
                 }));
             }
             Forget => {
@@ -616,29 +709,74 @@ impl App {
                     .map_err(|_| anyhow::anyhow!("Could not remove saved key"))?;
                 c.source = KeySource::Session;
             }
-            Test => {
+            Models | Test => {
                 let c = c.clone();
-                self.setup.validate(&c, &self.ws.repo)?;
+                let listing = matches!(cmd, Models);
+                if listing {
+                    ensure!(c.installation.is_none(), "Enter the model ID from your CLI");
+                    if c.profile == Provider::Compatible {
+                        c.key_id().context("Enter an HTTPS server URL first")?;
+                    }
+                } else {
+                    self.setup.validate(&c, &self.ws.repo)?;
+                }
                 let target = if c.endpoint.is_empty() {
                     c.profile.name()
                 } else {
                     &c.endpoint
                 };
                 self.menu(
-                    "Test model · may use credits",
+                    if listing {
+                        "Request model list · no project data"
+                    } else {
+                        "Test model · may use credits"
+                    },
                     vec![
-                        item("Cancel", Source(c.source)),
-                        item(
-                            format!(
-                                "Send test only · {} / {}",
-                                plain_text(target),
-                                plain_text(&c.model)
-                            ),
-                            RunTest,
+                        item("Cancel", Details),
+                        if listing {
+                            item(
+                                format!("Load models from {}", plain_text(target)),
+                                LoadModels,
+                            )
+                        } else {
+                            item(
+                                format!(
+                                    "Send test only · {} / {}",
+                                    plain_text(target),
+                                    plain_text(&c.model)
+                                ),
+                                RunTest,
+                            )
+                        },
+                        (
+                            c.billing().into(),
+                            Action::Unavailable("Review connection and billing"),
                         ),
                     ],
                 );
                 return Ok(());
+            }
+            LoadModels => {
+                ensure!(
+                    self.ai_task.is_none(),
+                    "Stop generation before listing models"
+                );
+                let c = c.clone();
+                let key = self.setup.key(&c)?;
+                self.setup.status = "Requesting model list…".into();
+                self.setup.task = Some(Task::start(false, move |cancel| {
+                    c.list_models(key, cancel).map(Check::Models)
+                }));
+            }
+            PickModel(index) => {
+                c.model = self
+                    .setup
+                    .models
+                    .get(index)
+                    .context("Reload the model list")?
+                    .clone();
+                self.setup.models.clear();
+                self.setup.status = "Model selected. Test access or save without testing.".into();
             }
             RunTest => {
                 ensure!(self.ai_task.is_none(), "Stop generation before testing");
@@ -648,7 +786,9 @@ impl App {
                 self.setup.status = "Checking model access…".into();
                 self.setup.task = Some(Task::start(false, move |cancel| {
                     c.test_model(&root, key, cancel)?;
-                    Ok("Model access verified".into())
+                    Ok(Check::Status(
+                        "Model answered · Save & use this connection to continue.".into(),
+                    ))
                 }));
             }
             Save | Generate => {
@@ -662,7 +802,27 @@ impl App {
                 }
                 let mut args = vec!["ai".into()];
                 args.extend(c.args());
-                self.request_with(args, Some(c))?;
+                if let Err(e) = self.request_with(args, Some(c)) {
+                    if !e.is::<ai::EmptyIndex>() {
+                        return Err(e);
+                    }
+                    self.menu(
+                        "Git index is empty · nothing sent",
+                        vec![
+                            ("Open Changes".into(), Action::Tab(Tab::Changes)),
+                            (
+                                "For commit checkboxes are separate.".into(),
+                                Action::Unavailable("Nothing has been staged"),
+                            ),
+                            (
+                                "Switch to Git index (m), stage changes (s), then press F8.".into(),
+                                Action::Unavailable("Stage the changes you want to send"),
+                            ),
+                            item("Back to AI", Menu),
+                        ],
+                    );
+                    return Ok(());
+                }
                 if let Some(prompt) = &mut self.confirm {
                     prompt.message = format!(
                         "AI · Git index only · For commit checkboxes are separate\n\n{}",
@@ -683,10 +843,16 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             other => other.context("Connection check stopped").and_then(|r| r),
         };
-        self.setup.status = if job.cancel.load(Ordering::Acquire) {
-            "Check stopped".into()
-        } else {
-            result.unwrap_or_else(|e| format!("{e:#}"))
+        let mut show_models = false;
+        self.setup.status = match result {
+            _ if job.cancel.load(Ordering::Acquire) => "Check stopped".into(),
+            Ok(Check::Status(text)) => text,
+            Ok(Check::Models(models)) => {
+                show_models = true;
+                self.setup.models = models;
+                "Catalog loaded. Model access not checked.".into()
+            }
+            Err(e) => format!("{e:#}"),
         };
         self.setup.task = None;
         if self
@@ -695,6 +861,18 @@ impl App {
             .is_some_and(|m| matches!(m.items.first(), Some((_, Action::Ai(Command::Stop)))))
         {
             self.ai_details();
+            if show_models {
+                let parent = self.menu.take();
+                let items = self
+                    .setup
+                    .models
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| item(id.clone(), Command::PickModel(index)))
+                    .collect();
+                self.menu("Choose model · Esc to enter ID manually", items);
+                self.menu.as_mut().unwrap().parent = parent.map(Box::new);
+            }
         } else {
             self.notice = plain_text(&self.setup.status);
         }
@@ -728,6 +906,74 @@ mod tests {
             .position(|(s, _)| s.starts_with(label))
             .with_context(|| format!("Missing {label}"))?;
         app.choose_menu(index)
+    }
+
+    #[test]
+    fn model_list_has_only_models_and_selecting_one_never_sends_or_saves() -> Result<()> {
+        if !isolated_ui_test(
+            "ui::ai_setup::tests::model_list_has_only_models_and_selecting_one_never_sends_or_saves",
+        )? {
+            return Ok(());
+        }
+        let (_tmp, mut app) = fixture()?;
+        app.ai_action(Select(Provider::Local))?;
+        choose(&mut app, "Choose a model")?;
+        assert!(matches!(
+            app.menu.as_ref().unwrap().current(),
+            Some(Action::Ai(Details))
+        ));
+        choose(&mut app, "Cancel")?;
+        assert!(app.setup.task.is_none());
+        app.setup.task = Some(Task::start(false, |_| {
+            Ok(Check::Models(vec!["alpha".into(), "beta".into()]))
+        }));
+        app.ai_details();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.setup.task.is_some() {
+            ensure!(Instant::now() < deadline, "No model list");
+            thread::sleep(Duration::from_millis(10));
+            app.poll_setup();
+        }
+        let menu = app.menu.as_ref().unwrap();
+        assert!(
+            menu.items
+                .iter()
+                .all(|(_, action)| matches!(action, Action::Ai(PickModel(_))))
+        );
+        assert!(menu.parent.is_some());
+        screen(&mut app, 90, 22)?;
+        app.menu_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))?;
+        app.menu_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
+        assert_eq!(app.setup.editing.as_ref().unwrap().model, "beta");
+        assert!(
+            app.preferences.global.ai.is_none() && app.ai_task.is_none() && app.confirm.is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_index_offers_changes_without_sending_or_staging() -> Result<()> {
+        if !isolated_ui_test(
+            "ui::ai_setup::tests::empty_index_offers_changes_without_sending_or_staging",
+        )? {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        forkrock::repository::output(root, &["init", "--template=", "-b", "main"])?;
+        std::fs::write(root.join("unstaged.rs"), "let new = 1;\n")?;
+        let mut app = App::open(Workspace::open(Repo::discover(root)?)?)?;
+        ready(&mut app)?;
+        app.ai_action(Select(Provider::Local))?;
+        app.ai_input(Field::Model, Some("synthetic".into()))?;
+        app.ai_action(Save)?;
+        choose(&mut app, "Generate from Git")?;
+        let frame = screen(&mut app, 100, 25)?;
+        assert!(frame.contains("Git index is empty") && frame.contains("For commit"));
+        choose(&mut app, "Open Changes")?;
+        assert!(app.place.tab == Tab::Changes && app.ai_task.is_none() && app.confirm.is_none());
+        assert!(forkrock::repository::output(root, &["ls-files", "--cached"])?.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -776,7 +1022,7 @@ mod tests {
             while !cancel.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(5));
             }
-            Ok("late response".into())
+            Ok(Check::Status("late response".into()))
         }));
         app.ai_details();
         choose(&mut app, "Cancel check")?;

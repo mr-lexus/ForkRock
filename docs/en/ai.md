@@ -6,9 +6,9 @@ ForkRock can draft a message from staged changes. Generation is off by default. 
 
 ## Connect through Settings
 
-Open **Settings → AI** or choose **AI · F8** in the commit editor. On first use, select a connection.
+Open **Settings → AI** or press `F8` in the commit editor. Choose **ChatGPT** for browser sign-in. Choose **Codex CLI** or **Claude Code CLI** to use an installed client. Opening the list does not run a client or send requests.
 
-- **Claude Code CLI** and **Codex CLI**. Check the detected executable or use **Browse for executable**. Enter the trusted SHA-256 for a build verified to isolate tools. Confirm the applicable terms for Claude Code. Sign in through the CLI, then choose **Check CLI sign-in** to verify the account without calling a model. Administrator overrides still apply.
+- **Claude Code CLI** and **Codex CLI**. Check the detected path or use **Browse for executable**. Windows requires the native `.exe` file outside the project. ForkRock rejects `.cmd` and `.bat` launchers. Follow the [verification steps](#external-clients) below.
 - **ChatGPT**. Sign in through your browser, check the session or sign out. This session is independent of Codex CLI.
 - **OpenAI API** and **Anthropic API**. Select the environment key or enter a key in the masked **API key (BYOK)** field. API usage has separate billing.
 - **Compatible API**. Enter an HTTPS address and an optional key. Changing the address requires selecting a key source again.
@@ -16,7 +16,12 @@ Open **Settings → AI** or choose **AI · F8** in the commit editor. On first u
 
 Entered keys last until you exit. To keep a key, enable **Save next key in system store** before entering it. If the store is unavailable, enter the key again for the current session. To delete a saved key, select **Use saved key**, then **Forget saved key**.
 
-Enter your model ID. **Test model** asks for approval to send a small test without project data. The provider may charge for it. **Save & use this connection** remembers the selected profile and model across projects. Generation requires a separate approval.
+### Choose and test a model
+
+1. For ChatGPT, OpenAI API, Anthropic API, Compatible API and Local model, select **Choose a model from server**. Check the destination and confirm **Load models**. ForkRock requests the catalog from the selected server without sending project data. Type to filter the results.
+2. If the server does not list your model, enter its ID in **Model**. For Codex CLI and Claude Code, use the model ID shown by the client.
+3. To verify actual access, choose **Test model**. Once you confirm, ForkRock sends a short test without project data. The provider may charge for it. A model listing or successful sign-in alone does not confirm generation access.
+4. Select **Save & use this connection** to remember the profile and model across projects. Testing is optional. Sending a patch requires separate approval.
 
 ## Review a suggestion in ForkRock
 
@@ -101,7 +106,11 @@ ForkRock stores session data in `forkrock/account/chatgpt.json` under the local 
 
 ### External clients
 
-The `codex` and `claude` profiles are blocked by default. With a direct HTTP profile you can inspect the endpoint and request body. An external program may add its own instructions, use tools, or read files. An empty temporary directory and a read-only mode cannot guarantee isolation.
+ForkRock blocks external clients until the installation is verified. An external program may add its own instructions, use tools, or read files. An empty temporary directory and a read-only mode cannot guarantee isolation.
+
+1. Choose **Show SHA-256** to read the executable without running it. Compare the digest with that of a build independently verified to isolate tools. If it matches, use **Enter trusted SHA-256** to enter the verified value. Changing the path clears this value.
+2. For Claude Code, confirm the applicable terms if accepted. Sign in through the CLI.
+3. Choose **Check CLI sign-in** to verify the account without calling a model. If a configuration conflict occurs, check the named environment variable and the billing source. Administrator overrides still apply.
 
 Verify the exact installation and organization policies with synthetic data. Check billing, hooks, MCP connections, project reads, command execution, and session persistence. Repeat the checks after configuration changes. A file hash only confirms that the executable has not changed.
 
